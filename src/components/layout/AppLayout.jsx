@@ -128,7 +128,7 @@ function AppLayout() {
 
             {uploadStatus.status === "uploading" && (
               <>
-                <div className="global-upload-progress-track">
+                <div className={`global-upload-progress-track${uploadStatus.stage === "analysing" ? " is-indeterminate" : ""}`}>
                   <span
                     style={{
                       width: `${uploadStatus.total
@@ -141,10 +141,14 @@ function AppLayout() {
                   <span>
                     {uploadStatus.stage === "hashing"
                       ? "Checking PDF files"
+                      : uploadStatus.stage === "analysing"
+                        ? "Analyzing document — this may take a moment"
                       : "Processing documents"}
                   </span>
                   <span>
-                    {uploadStatus.completed} / {uploadStatus.total}
+                    {uploadStatus.stage === "analysing"
+                      ? Math.min((uploadStatus.completed || 0) + 1, uploadStatus.total)
+                      : uploadStatus.completed} / {uploadStatus.total}
                   </span>
                 </div>
                 {uploadStatus.activeFiles?.length > 0 && (

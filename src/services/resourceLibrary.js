@@ -2,11 +2,22 @@ import * as pdfjsLib from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { readAccountStorage, writeAccountStorage } from "./accountStorage";
 import { validatePdfBytes, readAndValidatePdf } from "./resourceValidation";
+import {
+  getPdfPageSample,
+  MAX_EXTRACTED_PAGES,
+  MAX_EXTRACTED_TEXT_CHARS,
+  MAX_PDF_BYTES,
+} from "./pdfProcessing";
+import {
+  buildContentSignature,
+  isCautiousNearDuplicate,
+  normalizeDocumentContent,
+} from "./documentIdentity";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 const DB_NAME = "rxct-resources";
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE_NAME = "documents";
 const CORRECTIONS_KEY = "resource-course-corrections";
 const STOP_WORDS = new Set([
@@ -49,6 +60,12 @@ function openDatabase() {
       }
       if (!store.indexNames.contains("accountContentHash")) {
         store.createIndex("accountContentHash", ["accountId", "contentHash"], { unique: false });
+      }
+      if (!store.indexNames.contains("normalizedContentHash")) {
+        store.createIndex("normalizedContentHash", "normalizedContentHash", { unique: false });
+      }
+      if (!store.indexNames.contains("accountNormalizedContentHash")) {
+        store.createIndex("accountNormalizedContentHash", ["accountId", "normalizedContentHash"], { unique: false });
       }
     };
 
@@ -108,11 +125,12 @@ export function getResources(accountId) {
 export async function recoverProcessingResources(accountId) {
   const resources = await getResources(accountId);
   const interrupted = resources
-    .filter((resource) => resource.recognitionStatus === "processing")
+    .filter((resource) => ["processing", "staged", "analysing"].includes(resource.recognitionStatus))
     .map((resource) => ({
       ...resource,
       assignmentStatus: "unassigned",
-      recognitionStatus: "recognition-failed",
+      recognitionStatus: "awaiting-classification",
+      publicationStatus: "staged",
       processingError: resource.processingError || "Import was interrupted before document understanding completed.",
       updatedAt: new Date().toISOString(),
     }));
@@ -446,18 +464,116 @@ async function fingerprint(file, text) {
   return source;
 }
 
-export async function extractPdfText(file, existingBytes = null) {
-  const data = existingBytes || new Uint8Array(await file.arrayBuffer());
-  const document = await pdfjsLib.getDocument({ data }).promise;
-  const pages = [];
-
-  for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber += 1) {
-    const page = await document.getPage(pageNumber);
-    const content = await page.getTextContent();
-    pages.push(content.items.map((item) => item.str || "").join(" "));
+export async function extractPdfText(file, existingBytes = null, options = {}) {
+  if (!file || typeof file.arrayBuffer !== "function") {
+    throw new Error("A valid PDF file is required for document analysis.");
+  }
+  if (Number(file.size || 0) > MAX_PDF_BYTES) {
+    throw new Error(`${file.name || "This PDF"} is too large to analyse safely (maximum ${Math.round(MAX_PDF_BYTES / (1024 * 1024))} MB).`);
   }
 
-  return { text: pages.join("\n"), pageCount: document.numPages };
+  // Reuse the validation/hash buffer when supplied. Do not copy it again.
+  const data = existingBytes || new Uint8Array(await file.arrayBuffer());
+  const maxPages = Math.max(1, Math.min(MAX_EXTRACTED_PAGES, Number(options.maxPages) || MAX_EXTRACTED_PAGES));
+  const maxChars = Math.max(1000, Math.min(MAX_EXTRACTED_TEXT_CHARS, Number(options.maxChars) || MAX_EXTRACTED_TEXT_CHARS));
+  const loadingTask = pdfjsLib.getDocument({ data });
+  let document;
+  let text = "";
+  let truncated = false;
+
+  try {
+    document = await loadingTask.promise;
+    // PDF metadata is a bounded identity cue, not a second extraction pass.
+    // Many textbooks place their only useful subject title in document
+    // metadata while sampled page text begins with copyright/front matter.
+    try {
+      const metadata = await document.getMetadata?.();
+      const metadataText = [metadata?.info?.Title, metadata?.info?.Subject]
+        .map((value) => String(value || "").trim())
+        .filter(Boolean)
+        .join("\n")
+        .slice(0, 500);
+      if (metadataText) text = `[PDF_TITLE] ${metadataText}\n`;
+    } catch {
+      // Metadata is optional and must never make an otherwise readable PDF
+      // fail recognition.
+    }
+    const pageNumbers = getPdfPageSample(document.numPages, maxPages);
+
+    for (const pageNumber of pageNumbers) {
+      if (text.length >= maxChars) {
+        truncated = true;
+        break;
+      }
+
+      let page;
+      try {
+        page = await document.getPage(pageNumber);
+        const content = await page.getTextContent();
+        for (const item of content.items || []) {
+          const value = String(item.str || "").trim();
+          if (!value) continue;
+          // Preserve lightweight PDF layout cues for recognition. PDF.js
+          // exposes line endings on text items; page breaks also help the
+          // recognizer distinguish headings from body text without retaining
+          // the full document or rendering pages.
+          const separator = text
+            ? (item.hasEOL ? "\n" : " ")
+            : "";
+          const remaining = maxChars - text.length - separator.length;
+          if (remaining <= 0) {
+            truncated = true;
+            break;
+          }
+          text += separator + value.slice(0, remaining);
+          if (value.length > remaining) {
+            truncated = true;
+            break;
+          }
+        }
+        if (text && !text.endsWith("\n") && text.length < maxChars) text += "\n";
+      } finally {
+        page?.cleanup?.();
+      }
+
+      if (await options.shouldStop?.({
+        text,
+        pageNumber,
+        pageCount: document.numPages,
+        sampledPages: pageNumbers.slice(0, pageNumbers.indexOf(pageNumber) + 1),
+      })) {
+        truncated = pageNumber !== pageNumbers.at(-1);
+        break;
+      }
+    }
+
+    return {
+      text,
+      pageCount: document.numPages,
+      sampledPages: pageNumbers,
+      truncated,
+      extractionStatus: text.trim() ? "text" : "scanned-or-empty",
+    };
+  } catch (error) {
+    const name = error?.name || "";
+    if (/password/i.test(name) || /password/i.test(error?.message || "")) {
+      throw new Error("This PDF is password-protected and cannot be analysed automatically.", { cause: error });
+    }
+    if (/invalid|format|missing|corrupt/i.test(error?.message || "")) {
+      throw new Error("This PDF appears to be corrupt or unreadable.", { cause: error });
+    }
+    throw new Error(`PDF analysis failed${file.name ? ` for ${file.name}` : ""}.`, { cause: error });
+  } finally {
+    try {
+      document?.cleanup?.();
+    } finally {
+      try {
+        await document?.destroy?.();
+      } finally {
+        await loadingTask.destroy?.();
+      }
+    }
+  }
 }
 
 
@@ -475,6 +591,21 @@ export async function hashPdfContent(file, existingBytes = null) {
   const bytes = existingBytes || await file.arrayBuffer();
   const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
 
+  return [...new Uint8Array(digest)]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+export async function hashNormalizedContent(text) {
+  const normalized = normalizeDocumentContent(text);
+  if (!normalized) return "";
+  if (!globalThis.crypto?.subtle) {
+    throw new Error("Secure document identity is unavailable in this browser.");
+  }
+  const digest = await globalThis.crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(normalized),
+  );
   return [...new Uint8Array(digest)]
     .map((byte) => byte.toString(16).padStart(2, "0"))
     .join("");
@@ -537,9 +668,52 @@ export async function findDuplicateResources(accountId, contentHashes) {
   return result;
 }
 
+export async function findDuplicateResourceByNormalizedHash(accountId, normalizedContentHash, excludeId = null) {
+  const id = requireAccount(accountId);
+  if (!normalizedContentHash) return null;
+  const matches = await transactionRequest("readonly", (store) =>
+    store.index("accountNormalizedContentHash").getAll([id, normalizedContentHash]),
+  );
+  const indexedMatch = matches.find((resource) => resource.id !== excludeId);
+  if (indexedMatch) return indexedMatch;
+
+  // Backfill older local records lazily. Records imported before normalized
+  // identity existed may still have bounded extracted text but no index entry.
+  const resources = await getResources(id);
+  for (const resource of resources) {
+    if (resource.id === excludeId || resource.normalizedContentHash || !resource.text) continue;
+    const existingHash = await hashNormalizedContent(resource.text);
+    const updated = { ...resource, normalizedContentHash: existingHash };
+    await saveResource(updated);
+    if (existingHash === normalizedContentHash) return updated;
+  }
+
+  return null;
+}
+
+export async function findNearDuplicateResources(accountId, signature, excludeId = null) {
+  const resources = await getResources(accountId);
+  const matches = [];
+  for (const resource of resources) {
+    if (resource.id === excludeId) continue;
+    let existingSignature = resource.contentSignature;
+    if (!existingSignature && resource.text) {
+      existingSignature = buildContentSignature(resource.text);
+      await saveResource({ ...resource, contentSignature: existingSignature });
+    }
+    if (isCautiousNearDuplicate(signature, existingSignature)) matches.push(resource);
+  }
+  return matches;
+}
+
+export { buildContentSignature };
+
 export async function validatePdfFile(file, existingBytes = null) {
   if (!file || typeof file.arrayBuffer !== "function") {
     throw new Error("A valid PDF file is required.");
+  }
+  if (Number(file.size || 0) > MAX_PDF_BYTES) {
+    throw new Error(`${file.name || "This PDF"} is too large (maximum ${Math.round(MAX_PDF_BYTES / (1024 * 1024))} MB).`);
   }
   const bytes = existingBytes || await readAndValidatePdf(file);
   if (!validatePdfBytes(bytes)) throw new Error(`${file.name || "The file"} is not a valid PDF.`);

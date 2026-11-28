@@ -7,6 +7,8 @@ import { getCoursesForProfile, OAU_PHARMD_COURSES } from "../data/oauPharmdCours
 import {
   extractPdfText,
   fingerprint,
+  hashNormalizedContent,
+  buildContentSignature,
   hashPdfContent,
   renameDuplicateResource,
   getRememberedCorrection,
@@ -33,6 +35,7 @@ import {
   getRecognitionFailureSignals,
   recognizeCourse,
 } from "../services/courseRecognition";
+import { rankCourseCandidates } from "../services/recognition/documentIntelligence";
 import { getAllNotes } from "../services/notes";
 import { normalizeUserProfile } from "../services/userProfile";
 import { getStudyTasks, interpretStudyIntent, saveStudyTask, completeStudyTask, deleteStudyTask } from "../services/studyBrain";
@@ -164,6 +167,7 @@ function buildImportedResource(item, contentHash, accountId, status = "processin
 async function understandImportedResource(resource, pdfBytes, accountId) {
   if (resource.portableIntelligence?.text && resource.portableIntelligence.pageCount) {
     const intelligence = resource.portableIntelligence;
+    const normalizedContentHash = await hashNormalizedContent(intelligence.text);
     return {
       ...resource,
       ...intelligence,
@@ -173,6 +177,8 @@ async function understandImportedResource(resource, pdfBytes, accountId) {
       contentHash: resource.contentHash,
       source: resource.source,
       portableIntelligence: null,
+      normalizedContentHash,
+      contentSignature: buildContentSignature(intelligence.text),
       recognitionStatus: intelligence.recognitionStatus || "restored",
       assignmentStatus: intelligence.assignmentStatus || "unassigned",
       updatedAt: new Date().toISOString(),
@@ -180,9 +186,21 @@ async function understandImportedResource(resource, pdfBytes, accountId) {
   }
   let documentFingerprint = resource.fingerprint;
   try {
-    const { text, pageCount } = await extractPdfText(resource.blob, pdfBytes);
+    const { text, pageCount } = await extractPdfText(resource.blob, pdfBytes, {
+      shouldStop: ({ text: sampledText }) => rankCourseCandidates(
+        { text: sampledText },
+        OAU_PHARMD_COURSES,
+        { stage: "immediate" },
+      ).shouldAutoAssign,
+    });
     documentFingerprint = await fingerprint(resource.blob, text);
-    const recognition = recognizeCourse(text, OAU_PHARMD_COURSES, getAdaptivePatterns(accountId));
+    const normalizedContentHash = await hashNormalizedContent(text);
+    const recognition = recognizeCourse(
+      text,
+      OAU_PHARMD_COURSES,
+      getAdaptivePatterns(accountId),
+      { cacheKey: documentFingerprint, accountId },
+    );
     if (!recognition.highConfidence) {
       recordRecognitionObservation(accountId, {
         fingerprint: documentFingerprint,
@@ -197,14 +215,27 @@ async function understandImportedResource(resource, pdfBytes, accountId) {
     return {
       ...resource,
       fingerprint: documentFingerprint,
+      normalizedContentHash,
+      contentSignature: buildContentSignature(text),
       text,
       pageCount,
       courseId: assignedCourse?.id || null,
       course: assignedCourse || null,
       assignmentStatus: learnedCourse ? "learned" : assignedCourse ? "auto" : "unassigned",
       recognitionStatus: getDocumentUnderstandingStatus(recognition, assignedCourse),
+      publicationStatus: assignedCourse ? "published" : "staged",
       confidence: learned ? Math.round(learned.confidence * 100) : recognition.confidence,
-      suggestions: recognition.suggestions.map(({ course, score }) => ({ courseId: course.id, score })),
+      suggestions: recognition.suggestions.map(({ course, score, suggestionStrength, evidence }) => ({
+        courseId: course.id,
+        score,
+        suggestionStrength,
+        evidence: {
+          matchedTitleTerms: (evidence?.matchedTitleTerms || []).slice(0, 8),
+          matchedTopicPhrases: (evidence?.matchedTopicPhrases || []).slice(0, 8),
+          distinctiveTopicPhrases: (evidence?.distinctiveTopicPhrases || []).slice(0, 8),
+          matchedTopicTerms: (evidence?.matchedTopicTerms || []).slice(0, 12),
+        },
+      })),
       updatedAt: new Date().toISOString(),
     };
   } catch (error) {
@@ -232,6 +263,7 @@ function Resources() {
   const [uploading, setUploading] = useState(false);
   const [pendingResources, setPendingResources] = useState([]);
   const [pendingCourseId, setPendingCourseId] = useState("");
+  const [assigningCourse, setAssigningCourse] = useState(false);
   const [removeTarget, setRemoveTarget] = useState(null);
   const [clearAllOpen, setClearAllOpen] = useState(false);
   const [clearCountdown, setClearCountdown] = useState(3);
@@ -257,8 +289,6 @@ function Resources() {
   const [portableOpen, setPortableOpen] = useState(false);
   const [portableSelection, setPortableSelection] = useState([]);
   const [portableLink, setPortableLink] = useState("");
-  const [portablePayload, setPortablePayload] = useState(null);
-  const [portableRestoreSelection, setPortableRestoreSelection] = useState([]);
   const [portableProgress, setPortableProgress] = useState(null);
   const [portableError, setPortableError] = useState("");
   const [portableBusy, setPortableBusy] = useState(false);
@@ -359,6 +389,22 @@ function Resources() {
     let items = placedLocalItems;
     setResources(items);
     setCourseDescriptions(descriptions);
+    // Rehydrate the existing assignment queue after a refresh. Skipped items
+    // are deliberately excluded so Skip keeps its established meaning.
+    const recoverableAssignments = currentLocalItems
+      .filter((item) =>
+        !item.courseId &&
+        item.assignmentStatus !== "skipped" &&
+        ["awaiting-classification", "recognition-uncertain", "recognition-failed"].includes(item.recognitionStatus),
+      )
+      .map((resource) => ({
+        resource,
+        suggestedCourseId: resource.suggestions?.[0]?.courseId || "",
+      }));
+    setPendingResources((current) => current.length ? current : recoverableAssignments);
+    if (recoverableAssignments.length) {
+      setPendingCourseId((current) => current || recoverableAssignments[0].suggestedCourseId);
+    }
     await Promise.all(placedLocalItems
       .filter((item, index) => item.curriculumStatus !== currentLocalItems[index].curriculumStatus)
       .map((item) => saveResource(item).catch(() => {})));
@@ -599,7 +645,9 @@ function Resources() {
             completed: progress.completed,
             total: progress.total,
             activeFiles: progress.name ? [progress.name] : [],
-            message: progress.name ? `Processing ${progress.name}` : "Saving your library changes…",
+            message: progress.name
+              ? `${progress.stage === "analysing" ? "Analyzing" : "Processing"} ${progress.name}`
+              : "Saving your library changes…",
           });
           if (job) updateBackgroundJob(accountId, job.id, {
             stage: progress.stage,
@@ -630,7 +678,7 @@ function Resources() {
       });
 
       const newlyPending = batch.resources
-        .filter((resource) => !resource.courseId)
+        .filter((resource) => !resource.courseId && resource.assignmentStatus !== "skipped")
         .map((resource) => ({ resource, suggestedCourseId: resource.suggestions?.[0]?.courseId || "" }));
       if (newlyPending.length) {
         setPendingResources((current) => [...current, ...newlyPending]);
@@ -688,7 +736,9 @@ function Resources() {
    
   const assignResource = async (resource, courseId) => {
     const course = OAU_PHARMD_COURSES.find((item) => item.id === courseId);
-    if (!course || !accountId) return;
+    if (!course || !accountId || assigningCourse) return;
+
+    setAssigningCourse(true);
 
     try {
       const updatedResource = {
@@ -696,6 +746,8 @@ function Resources() {
         courseId,
         course,
         assignmentStatus: "manual",
+        recognitionStatus: "classified",
+        publicationStatus: "published",
         updatedAt: new Date().toISOString(),
       };
       await saveResource(updatedResource);
@@ -727,19 +779,45 @@ function Resources() {
       notify("success", `Assigned to ${course.code}. RxCT will use this correction for similar documents.`);
     } catch (saveError) {
       notify("error", saveError.message || "Could not save that course assignment.");
+    } finally {
+      setAssigningCourse(false);
     }
   };
 
   const skipCourseAssignment = async () => {
     if (!pendingResource) return;
     const skippedName = pendingResource.name;
+    try {
+      await saveResource({
+        ...pendingResource,
+        assignmentStatus: "skipped",
+        recognitionStatus: "unresolved-skipped",
+        publicationStatus: "staged",
+        updatedAt: new Date().toISOString(),
+      });
+    } catch (error) {
+      notify("error", error.message || "Could not skip this document.");
+      return;
+    }
     setPendingResources((current) => current.slice(1));
     setPendingCourseId(pendingResources[1]?.suggestedCourseId || "");
     notify("success", `${skippedName} remains in Unorganized. You can assign it later.`);
   };
 
-  const skipAllCourseAssignments = () => {
+  const skipAllCourseAssignments = async () => {
     const count = pendingResources.length;
+    try {
+      await Promise.all(pendingResources.map(({ resource }) => saveResource({
+        ...resource,
+        assignmentStatus: "skipped",
+        recognitionStatus: "unresolved-skipped",
+        publicationStatus: "staged",
+        updatedAt: new Date().toISOString(),
+      })));
+    } catch (error) {
+      notify("error", error.message || "Could not skip these documents.");
+      return;
+    }
     setPendingResources([]);
     setPendingCourseId("");
     notify("success", `${count} document${count === 1 ? "" : "s"} left in Unorganized. You can assign them later.`);
@@ -956,8 +1034,6 @@ function Resources() {
   };
   const startShare = () => {
     setPortableSelection([]);
-    setPortablePayload(null);
-    setPortableRestoreSelection([]);
     setPortableLink("");
     setPortableError("");
     setPortableProgress(null);
@@ -994,134 +1070,34 @@ function Resources() {
         controller.signal,
       );
       const origin = typeof window !== "undefined" ? window.location.origin : "https://rxct.vercel.app";
-      setPortableLink(`${origin}/resources?backup=${encodeURIComponent(result.token)}`);
+      setPortableLink(`${origin}/resources?export=${encodeURIComponent(result.token)}`);
       setPortableProgress({ stage: "complete", completed: selected.length, total: selected.length });
       if (job) await completeBackgroundJob(accountId, job.id, {
         processedItems: selected.length,
         processedBytes: selected.reduce((sum, resource) => sum + Number(resource.blob?.size || 0), 0),
       });
-      notify("success", "Portable backup created.");
+      notify("success", "Export created and ready to share.");
     } catch (error) {
-      if (error.name !== "AbortError") setPortableError(error.message || "Could not create the portable backup.");
+      if (error.name !== "AbortError") setPortableError(error.message || "Could not create the export.");
       if (job) await failBackgroundJob(accountId, job.id, error).catch(() => {});
     } finally {
       if (portableController.current === controller) portableController.current = null;
       setPortableBusy(false);
     }
   };
-
-  const loadPortableBackup = useCallback(async (token) => {
-    setPortableBusy(true);
-    setPortableError("");
-    try {
-      const payload = await resolvePortableExport(token);
-      setPortablePayload(payload);
-      setPortableRestoreSelection((payload.items || []).map((item) => item.content_hash));
-      setPortableProgress(null);
-    } catch (error) {
-      setPortableError(error.message || "That portable backup could not be opened.");
-    } finally {
-      setPortableBusy(false);
-    }
-  }, []);
 
   useEffect(() => {
     const token = typeof window !== "undefined"
-      ? new URLSearchParams(window.location.search).get("backup")
+      ? new URLSearchParams(window.location.search).get("export") || new URLSearchParams(window.location.search).get("backup")
       : "";
     if (!token) return undefined;
     const timer = window.setTimeout(() => {
-      setPortableOpen(true);
-      loadPortableBackup(token);
+      setImportSource("rxct");
+      setImportUrl(window.location.href);
+      setImportOpen(true);
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [loadPortableBackup]);
-
-  const restorePortableBackup = async () => {
-    if (!portablePayload || portableBusy) return;
-    const controller = new AbortController();
-    portableController.current = controller;
-    setPortableBusy(true);
-    setPortableError("");
-    const selected = (portablePayload.items || []).filter((item) => portableRestoreSelection.includes(item.content_hash));
-    const manifestByHash = new Map((portablePayload.manifest?.documents || []).map((document) => [document.contentHash, document]));
-    let job = null;
-    try {
-      job = await createBackgroundJob({
-        accountId,
-        type: "import",
-        totalItems: selected.length,
-        totalBytes: selected.reduce((sum, item) => sum + Number(item.file_size || 0), 0),
-        checkpoint: { source: "portable", token: portablePayload.token, hashes: selected.map((item) => item.content_hash) },
-      });
-      const totalBytes = selected.reduce((sum, candidate) => sum + Number(candidate.file_size || 0), 0);
-      const startedAt = Date.now();
-      const batch = await importPdfDocuments({
-        accountId,
-        items: selected,
-        signal: controller.signal,
-        loadItem: async (item, signal) => ({
-          ...item,
-          file: await downloadPortableDocument(portablePayload.token, item, signal),
-        }),
-        validateEntry: ({ item, contentHash }) => {
-          if (contentHash !== item.content_hash) throw new Error(`${item.display_name} failed hash validation.`);
-        },
-        onProgress: (progress) => {
-          const processedBytes = selected
-            .slice(0, progress.completed || 0)
-            .reduce((sum, item) => sum + Number(item.file_size || 0), 0);
-          const elapsed = Math.max(1, Date.now() - startedAt) / 1000;
-          const speedBytesPerSecond = processedBytes / elapsed;
-          const etaSeconds = speedBytesPerSecond ? Math.max(0, (totalBytes - processedBytes) / speedBytesPerSecond) : null;
-          setPortableProgress({ ...progress, uploadedBytes: processedBytes, totalBytes, speedBytesPerSecond, etaSeconds });
-          updateBackgroundJob(accountId, job.id, {
-            stage: progress.stage,
-            processedItems: progress.completed || 0,
-            totalItems: selected.length,
-            processedBytes,
-            totalBytes,
-            estimatedRemainingSeconds: etaSeconds,
-          }).catch(() => {});
-        },
-        onCheckpoint: (checkpoint) => updateBackgroundJob(accountId, job.id, {
-          stage: checkpoint.stage,
-          checkpoint: { ...job.checkpoint, ...checkpoint },
-          processedItems: checkpoint.processed || 0,
-        }).catch(() => {}),
-        buildResource: (item, contentHash, status) => ({
-          ...buildImportedResource({ ...item, name: manifestByHash.get(contentHash)?.name || item.display_name }, contentHash, accountId, status, "portable-library"),
-          portableIntelligence: manifestByHash.get(contentHash) || null,
-          id: `${accountId}-${contentHash}`,
-          accountId,
-          name: manifestByHash.get(contentHash)?.name || item.display_name,
-          mimeType: "application/pdf",
-          size: item.file.size,
-          blob: item.file,
-          contentHash,
-          source: "portable-library",
-          assignmentStatus: status,
-          recognitionStatus: status,
-          updatedAt: new Date().toISOString(),
-        }),
-        understand: (resource, pdfBytes) => understandImportedResource(resource, pdfBytes, accountId),
-      });
-      const restored = batch.imported;
-      await refresh();
-      await completeBackgroundJob(accountId, job.id, {
-        processedItems: selected.length,
-        processedBytes: totalBytes,
-        checkpoint: { imported: batch.imported, duplicates: batch.duplicates, failed: batch.failed },
-      });
-      notify("success", `${restored} document${restored === 1 ? "" : "s"} restored.`);
-    } catch (error) {
-      if (error.name !== "AbortError") setPortableError(error.message || "Could not restore that backup.");
-      if (job) await failBackgroundJob(accountId, job.id, error).catch(() => {});
-    } finally {
-      if (portableController.current === controller) portableController.current = null;
-      setPortableBusy(false);
-    }
-  };
+  }, []);
 
   const makeShare = async () => {
     if (exportController.current) return;
@@ -1261,6 +1237,61 @@ if (controller.signal.aborted) return;
 
     try {
       if (importSource === "rxct") {
+        if (importPayload.importType === "portable") {
+          job = await createBackgroundJob({
+            accountId,
+            type: "import",
+            totalItems: selectedItems.length,
+            totalBytes: selectedItems.reduce((sum, item) => sum + Number(item.file_size || 0), 0),
+            checkpoint: { source: "portable-export", token: importPayload.token, hashes: selectedItems.map((item) => item.content_hash) },
+          });
+          const manifestByHash = new Map((importPayload.manifest?.documents || []).map((document) => [document.contentHash, document]));
+          const batch = await importPdfDocuments({
+            accountId,
+            items: selectedItems,
+            signal: controller.signal,
+            loadItem: async (item, signal) => ({
+              ...item,
+              file: await downloadPortableDocument(importPayload.token, item, signal),
+            }),
+            validateEntry: ({ item, contentHash, bytes }) => {
+              if (contentHash !== item.content_hash) throw new Error(`${item.name} failed hash validation.`);
+              if (bytes.byteLength !== Number(item.file_size)) throw new Error(`${item.name} has an unexpected file size.`);
+            },
+            onProgress: (progress) => {
+              updateProgress(progress);
+              updateBackgroundJob(accountId, job.id, {
+                stage: progress.stage,
+                processedItems: progress.completed || 0,
+                totalItems: selectedItems.length,
+                processedBytes: selectedItems.slice(0, progress.completed || 0).reduce((sum, item) => sum + Number(item.file_size || 0), 0),
+              }).catch(() => {});
+            },
+            onCheckpoint: (checkpoint) => updateBackgroundJob(accountId, job.id, {
+              stage: checkpoint.stage,
+              checkpoint: { ...job.checkpoint, ...checkpoint },
+              processedItems: checkpoint.processed || 0,
+            }).catch(() => {}),
+            buildResource: (item, contentHash, status) => ({
+              ...buildImportedResource(item, contentHash, accountId, status, "portable-library"),
+              portableIntelligence: manifestByHash.get(contentHash) || null,
+            }),
+            understand: (resource, pdfBytes) => understandImportedResource(resource, pdfBytes, accountId),
+          });
+          importedCount = batch.imported;
+          failedFiles.push(...batch.failures.map(({ item, error }) => `${item.name}: ${error.message || "could not be imported"}`));
+          await completeBackgroundJob(accountId, job.id, {
+            processedItems: selectedItems.length,
+            processedBytes: selectedItems.reduce((sum, item) => sum + Number(item.file_size || 0), 0),
+            checkpoint: { imported: batch.imported, duplicates: batch.duplicates, failed: batch.failed },
+          });
+          await refresh();
+          setImportFeedback({
+            type: "success",
+            message: failedFiles.length ? `${importedCount} imported; ${failedFiles.length} failed.` : `${importedCount} document${importedCount === 1 ? "" : "s"} downloaded and imported successfully.`,
+          });
+          return;
+        }
         job = await createBackgroundJob({
           accountId,
           type: "import",
@@ -1792,6 +1823,7 @@ if (controller.signal.aborted) return;
           setSelectedCourseId={setPendingCourseId}
           suggestions={pendingResource.suggestions || []}
           queueCount={pendingResources.length}
+          assigningCourse={assigningCourse}
           onAssign={() => assignResource(pendingResource, pendingCourseId)}
           onSkip={skipCourseAssignment}
           onSkipAll={skipAllCourseAssignments}
@@ -1851,15 +1883,10 @@ if (controller.signal.aborted) return;
           selection={portableSelection}
           setSelection={setPortableSelection}
           link={portableLink}
-          payload={portablePayload}
-          restoreSelection={portableRestoreSelection}
-          setRestoreSelection={setPortableRestoreSelection}
           progress={portableProgress}
           error={portableError}
           busy={portableBusy}
           onCreate={createPortableBackup}
-          onLoad={loadPortableBackup}
-          onRestore={restorePortableBackup}
           onClose={() => {
             if (portableBusy) {
               portableController.current?.abort();
@@ -1917,14 +1944,30 @@ if (controller.signal.aborted) return;
                   });
                 }, controller.signal);
               } else {
-                const token = getShareTokenFromInput(importUrl);
-                payload = await resolveLibraryShare(token, (progress) => {
-                  setImportFeedback({
-                    type: "progress",
-                    ...progress,
-                    message: progressLabel(progress),
-                  });
-                }, controller.signal);
+                const portableToken = getPortableTokenFromInput(importUrl);
+                if (portableToken) {
+                  const portable = await resolvePortableExport(portableToken);
+                  payload = {
+                    ...portable,
+                    importType: "portable",
+                    items: (portable.items || []).map((item) => ({
+                      ...item,
+                      id: item.content_hash,
+                      name: item.display_name,
+                      size: item.file_size,
+                      mimeType: item.mime_type || "application/pdf",
+                    })),
+                  };
+                } else {
+                  const token = getShareTokenFromInput(importUrl);
+                  payload = await resolveLibraryShare(token, (progress) => {
+                    setImportFeedback({
+                      type: "progress",
+                      ...progress,
+                      message: progressLabel(progress),
+                    });
+                  }, controller.signal);
+                }
               }
               if (controller.signal.aborted) return;
 
@@ -2214,7 +2257,7 @@ function CourseFolder({ accountId, course, resources, description, onBack, onSav
   );
 }
 
-function CoursePrompt({ resource, selectedCourseId, setSelectedCourseId, suggestions, queueCount, onAssign, onSkip, onSkipAll }) {
+function CoursePrompt({ resource, selectedCourseId, setSelectedCourseId, suggestions, queueCount, assigningCourse, onAssign, onSkip, onSkipAll }) {
   return (
     <div className={styles.modalBackdrop}>
       <section className={`${styles.modal} resourceCoursePrompt`} role="dialog" aria-modal="true" aria-labelledby="course-prompt-title">
@@ -2252,6 +2295,7 @@ function CoursePrompt({ resource, selectedCourseId, setSelectedCourseId, suggest
         <select
           id="resource-course-select"
           value={selectedCourseId}
+          disabled={assigningCourse}
           onChange={(event) => setSelectedCourseId(event.target.value)}
         >
           <option value="">Select a course…</option>
@@ -2264,8 +2308,15 @@ function CoursePrompt({ resource, selectedCourseId, setSelectedCourseId, suggest
         <div className={styles.modalActions}>
           <button type="button" className={styles.secondaryButton} onClick={onSkip}>Skip this</button>
           <button type="button" className={styles.secondaryButton} onClick={onSkipAll}>Skip all</button>
-          <button type="button" className={styles.primaryAction} disabled={!selectedCourseId} onClick={onAssign}>
-            Assign course
+          <button
+            type="button"
+            className={styles.primaryAction}
+            disabled={!selectedCourseId || assigningCourse}
+            aria-busy={assigningCourse}
+            onClick={onAssign}
+          >
+            {assigningCourse && <i className="fa-solid fa-spinner fa-spin" aria-hidden="true" />}
+            {assigningCourse ? " Assigning…" : "Assign course"}
           </button>
         </div>
       </section>
@@ -2595,44 +2646,33 @@ function ResourceCard({ resource, onOpen, onAssign, onDelete }) {
     </article>
   );
 }
-function PortableDialog({ resources, selection, setSelection, link, payload, restoreSelection, setRestoreSelection, progress, error, busy, onCreate, onLoad, onRestore, onClose }) {
-  const [token, setToken] = useState("");
-  const items = payload?.items || [];
+function PortableDialog({ resources, selection, setSelection, link, progress, error, busy, onCreate, onClose }) {
   const allSelected = resources.length > 0 && resources.every((resource) => selection.includes(resource.id));
-  const allRestoreSelected = items.length > 0 && items.every((item) => restoreSelection.includes(item.content_hash));
   const selectedBytes = resources
     .filter((resource) => selection.includes(resource.id) && resource.blob)
     .reduce((sum, resource) => sum + resource.blob.size, 0);
-  const restoreBytes = items
-    .filter((item) => restoreSelection.includes(item.content_hash))
-    .reduce((sum, item) => sum + item.file_size, 0);
-
   const toggle = (id) => setSelection((current) => current.includes(id)
     ? current.filter((item) => item !== id)
     : [...current, id]);
-  const toggleRestore = (hash) => setRestoreSelection((current) => current.includes(hash)
-    ? current.filter((item) => item !== hash)
-    : [...current, hash]);
-
   return (
     <div className={styles.modalBackdrop}>
       <section className={styles.modal} role="dialog" aria-modal="true" aria-labelledby="portable-title">
         <div className={styles.modalHeader}>
-          <div><span className={styles.sectionKicker}>PORTABLE LIBRARY</span><h2 id="portable-title">Share or restore library</h2></div>
+          <div><span className={styles.sectionKicker}>EXPORT LIBRARY</span><h2 id="portable-title">Export selected documents</h2></div>
           <button type="button" className={styles.closeButton} onClick={onClose} aria-label="Close"><i className="fa-solid fa-xmark" /></button>
         </div>
-        <p className={styles.modalIntro}>Portable packages preserve PDFs and document metadata. Share links expire after seven days of inactivity.</p>
-        {error && <div className="shareError" role="alert"><strong>Backup unavailable</strong><p>{error}</p></div>}
+        <p className={styles.modalIntro}>Share selected PDFs with their available document metadata. Export links expire after seven days of inactivity.</p>
+        {error && <div className="shareError" role="alert"><strong>Export unavailable</strong><p>{error}</p></div>}
         {progress && (
           <div className={styles.modalFeedback} role="status">
-            <span>{progress.name ? `${progress.stage === "downloading" ? "Restoring" : "Uploading"} ${progress.name}` : progressLabel(progress, "export")}</span>
+            <span>{progress.name ? `${progress.stage === "downloading" ? "Importing" : "Uploading"} ${progress.name}` : progressLabel(progress, "export")}</span>
             {progress.totalBytes > 0 && (
               <small>{formatBytes(progress.uploadedBytes || 0)} of {formatBytes(progress.totalBytes)}
                 {progress.speedBytesPerSecond ? ` · ${formatBytes(progress.speedBytesPerSecond)}/s` : ""}
                 {progress.etaSeconds ? ` · about ${Math.ceil(progress.etaSeconds)}s left` : ""}
               </small>
             )}
-            {progress.total > 0 && <progress value={progress.completed || 0} max={progress.total} aria-label="Backup progress" style={{ display: "block", width: "100%", marginTop: 9 }} />}
+            {progress.total > 0 && <progress value={progress.completed || 0} max={progress.total} aria-label="Export or import progress" style={{ display: "block", width: "100%", marginTop: 9 }} />}
           </div>
         )}
         <div className={styles.selectionActions}>
@@ -2651,37 +2691,9 @@ function PortableDialog({ resources, selection, setSelection, link, payload, res
             </label>
           ))}
         </div>
-        <div className={styles.importUrl}>
-          <input value={token} onChange={(event) => setToken(event.target.value)} placeholder="Paste backup link or token to restore" aria-label="Portable backup link" />
-          <button type="button" className={styles.secondaryButton} disabled={!token.trim() || busy} onClick={() => onLoad(token.trim())}>Load package</button>
-        </div>
-        {items.length > 0 && (
-          <>
-            <div className={styles.selectionActions}>
-              <span>{restoreSelection.length} of {items.length} selected · {formatBytes(restoreBytes)}</span>
-              <label className="selectAllCheckbox">
-                <input type="checkbox" checked={allRestoreSelected} disabled={busy} onChange={(event) => setRestoreSelection(event.target.checked ? items.map((item) => item.content_hash) : [])} />
-                <span>Select all</span>
-              </label>
-            </div>
-            <div className={styles.modalList}>
-              {items.map((item) => (
-                <label key={item.content_hash}>
-                  <input type="checkbox" checked={restoreSelection.includes(item.content_hash)} disabled={busy} onChange={() => toggleRestore(item.content_hash)} />
-                  <span>{item.display_name}</span>
-                  <small>
-                    {Math.round(item.file_size / 1024)} KB
-                    {item.text || item.course_id || item.course ? " · intelligence included" : " · PDF only"}
-                  </small>
-                </label>
-              ))}
-            </div>
-          </>
-        )}
-        {link && <div className={styles.shareResult}><input readOnly value={link} aria-label="Portable backup link" /></div>}
+        {link && <div className={styles.shareResult}><input readOnly value={link} aria-label="Export share link" /></div>}
         <div className={styles.modalActions}>
           <button type="button" className={styles.secondaryButton} onClick={onClose}>{busy ? "Cancel" : "Close"}</button>
-          {items.length > 0 && <button type="button" className={styles.secondaryButton} disabled={!restoreSelection.length || busy} onClick={onRestore}>{busy ? "Restoring…" : `Restore ${restoreSelection.length}`}</button>}
           <button type="button" className={styles.primaryAction} disabled={!selection.some((id) => resources.find((resource) => resource.id === id)?.blob) || busy} onClick={onCreate}>{busy ? "Creating…" : `Create package (${selection.length})`}</button>
         </div>
       </section>
@@ -2788,6 +2800,16 @@ function ShareDialog({ resources, selection, setSelection, link, error, busy, pr
       </section>
     </div>
   );
+}
+
+function getPortableTokenFromInput(value) {
+  const input = String(value || "").trim();
+  try {
+    const url = new URL(input);
+    return url.searchParams.get("export") || url.searchParams.get("backup") || "";
+  } catch {
+    return "";
+  }
 }
 
 function getShareTokenFromInput(value) {

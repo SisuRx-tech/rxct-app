@@ -10,6 +10,11 @@ test("rejects an empty or non-PDF response", () => {
   assert.equal(validatePdfBytes(new TextEncoder().encode("not a pdf")), false);
 });
 
+test("rejects an HTML or PHP server response before PDF.js", () => {
+  assert.equal(validatePdfBytes(new TextEncoder().encode("<?php echo 'download failed';")), false);
+  assert.equal(validatePdfBytes(new TextEncoder().encode("<html><body>download failed</body></html>")), false);
+});
+
 test("validates a file-like PDF once and returns its bytes", async () => {
   const file = {
     name: "lecture.pdf",
