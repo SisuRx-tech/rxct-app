@@ -3,6 +3,7 @@ import {
   importCloudShare,
   resolveCloudShare,
 } from "./cloudResources";
+import { findDuplicateResource } from "./resourceLibrary";
 
 const SHARE_ORIGIN = "https://rxct.vercel.app";
 
@@ -158,11 +159,25 @@ export async function importLibraryItems(
       (candidate) => candidate.cloudDocumentId === item.document_id
     );
 
+    const contentHash = item.document?.content_hash || source?.contentHash || "";
+    const duplicate = contentHash
+      ? await findDuplicateResource(accountId, contentHash)
+      : null;
+    if (duplicate) {
+      completed += 1;
+      onProgress?.({
+        stage: "duplicate",
+        completed,
+        total: selected.length,
+      });
+      continue;
+    }
+
     await saveResource({
       id: `${accountId}-cloud-${item.id}`,
       accountId,
       cloudItemId: item.id,
-      contentHash: item.document?.content_hash || source?.contentHash || "",
+      contentHash,
       name: item.display_name,
       mimeType: item.document?.mime_type || "application/pdf",
       size: item.document?.file_size || source?.size || 0,

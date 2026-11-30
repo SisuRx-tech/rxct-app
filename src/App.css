@@ -399,6 +399,17 @@ body::-webkit-scrollbar-thumb:hover,
   transition: width .2s ease;
 }
 
+.global-upload-progress-track.is-indeterminate span {
+  width: 38% !important;
+  animation: global-upload-progress-pulse 1.35s ease-in-out infinite;
+}
+
+@keyframes global-upload-progress-pulse {
+  0% { transform: translateX(-110%); }
+  50% { transform: translateX(165%); }
+  100% { transform: translateX(280%); }
+}
+
 .global-upload-details {
   display: flex;
   justify-content: space-between;

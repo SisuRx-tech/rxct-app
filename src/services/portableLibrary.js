@@ -7,7 +7,13 @@ async function call(action, payload = {}) {
   const { data, error } = await supabase.functions.invoke(FUNCTION_NAME, {
     body: { action, ...payload },
   });
-  if (error) throw new Error(error.message || "Portable library request failed.");
+  if (error) {
+    const message = error.message || "";
+    if (/failed to send a request|function fetch failed|edge function/i.test(message)) {
+      throw new Error("Export service is unavailable. The rxct-portable-export Edge Function must be deployed and configured before exports can be created.");
+    }
+    throw new Error(message || "Export request failed.");
+  }
   if (data?.error) throw new Error(data.error);
   return data;
 }

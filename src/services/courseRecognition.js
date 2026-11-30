@@ -1,4 +1,8 @@
-import { rankCourseCandidates } from "./recognition/documentIntelligence.js";
+import {
+  getCourseProfileFingerprint,
+  normalize as normalizeRecognitionText,
+  rankCourseCandidates,
+} from "./recognition/documentIntelligence.js";
 
 const STOP_WORDS = new Set([
   "and", "the", "for", "with", "from", "into", "of", "in", "to",
@@ -8,6 +12,10 @@ const STOP_WORDS = new Set([
 ]);
 
 const CODE_PATTERN = /\b[A-Z]{2,5}\s*[-/]?\s*\d{3}[A-Z]?\b/g;
+const MAX_RECOGNITION_CACHE_ENTRIES = 128;
+const RECOGNITION_CACHE_TTL_MS = 5 * 60 * 1000;
+const RECOGNITION_ALGORITHM_VERSION = "recognition-v4";
+const recognitionCache = new Map();
 
 function normalize(value) {
   return String(value || "")
@@ -35,136 +43,11 @@ function tokenSimilarity(left, right) {
   return overlap / Math.sqrt(a.size * b.size);
 }
 
-function courseText(course) {
-  return [
-    course.code,
-    course.title,
-    course.courseContents,
-    ...(course.learningOutcomes || []),
-  ].join(" ");
-}
-
 function getDocumentLines(documentText) {
   return String(documentText || "")
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);
-}
-
-function getCodeEvidence(code, documentText, courseTitle = '') {
-  const normalizedCode = normalize(code);
-  const lines = getDocumentLines(documentText);
-  const matchingLines = [];
-
-  lines.forEach((line, index) => {
-    if (new RegExp(
-        `(^|[^a-z0-9])${normalizedCode.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\$&")}($|[^a-z0-9])`,
-        "i"
-      ).test(normalize(line))) {
-      matchingLines.push({ line, index });
-    }
-  });
-
-  if (!matchingLines.length) {
-    return {
-      found: false,
-      contextual: false,
-      occurrences: 0,
-      nearbyTitleMatches: 0,
-    };
-  }
-
-
-  const headerPattern =
-    /\b(COURSE CODE|COURSE TITLE|SUBJECT|COURSE|MODULE|LECTURE|NOTES|TOPIC)\b/i;
-
-  let nearbyTitleMatches = 0;
-  let contextual = false;
-
-  for (const match of matchingLines) {
-    const surroundingLines = lines.slice(
-      Math.max(0, match.index - 1),
-      Math.min(lines.length, match.index + 2),
-    );
-
-    const surroundingText = surroundingLines.join(" ");
-    const hasHeaderContext = headerPattern.test(surroundingText);
-    const surroundingTokens = new Set(meaningfulTokens(surroundingText));
-    const titleTokens = meaningfulTokens(courseTitle);
-    const titleMatchCount = titleTokens.filter((token) =>
-      surroundingTokens.has(token)
-    ).length;
-    const hasDescriptiveText = titleMatchCount >= 2;
-
-    nearbyTitleMatches = Math.max(nearbyTitleMatches, titleMatchCount);
-
-    // A code in a heading or beside descriptive course text is stronger
-    // evidence than a code appearing only in a reference or bibliography.
-    if (
-      hasDescriptiveText &&
-      (hasHeaderContext || match.index < 8)
-    ) {
-      contextual = true;
-    }
-  }
-
-  return {
-    found: true,
-    contextual,
-    occurrences: matchingLines.length,
-    nearbyTitleMatches,
-  };
-}
-
-function scoreCourse(course, documentText) {
-  const documentTokens = new Set(meaningfulTokens(documentText));
-  const titleTokens = meaningfulTokens(course.title);
-  const courseTokens = meaningfulTokens(courseText(course));
-
-  const titleMatches = titleTokens.filter((token) =>
-    documentTokens.has(token),
-  ).length;
-
-  const contentMatches = courseTokens.filter((token) =>
-    documentTokens.has(token),
-  ).length;
-
-  const titleScore = titleTokens.length
-    ? titleMatches / titleTokens.length
-    : 0;
-
-  const contentScore = courseTokens.length
-    ? contentMatches / courseTokens.length
-    : 0;
-
-  const codeEvidence = getCodeEvidence(course.code, documentText, course.title);
-
-  let score = Math.min(
-    0.94,
-    titleScore * 0.72 + contentScore * 0.28,
-  );
-
-  if (codeEvidence.found) {
-    score = codeEvidence.contextual
-      ? Math.max(score, 0.98)
-      : Math.max(score, 0.84);
-  }
-
-  return {
-    course,
-    score,
-    codeMatch: codeEvidence.found,
-    codeContextMatch: codeEvidence.contextual,
-    codeOccurrences: codeEvidence.occurrences,
-    titleMatches,
-    titleScore,
-    evidence: {
-      code: codeEvidence.found,
-      contextualCode: codeEvidence.contextual,
-      titleMatches,
-      titleTokenCount: titleTokens.length,
-    },
-  };
 }
 
 function detectExternalCourseCodes(documentText, courses) {
@@ -219,19 +102,53 @@ function detectExternalCourseCodes(documentText, courses) {
   return [...candidates.values()];
 }
 
-export function recognizeCourse(documentText, courses, adaptivePatterns = []) {
+function recognitionCacheKey(cacheKey, courses, adaptivePatterns, context = {}) {
+  const normalizedText = normalizeRecognitionText(cacheKey?.documentText || "");
+  if (!normalizedText) return null;
+  const contentFingerprint = `${normalizedText.length}:${compactHash(normalizedText)}:${compactHash(normalizedText, 2654435761)}:${normalizedText.slice(0, 96)}:${normalizedText.slice(-96)}`;
+  const courseKey = getCourseProfileFingerprint(courses || []);
+  const adaptiveKey = (adaptivePatterns || [])
+    .filter((pattern) => pattern.status === "active" && pattern.evidenceCount >= 3)
+    .map((pattern) => `${pattern.id || pattern.courseId}:${pattern.updatedAt || pattern.evidenceCount}:${pattern.status}:${(pattern.tokens || []).join(" ")}`)
+    .join(",");
+  const contextKey = JSON.stringify({
+    filename: context.filename || "",
+    level: context.profileLevel || "",
+    semester: context.profileSemester || "",
+  });
+  return `${RECOGNITION_ALGORITHM_VERSION}|${cacheKey.accountId || "anonymous"}|${contentFingerprint}|${courseKey}|${adaptiveKey}|${contextKey}`;
+}
+
+function compactHash(value, seed = 2166136261) {
+  let hash = seed >>> 0;
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 16777619) >>> 0;
+  }
+  return hash.toString(16).padStart(8, "0");
+}
+
+export function recognizeCourse(documentText, courses, adaptivePatterns = [], options = {}) {
   const availableCourses = Array.isArray(courses) ? courses : [];
+  const cacheKey = recognitionCacheKey({
+    documentText,
+    accountId: options.accountId,
+  }, availableCourses, adaptivePatterns, options);
+  const cached = cacheKey ? recognitionCache.get(cacheKey) : null;
+  if (cached) {
+    if (Date.now() - cached.createdAt <= RECOGNITION_CACHE_TTL_MS) {
+      return cached.result;
+    }
+    recognitionCache.delete(cacheKey);
+  }
 
   const intelligence = rankCourseCandidates(
-    { text: documentText },
+    { text: documentText, filename: options.filename, name: options.filename },
     availableCourses,
-  );
-
-  const intelligenceByCourse = new Map(
-    intelligence.candidates.map((candidate) => [
-      candidate.course,
-      candidate,
-    ]),
+    {
+      profileLevel: options.profileLevel,
+      profileSemester: options.profileSemester,
+    },
   );
 
   const adaptiveByCourse = new Map(
@@ -239,61 +156,72 @@ export function recognizeCourse(documentText, courses, adaptivePatterns = []) {
       .filter((pattern) => pattern.status === "active" && pattern.evidenceCount >= 3)
       .map((pattern) => [pattern.courseId, pattern]),
   );
+  const documentTokens = intelligence.documentFeatures?.documentTokens || new Set(meaningfulTokens(documentText));
 
-  const ranked = availableCourses
-    .map((course) => {
-      const existing = scoreCourse(course, documentText);
-      const inferred = intelligenceByCourse.get(course);
+  const ranked = intelligence.candidates
+    .map((inferred) => {
+      const course = inferred.course;
       const adaptive = adaptiveByCourse.get(course.id);
       const adaptiveMatch = adaptive
-        ? tokenSimilarity(meaningfulTokens(documentText), adaptive.tokens || [])
+        ? tokenSimilarity(documentTokens, adaptive.tokens || [])
         : 0;
-      const adaptiveScore = adaptiveMatch >= 0.72
-        ? Math.min(0.99, existing.score + Math.min(0.18, adaptiveMatch * 0.18))
-        : existing.score;
-
-      if (!inferred) return { ...existing, score: adaptiveScore, adaptiveMatch };
+      const adaptiveBonus = adaptiveMatch >= 0.72
+        ? Math.min(0.10, (adaptiveMatch - 0.72) * 0.35)
+        : 0;
 
       return {
-        ...existing,
-        score: Math.max(inferred.score, adaptiveScore),
+        ...inferred,
+        score: Math.min(1, inferred.score + adaptiveBonus),
         adaptiveMatch,
         intelligence: inferred,
       };
     })
-    .filter((candidate) => candidate.score >= 0.25)
+    .filter((candidate) => candidate.score >= 0.14 && candidate.suggestionStrength !== "weak")
     .sort((a, b) => b.score - a.score);
 
   const best = ranked[0] || null;
   const second = ranked[1] || null;
-
-  const highConfidence = Boolean(
-    best &&
-    ((intelligence.shouldAutoAssign && intelligence.recommendation === best.course) ||
-      (best.adaptiveMatch >= 0.82 && adaptiveByCourse.has(best.course.id)))
-  );
 
   const externalCandidates = detectExternalCourseCodes(
     documentText,
     availableCourses,
   );
 
-  const recognizedIdentity = best
+  // An explicit code that is absent from the active catalogue must not be
+  // replaced by a generic same-subject course. For example, a document that
+  // says PHA 201 should not silently become PHA 301 just because both contain
+  // the word "pharmacology". Keep the unmapped identity visible so the
+  // catalogue can be corrected or the user can confirm it manually.
+  const hasMappedCodeEvidence = intelligence.candidates.some((candidate) => candidate.codeMatch);
+  const externalIdentityConflict = Boolean(
+    externalCandidates.length &&
+    !hasMappedCodeEvidence &&
+    !best?.strongAcademicEvidence,
+  );
+  const effectiveBest = externalIdentityConflict ? null : best;
+  const effectiveSuggestions = externalIdentityConflict ? [] : ranked.slice(0, 5);
+  const highConfidence = Boolean(
+    effectiveBest &&
+    intelligence.shouldAutoAssign &&
+    intelligence.recommendation === effectiveBest.course,
+  );
+
+  const recognizedIdentity = effectiveBest
     ? {
-        code: best.course.code,
-        title: best.course.title,
+        code: effectiveBest.course.code,
+        title: effectiveBest.course.title,
         status: "in-catalogue",
-        confidence: Math.round(best.score * 100),
+        confidence: Math.round(effectiveBest.score * 100),
       }
     : externalCandidates[0] || null;
 
-  return {
-    best,
-    suggestions: ranked.slice(0, 5),
-    confidence: best ? Math.round(best.score * 100) : 0,
+  const result = {
+    best: effectiveBest,
+    suggestions: effectiveSuggestions,
+    confidence: effectiveBest ? Math.round(effectiveBest.score * 100) : 0,
     highConfidence,
-    ambiguous: Boolean(best && !highConfidence),
-    noMatch: !best,
+    ambiguous: Boolean(effectiveBest && intelligence.confidence === "ambiguous"),
+    noMatch: !effectiveBest || !intelligence.recommendation,
     secondConfidence: second
       ? Math.round(second.score * 100)
       : 0,
@@ -301,12 +229,26 @@ export function recognizeCourse(documentText, courses, adaptivePatterns = []) {
     // Additional identity information for later import-flow integration.
     recognizedIdentity,
     externalCandidates,
-    curriculumStatus: best
+    curriculumStatus: effectiveBest
       ? "in-catalogue"
       : externalCandidates.length
         ? "outside-catalogue"
         : "unresolved",
+    recognitionStage: intelligence.recognitionStage,
+    suggestionQuality: effectiveBest?.suggestionStrength || "weak",
+    suggestionReason: externalIdentityConflict
+      ? "An explicit course code is not present in the active catalogue; no unrelated course was substituted."
+      : intelligence.reason,
   };
+
+  if (cacheKey) {
+    if (recognitionCache.size >= MAX_RECOGNITION_CACHE_ENTRIES) {
+      recognitionCache.delete(recognitionCache.keys().next().value);
+    }
+    recognitionCache.set(cacheKey, { createdAt: Date.now(), result });
+  }
+
+  return result;
 }
 
 export function formatConfidence(confidence) {
