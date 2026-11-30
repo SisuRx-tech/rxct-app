@@ -2,17 +2,18 @@ import {
   findDuplicateResourceByNormalizedHash,
   findDuplicateResources,
   findNearDuplicateResources,
-  hashPdfContent,
+  hashDocumentContent,
   removeResource,
   saveResources,
-  validatePdfFile,
+  validateDocumentFile,
 } from "./resourceLibrary";
+import { validateImportBatchSize } from "./importLimits";
 
 function throwIfAborted(signal) {
   if (signal?.aborted) throw new DOMException("The operation was cancelled.", "AbortError");
 }
 
-export async function importPdfDocuments({
+export async function importDocuments({
   accountId,
   items,
   buildResource,
@@ -24,7 +25,9 @@ export async function importPdfDocuments({
   validateEntry,
   signal,
   loadItem = async (item) => item,
+  concurrency = 2,
 }) {
+  validateImportBatchSize(items);
   const prepared = [];
   for (let index = 0; index < items.length; index += 1) {
     const item = items[index];
@@ -32,8 +35,8 @@ export async function importPdfDocuments({
       throwIfAborted(signal);
       onProgress?.({ stage: "processing", completed: index, total: items.length, name: item.name });
       const loaded = await loadItem(item, signal);
-      const bytes = await validatePdfFile(loaded.file);
-      const contentHash = await hashPdfContent(loaded.file, bytes);
+      const bytes = await validateDocumentFile(loaded.file);
+      const contentHash = await hashDocumentContent(loaded.file, bytes);
       await validateEntry?.({ item: loaded, bytes, contentHash });
       // The file/Blob remains available for staging. Release the temporary
       // validation buffer before moving on to the next selected file.
@@ -82,37 +85,53 @@ export async function importPdfDocuments({
 
   const published = [];
   const processed = [];
+  let successfulImports = 0;
   const nearDuplicateReports = [];
-  for (let index = 0; index < unique.length; index += 1) {
+  let completedCount = 0;
+  let nextIndex = 0;
+  const normalizedBatch = new Map();
+
+  const processOne = async (index) => {
     const entry = unique[index];
     throwIfAborted(signal);
-    const stagedResource = staged.find((resource) => resource.contentHash === entry.contentHash);
+    const stagedResource = staged[index];
+    let processedResource = null;
     try {
-      const bytes = await validatePdfFile(entry.item.file);
+      const bytes = await validateDocumentFile(entry.item.file);
       onProgress?.({
         stage: "analysing",
-        completed: index,
+        completed: completedCount,
         total: unique.length,
         name: entry.item.name,
       });
-      const resource = await understand(stagedResource, bytes, entry.item);
-      const normalizedDuplicate = await findDuplicateResourceByNormalizedHash(
-        accountId,
-        resource.normalizedContentHash,
-        resource.id,
+      const resource = await understand(
+        stagedResource,
+        bytes,
+        entry.item,
+        (progress) => onProgress?.({ ...progress, name: entry.item.name }),
+        signal,
       );
+      const normalizedDuplicate = resource.normalizedContentHash
+        ? normalizedBatch.get(resource.normalizedContentHash) || await findDuplicateResourceByNormalizedHash(
+          accountId,
+          resource.normalizedContentHash,
+          resource.id,
+        )
+        : null;
       if (normalizedDuplicate) {
         await onDuplicate?.(entry, normalizedDuplicate);
         await removeResource(accountId, resource.id);
         duplicates.push({ entry, duplicate: normalizedDuplicate, match: "normalized-content" });
+        completedCount += 1;
         await onCheckpoint?.({
           stage: "duplicate",
           resourceIds: [resource.id],
-          processed: index + 1,
+          processed: completedCount,
           total: unique.length,
         });
-        continue;
+        return;
       }
+      if (resource.normalizedContentHash) normalizedBatch.set(resource.normalizedContentHash, resource);
       const nearDuplicateMatches = await findNearDuplicateResources(
         accountId,
         resource.contentSignature,
@@ -126,7 +145,7 @@ export async function importPdfDocuments({
       // `understand` may return an unresolved resource. It is intentionally
       // saved as awaiting-classification below; only assigned resources are
       // considered published by the organised-library UI.
-      const disposition = resource.courseId
+      const disposition = resource.documentType === "past-question" || resource.courseId
         ? { ...resource, recognitionStatus: "classified", publicationStatus: "published" }
         : {
           ...resource,
@@ -137,40 +156,49 @@ export async function importPdfDocuments({
           publicationStatus: "staged",
         };
       published.push(disposition);
-      onProgress?.({ stage: "saving", completed: published.length, total: unique.length, name: entry.item.name });
+      successfulImports += 1;
+      onProgress?.({ stage: "saving", completed: successfulImports, total: unique.length, name: entry.item.name });
       await onCheckpoint?.({
         stage: disposition.courseId ? "published" : "awaiting-classification",
         resourceIds: [disposition.id],
-        processed: published.length,
+        processed: successfulImports,
       });
       processed.push(disposition);
+      processedResource = disposition;
     } catch (error) {
-      const failedResource = {
-        ...stagedResource,
-        assignmentStatus: "unassigned",
-        recognitionStatus: "awaiting-classification",
-        publicationStatus: "staged",
-        processingError: error.message || "Document processing failed.",
-        updatedAt: new Date().toISOString(),
-      };
-      published.push(failedResource);
+      // A staged record is only a temporary safety checkpoint. If extraction
+      // or recognition fails, remove it so “failed” truly means not stored.
+      await removeResource(accountId, stagedResource.id).catch(() => {});
       failures.push({ item: entry.item, error });
-      await onCheckpoint?.({ stage: "failed", resourceIds: [failedResource.id], processed: published.length });
-      processed.push(failedResource);
+      await onCheckpoint?.({ stage: "failed", resourceIds: [], processed: completedCount });
     }
+    completedCount += 1;
     await onCheckpoint?.({
       stage: "processed",
-      resourceIds: [stagedResource.id],
-      processed: index + 1,
+      resourceIds: processedResource ? [stagedResource.id] : [],
+      processed: completedCount,
       total: unique.length,
     });
     // Persist each result immediately so refresh/recovery never loses the
     // last completed document. A later bad PDF cannot discard earlier work.
-    await saveResources([processed[processed.length - 1]]);
-  }
+    if (processedResource) await saveResources([processedResource]);
+  };
+
+  const workerCount = Math.min(Math.max(1, Number(concurrency) || 1), 2, unique.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (nextIndex < unique.length) {
+      const index = nextIndex;
+      nextIndex += 1;
+      await processOne(index);
+    }
+  }));
 
   return {
-    imported: unique.length - duplicates.filter(({ entry }) => unique.includes(entry)).length,
+    // Files are durably staged before recognition. Keep storage and analysis
+    // outcomes separate so a recognition failure is not reported as a lost
+    // upload.
+    stored: successfulImports,
+    imported: successfulImports,
     duplicates: duplicates.length,
     failed: failures.length,
     failures,
@@ -178,3 +206,6 @@ export async function importPdfDocuments({
     resources: processed,
   };
 }
+
+// Backwards-compatible name for existing PDF/cloud callers.
+export const importPdfDocuments = importDocuments;

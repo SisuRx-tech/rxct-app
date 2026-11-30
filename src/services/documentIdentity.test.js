@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
 import {
   buildContentSignature,
+  hasMeaningfulDocumentText,
   isCautiousNearDuplicate,
   normalizeDocumentContent,
 } from "./documentIdentity.js";
+
+assert.equal(hasMeaningfulDocumentText("[PDF_PAGE 1]\n[PDF_PAGE 2]\n"), false);
+assert.equal(hasMeaningfulDocumentText("[PDF_PAGE 1]\n" + "pharmacology principles ".repeat(8)), true);
 
 const base = Array.from({ length: 80 }, (_, index) =>
   `Topic ${index}: pharmacokinetic clearance and therapeutic drug monitoring principles.`
@@ -38,4 +42,3 @@ assert.equal(
   ),
   false,
 );
-

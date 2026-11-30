@@ -120,6 +120,17 @@ function containsNormalizedCode(normalizedText, code) {
     .test(String(normalizedText || "").replace(/[_]/g, " "));
 }
 
+function matchesCourseCodeVariant(sourceText, code) {
+  const parts = normalize(code).split(" ");
+  if (parts.length !== 2) return false;
+  const letters = parts[0].replace(/[^a-z]/gi, "");
+  const digits = parts[1].replace(/[^0-9a-z]/gi, "");
+  if (!letters || !digits) return false;
+  const separators = "[\\s_\\-/]*";
+  const pattern = `${letters}${separators}${[...digits].join(separators)}`;
+  return new RegExp(`(^|[^a-z0-9])${pattern}($|[^a-z0-9])`, "i").test(sourceText);
+}
+
 function containsNormalizedPhrase(normalizedText, phrase) {
   if (!normalizedText || !phrase) return false;
   return ` ${normalizedText} `.includes(` ${phrase} `);
@@ -227,6 +238,13 @@ function extractDocumentText(document = {}) {
   ].filter(Boolean).join("\n");
 }
 
+function splitDocumentPages(text) {
+  const markedPages = [...String(text || "").matchAll(/\[PDF_PAGE\s+(\d+)\]([\s\S]*?)(?=\[PDF_PAGE\s+\d+\]|$)/gi)]
+    .map((match) => match[2].trim())
+    .filter(Boolean);
+  return markedPages.length ? markedPages : [String(text || "")];
+}
+
 function buildDocumentFeatures(document = {}, courses = [], options = {}) {
   const sourceText = extractDocumentText(document);
   const textLimit = Number(options.textLimit) > 0
@@ -234,23 +252,27 @@ function buildDocumentFeatures(document = {}, courses = [], options = {}) {
     : sourceText.length;
   const text = sourceText.slice(0, textLimit);
   const normalizedText = normalizeForMatching(text);
-  const lines = text.split(/\r?\n/).filter(Boolean).slice(0, 40);
+  const pageSections = splitDocumentPages(text);
+  const lines = text.split(/\r?\n/).filter(Boolean).slice(0, 60);
   const metadataText = lines
     .filter((line) => /^\[pdf_title\]/i.test(line))
     .join(" ")
     .replace(/^\[pdf_title\]\s*/i, "");
-  const headingText = lines
+  const headingText = pageSections
+    .flatMap((page) => page.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).slice(0, 6))
     .filter((line) => line.length < 180)
-    .slice(0, 20)
+    .slice(0, 40)
     .join(" ");
+  const frontMatterText = pageSections.slice(0, 3).join(" ");
   const filename = normalize(document.filename || document.name || "");
   const identityText = `${normalizedText} ${normalizeForMatching(filename)}`;
   const documentCodes = new Set(
     (identityText.match(COURSE_CODE_PATTERN) || []).map((code) => normalize(code)),
   );
-  const courseCodeMatches = new Set(
-    courses.filter((course) => documentCodes.has(normalize(getCourseCode(course)))),
-  );
+  const courseCodeMatches = new Set(courses.filter((course) =>
+    documentCodes.has(normalize(getCourseCode(course))) ||
+    matchesCourseCodeVariant(`${sourceText}\n${document.filename || document.name || ""}`, getCourseCode(course)),
+  ));
 
   return {
     text,
@@ -258,6 +280,8 @@ function buildDocumentFeatures(document = {}, courses = [], options = {}) {
     documentTokens: new Set(tokensFromNormalized(normalizedText)),
     headingTokens: new Set(tokens(headingText)),
     normalizedHeadingText: normalizeForMatching(headingText),
+    normalizedFrontMatterText: normalizeForMatching(frontMatterText),
+    pageSections,
     metadataTokens: new Set(tokens(metadataText)),
     normalizedMetadataText: normalizeForMatching(metadataText),
     filenameTokens: new Set(tokensFromNormalized(normalizeForMatching(filename))),
@@ -274,6 +298,8 @@ function scoreCourseCandidate(document, course, context = {}) {
     documentTokens,
     headingTokens,
     normalizedHeadingText,
+    normalizedFrontMatterText,
+    pageSections,
     metadataTokens,
     normalizedMetadataText,
     filenameTokens,
@@ -296,6 +322,8 @@ function scoreCourseCandidate(document, course, context = {}) {
     : containsNormalizedCode(normalizedText, profile.code);
   const titleEvidence = overlapScore(documentTokens, titleTokens);
   const titlePhraseMatch = containsNormalizedPhrase(normalizedText, normalizedTitle);
+  const headingTitleMatch = containsNormalizedPhrase(normalizedHeadingText, normalizedTitle);
+  const frontMatterTitleMatch = containsNormalizedPhrase(normalizedFrontMatterText, normalizedTitle);
   const metadataTitleMatch = containsNormalizedPhrase(normalizedMetadataText, normalizedTitle);
   const aliasPhraseMatch = normalizedAliases.some((alias) =>
     containsNormalizedPhrase(normalizedText, alias),
@@ -329,6 +357,13 @@ function scoreCourseCandidate(document, course, context = {}) {
   );
   const topicEvidenceScore = Math.min(1, matchedTopicWeight / 7);
   const distinctiveEvidenceScore = Math.min(1, distinctiveTopicWeight / 5);
+  const distinctivePageHits = pageSections.filter((page) => {
+    const pageTokens = new Set(tokensFromNormalized(normalizeForMatching(page)));
+    return distinctiveTopicTokens.filter((token) => pageTokens.has(token)).length >= 2;
+  }).length;
+  const distinctivePageCoverage = pageSections.length
+    ? Math.min(1, distinctivePageHits / Math.max(2, Math.min(4, pageSections.length)))
+    : 0;
 
   const matchedTopicPhrases = topicPhrases.filter((phrase) =>
     containsNormalizedPhrase(normalizedText, phrase),
@@ -402,12 +437,19 @@ function scoreCourseCandidate(document, course, context = {}) {
     documentSemester === courseSemester
   );
 
+  const contextLevel = Number(context.profileLevel || 0);
+  const contextSemester = normalize(context.profileSemester || "");
+  const profileLevelMatch = Boolean(contextLevel && courseLevel && contextLevel === courseLevel);
+  const profileSemesterMatch = Boolean(contextSemester && courseSemester && contextSemester === courseSemester);
+
   const contradictionPenalty = otherCourseCodes.length ? 0.65 : 0;
   // Identity evidence is deliberately stronger than generic vocabulary.
   // Shared terms such as microscopy or chemistry cannot win by themselves.
   const score = Math.max(0, Math.min(1,
     (codeMatch ? 0.52 : 0) +
     (titlePhraseMatch ? 0.34 : titleEvidence.score * 0.16) +
+    (headingTitleMatch ? 0.08 : 0) +
+    (frontMatterTitleMatch ? 0.08 : 0) +
     (metadataTitleMatch ? 0.10 : 0) +
     Math.min(0.08, metadataTopicTokens.length * 0.04) +
     (aliasPhraseMatch ? 0.28 : 0) +
@@ -417,16 +459,21 @@ function scoreCourseCandidate(document, course, context = {}) {
     phraseScore * 0.08 +
     phraseEvidenceScore * 0.14 +
     topicCombinationScore * 0.12 +
+    distinctivePageCoverage * 0.06 +
     Math.min(0.08, headingTopicPhrases.length * 0.04) +
     headingEvidence.score * 0.12 +
     filenameEvidence.score * 0.06 +
     (levelMatch ? 0.025 : 0) +
-    (semesterMatch ? 0.025 : 0) -
+    (semesterMatch ? 0.025 : 0) +
+    (profileLevelMatch ? 0.035 : 0) +
+    (profileSemesterMatch ? 0.025 : 0) -
     contradictionPenalty
   ));
 
   const academicEvidenceScore = Math.max(0, Math.min(1,
     (titlePhraseMatch ? 0.34 : titleEvidence.score * 0.16) +
+    (headingTitleMatch ? 0.08 : 0) +
+    (frontMatterTitleMatch ? 0.08 : 0) +
     (metadataTitleMatch ? 0.10 : 0) +
     Math.min(0.08, metadataTopicTokens.length * 0.04) +
     (aliasPhraseMatch ? 0.28 : 0) +
@@ -436,6 +483,7 @@ function scoreCourseCandidate(document, course, context = {}) {
     phraseScore * 0.08 +
     phraseEvidenceScore * 0.14 +
     topicCombinationScore * 0.12 +
+    distinctivePageCoverage * 0.06 +
     Math.min(0.08, headingTopicPhrases.length * 0.04) +
     headingEvidence.score * 0.12 +
     filenameEvidence.score * 0.06
@@ -480,6 +528,8 @@ function scoreCourseCandidate(document, course, context = {}) {
     score,
     codeMatch,
     titlePhraseMatch,
+    headingTitleMatch,
+    frontMatterTitleMatch,
     metadataTitleMatch,
     metadataTopicMatches: metadataTopicTokens,
     aliasPhraseMatch,
@@ -492,10 +542,13 @@ function scoreCourseCandidate(document, course, context = {}) {
     topicCombinationScore,
     headingTopicPhrases,
     distinctiveTopicScore,
+    distinctivePageCoverage,
     headingCoverage: headingEvidence.score,
     filenameCoverage: filenameEvidence.score,
     levelMatch,
     semesterMatch,
+    profileLevelMatch,
+    profileSemesterMatch,
     independentSignals,
     topicClusterSignal,
     topicCoverageSignal,
@@ -564,7 +617,9 @@ function rankRankedCandidates(document, courses, profiles, documentFeatures, con
     ? ranked.filter((candidate) =>
       candidate.course !== codedCandidate.course &&
       candidate.strongAcademicEvidence &&
-      candidate.academicEvidenceScore >= 0.52
+      candidate.academicEvidenceScore >= 0.52 &&
+      (!codedCandidate.strongAcademicEvidence ||
+        candidate.academicEvidenceScore >= codedCandidate.academicEvidenceScore + 0.25)
     )
     : [];
   const hasAcademicConflict = Boolean(
@@ -576,12 +631,26 @@ function rankRankedCandidates(document, courses, profiles, documentFeatures, con
     best.strongContentEvidence &&
     best.topicCoverage >= 0.22;
 
-  const shouldAutoAssign =
+  // A student's level is context, not identity. It can resolve a close tie
+  // between sibling course profiles only when the document itself is already
+  // strongly subject-specific and the top candidate is a course offered at
+  // that level. This prevents broad pharmacognosy textbooks from being
+  // auto-assigned for everyone while allowing a 200-level PCG 201 note with
+  // a narrow 201/301/302 tie to organize automatically.
+  const profileSupportedAuto =
+    best.profileLevelMatch &&
+    gap >= 0.02 &&
+    ((best.codeMatch && best.score >= 0.78 && best.academicEvidenceScore >= 0.35) ||
+      (best.score >= 0.82 && best.strongAcademicEvidence));
+
+  const shouldAutoAssign = profileSupportedAuto || (
     best.score >= 0.60 &&
     gap >= 0.12 &&
     best.independentSignals >= 2 &&
     !best.contradictionPenalty &&
-    (best.codeMatch || strongContentMatch || best.distinctiveTopicScore >= 0.5);
+    (best.codeMatch || strongContentMatch || best.distinctiveTopicScore >= 0.5 ||
+      (best.titlePhraseMatch && best.strongAcademicEvidence && gap >= 0.05))
+  );
 
   const meaningfulBest = (
     best.score >= 0.18 ||

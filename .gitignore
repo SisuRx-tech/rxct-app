@@ -9,6 +9,7 @@ lerna-debug.log*
 
 node_modules
 dist
+public/ocr
 dist-ssr
 *.local
 
@@ -35,3 +36,7 @@ dist-ssr
 # Local backup files
 *.bak
 *.replaced
+*.toast-backup
+*.intelligence-backup
+supabase/.temp/
+node:https

@@ -22,7 +22,25 @@ import {
   removeResource,
   saveResource,
 } from "../services/resourceLibrary";
-import { importPdfDocuments } from "../services/documentImport";
+import { hasMeaningfulDocumentText } from "../services/documentIdentity";
+import { importDocuments } from "../services/documentImport";
+import { MAX_IMPORT_FILES } from "../services/importLimits";
+import {
+  extractDocumentContent,
+  getDocumentFormat,
+  getDocumentMimeType,
+  isSupportedDocumentFile,
+} from "../services/documentExtraction";
+import {
+  HANDWRITING_SUPPORT,
+  getOcrConfidence,
+  getOcrEvidencePolicy,
+  mergeReliableOcrText,
+  ocrEmbeddedImages,
+  ocrImage,
+  ocrPdfPages,
+  selectOcrPages,
+} from "../services/localOcr";
 import {
   completeBackgroundJob,
   createBackgroundJob,
@@ -35,9 +53,10 @@ import {
   getRecognitionFailureSignals,
   recognizeCourse,
 } from "../services/courseRecognition";
-import { rankCourseCandidates } from "../services/recognition/documentIntelligence";
 import { getAllNotes } from "../services/notes";
 import { normalizeUserProfile } from "../services/userProfile";
+import { getAcademicContext } from "../services/academicContext";
+import { detectDocumentType } from "../services/recognition/documentTypeDetection";
 import { getStudyTasks, interpretStudyIntent, saveStudyTask, completeStudyTask, deleteStudyTask } from "../services/studyBrain";
 import {
   deleteCloudResource,
@@ -84,6 +103,7 @@ function progressLabel(progress, mode = "import") {
     : `Saving documents · ${count} complete`;
   if (stage === "scanning") return progress.message || "Scanning Drive folder…";
   if (stage === "connecting") return "Connecting to Google Drive…";
+  if (stage === "ocr" || stage === "ocr-loading") return "Reading image text locally…";
   if (stage === "resolving") return "Checking the shared library link…";
   if (stage === "manifest") return "Reading the shared library list…";
   if (stage === "complete") return "Transfer complete.";
@@ -109,9 +129,13 @@ function cloudItemToResource(item, accountId, local = null) {
     name: item.display_name || local?.name || "document.pdf",
     mimeType: document.mime_type || local?.mimeType || "application/pdf",
     size: Number(document.file_size || local?.size || 0),
-    courseId: item.course_id || null,
+    // Local IndexedDB is authoritative for offline organization. A stale
+    // cloud row with a null course must not erase a newer local assignment.
+    courseId: item.course_id || local?.courseId || null,
     course: item.course || local?.course || OAU_PHARMD_COURSES.find((course) => course.id === item.course_id) || null,
-    assignmentStatus: item.assignment_status || (item.course_id ? "assigned" : "unassigned"),
+    assignmentStatus: item.assignment_status && item.assignment_status !== "unassigned"
+      ? item.assignment_status
+      : local?.assignmentStatus || (item.course_id ? "assigned" : "unassigned"),
     lastOpenedAt: item.last_opened_at || local?.lastOpenedAt || null,
     lastOpenedSection: item.last_opened_section || local?.lastOpenedSection || "Document",
     progress: item.progress || local?.progress || {},
@@ -142,7 +166,7 @@ function buildImportedResource(item, contentHash, accountId, status = "processin
     fingerprint: `${accountId}-${contentHash}`,
     contentHash,
     name: item.name,
-    mimeType: "application/pdf",
+    mimeType: getDocumentMimeType(item.file),
     size: item.file.size,
     lastModified: item.file.lastModified,
     blob: item.file,
@@ -164,7 +188,7 @@ function buildImportedResource(item, contentHash, accountId, status = "processin
   };
 }
 
-async function understandImportedResource(resource, pdfBytes, accountId) {
+async function understandImportedResource(resource, fileBytes, accountId, user = null, onProgress = null, signal = null) {
   if (resource.portableIntelligence?.text && resource.portableIntelligence.pageCount) {
     const intelligence = resource.portableIntelligence;
     const normalizedContentHash = await hashNormalizedContent(intelligence.text);
@@ -186,21 +210,101 @@ async function understandImportedResource(resource, pdfBytes, accountId) {
   }
   let documentFingerprint = resource.fingerprint;
   try {
-    const { text, pageCount } = await extractPdfText(resource.blob, pdfBytes, {
-      shouldStop: ({ text: sampledText }) => rankCourseCandidates(
-        { text: sampledText },
-        OAU_PHARMD_COURSES,
-        { stage: "immediate" },
-      ).shouldAutoAssign,
+    const format = getDocumentFormat(resource.name);
+    let extracted = format.key === "pdf"
+      ? await extractPdfText(resource.blob, fileBytes, { maxPages: 6, maxChars: 30_000 })
+      : await extractDocumentContent(resource.blob, fileBytes);
+    let {
+      text, pageCount, sampledPages, pageTextLengths, truncated, extractionStatus, embeddedImages,
+    } = extracted;
+    let documentType = null;
+    const academic = getAcademicContext(user);
+    const profileLevel = Number(String(academic.level || academic.part || "").match(/\d+/)?.[0]) || null;
+    const profileSemester = /first|harmattan/i.test(academic.semester || "")
+      ? "harmattan"
+      : /second|rain/i.test(academic.semester || "") ? "rain" : "";
+    const recognitionOptions = {
+      accountId,
+      filename: resource.name,
+      profileLevel,
+      profileSemester,
+    };
+    let recognition = recognizeCourse(text, OAU_PHARMD_COURSES, getAdaptivePatterns(accountId), recognitionOptions);
+    // Only spend the larger extraction budget when the bounded first pass
+    // cannot safely identify the subject. This catches textbooks whose useful
+    // headings occur later without making every import pay the full cost.
+    if (format.key === "pdf" && !recognition.highConfidence && pageCount > (sampledPages?.length || 0)) {
+      const expanded = await extractPdfText(resource.blob, fileBytes, { maxPages: 10, maxChars: 80_000 });
+      text = expanded.text;
+      pageCount = expanded.pageCount;
+      sampledPages = expanded.sampledPages;
+      truncated = expanded.truncated;
+      extractionStatus = expanded.extractionStatus;
+      recognition = recognizeCourse(text, OAU_PHARMD_COURSES, getAdaptivePatterns(accountId), recognitionOptions);
+    }
+    const extractedTextBeforeOcr = text;
+    let ocrResult = {
+      status: "not-needed",
+      confidence: 0,
+      pages: [],
+      uncertainText: "",
+      handwriting: HANDWRITING_SUPPORT,
+    };
+    const imageFormat = ["png", "jpg", "jpeg", "webp"].includes(format.key);
+    const ocrSelection = format.key === "pdf"
+      ? selectOcrPages({ text, sampledPages, pageTextLengths })
+      : { needsFallback: imageFormat || embeddedImages?.length > 0, pages: [] };
+    if (ocrSelection.needsFallback) {
+      try {
+        ocrResult = format.key === "pdf"
+          ? await ocrPdfPages(resource.blob, fileBytes, ocrSelection.pages, {
+            signal,
+            onProgress,
+            shouldStop: ({ text: pageText }) => {
+              const candidateText = mergeReliableOcrText(text, `[OCR_PAGE]\n${pageText}`);
+              return recognizeCourse(
+                candidateText,
+                OAU_PHARMD_COURSES,
+                getAdaptivePatterns(accountId),
+                recognitionOptions,
+              ).highConfidence;
+            },
+          })
+          : imageFormat
+            ? await ocrImage(resource.blob, { signal, onProgress })
+            : await ocrEmbeddedImages(embeddedImages, { signal, onProgress });
+        text = mergeReliableOcrText(text, ocrResult.text);
+        if (ocrResult.text) {
+          extractionStatus = `${extractionStatus}+ocr`;
+          recognition = recognizeCourse(text, OAU_PHARMD_COURSES, getAdaptivePatterns(accountId), recognitionOptions);
+        }
+        ocrResult = {
+          ...ocrResult,
+          confidence: getOcrConfidence(ocrResult.pages),
+          handwriting: HANDWRITING_SUPPORT,
+        };
+      } catch (ocrError) {
+        if (ocrError?.name === "AbortError") throw ocrError;
+        ocrResult = {
+          ...ocrResult,
+          status: "failed",
+          error: ocrError.message || "Local OCR could not process these pages.",
+          handwriting: HANDWRITING_SUPPORT,
+        };
+      }
+    }
+    const ocrEvidence = getOcrEvidencePolicy({
+      existingText: extractedTextBeforeOcr,
+      ocrPages: ocrResult.pages,
+      ocrText: ocrResult.text,
     });
     documentFingerprint = await fingerprint(resource.blob, text);
-    const normalizedContentHash = await hashNormalizedContent(text);
-    const recognition = recognizeCourse(
-      text,
-      OAU_PHARMD_COURSES,
-      getAdaptivePatterns(accountId),
-      { cacheKey: documentFingerprint, accountId },
-    );
+    // Structural page markers are useful to recognition, but are not content
+    // identity. Do not call sparse/image-only scans duplicates just because
+    // they have the same number of empty PDF page slots.
+    const normalizedContentHash = hasMeaningfulDocumentText(text)
+      ? await hashNormalizedContent(text)
+      : "";
     if (!recognition.highConfidence) {
       recordRecognitionObservation(accountId, {
         fingerprint: documentFingerprint,
@@ -211,7 +315,18 @@ async function understandImportedResource(resource, pdfBytes, accountId) {
     }
     const learned = getRememberedCorrection(accountId, documentFingerprint, text);
     const learnedCourse = learned ? OAU_PHARMD_COURSES.find((course) => course.id === learned.courseId) : null;
-    const assignedCourse = learnedCourse || (recognition.highConfidence ? recognition.best?.course : null);
+    const assignedCourse = learnedCourse || (
+      recognition.highConfidence && ocrEvidence.canAutoClassify
+        ? recognition.best?.course
+        : null
+    );
+    // Course recognition is authoritative. PQ detection is only a fallback
+    // for documents the academic organizer could not confidently identify.
+    documentType = assignedCourse
+      ? { type: "course", confidence: recognition.confidence, evidence: { reason: "confident-course-recognition" } }
+      : ocrEvidence.canAutoClassify
+        ? detectDocumentType({ text, filename: resource.name })
+        : { type: "uncertain", confidence: ocrEvidence.confidence, evidence: { reason: "low-confidence-ocr" } };
     return {
       ...resource,
       fingerprint: documentFingerprint,
@@ -223,8 +338,21 @@ async function understandImportedResource(resource, pdfBytes, accountId) {
       course: assignedCourse || null,
       assignmentStatus: learnedCourse ? "learned" : assignedCourse ? "auto" : "unassigned",
       recognitionStatus: getDocumentUnderstandingStatus(recognition, assignedCourse),
+      documentType: documentType.type === "unsupported" ? null : documentType.type,
+      documentTypeVersion: documentType.type === "unsupported" ? null : 3,
+      documentTypeConfidence: documentType.confidence,
+      documentTypeEvidence: documentType.evidence,
       publicationStatus: assignedCourse ? "published" : "staged",
       confidence: learned ? Math.round(learned.confidence * 100) : recognition.confidence,
+      extraction: {
+        sampledPages,
+        pageTextLengths,
+        truncated,
+        status: extractionStatus,
+        textLength: text.length,
+        ocr: ocrResult,
+        ocrEvidence,
+      },
       suggestions: recognition.suggestions.map(({ course, score, suggestionStrength, evidence }) => ({
         courseId: course.id,
         score,
@@ -241,7 +369,7 @@ async function understandImportedResource(resource, pdfBytes, accountId) {
   } catch (error) {
     recordRecognitionObservation(accountId, {
       fingerprint: documentFingerprint,
-      failureSignals: ["pdf-text-extraction-failed", "scanned-or-unreadable-document"],
+      failureSignals: ["document-text-extraction-failed", "scanned-or-unreadable-document"],
     });
     throw error;
   }
@@ -376,9 +504,47 @@ function Resources() {
         new Error("Import was interrupted. The saved PDFs are available for recovery."),
       ).catch(() => {})));
     const recovered = await recoverProcessingResources(accountId);
-    const currentLocalItems = recovered.length
+    let currentLocalItems = recovered.length
       ? localItems.map((item) => recovered.find((resource) => resource.id === item.id) || item)
       : localItems;
+    // Re-evaluate previously staged documents with the current recognizer.
+    // This repairs resources saved by an older version without re-reading the
+    // PDF or requiring the student to upload a duplicate again.
+    const repairableItems = currentLocalItems.filter((item) =>
+      !item.courseId &&
+      item.documentType !== "past-question" &&
+      item.assignmentStatus !== "skipped" &&
+      item.text &&
+      item.text.length >= 120,
+    );
+    if (repairableItems.length) {
+      const repairedItems = await Promise.all(repairableItems.map(async (item) => {
+        const recognition = recognizeCourse(
+          item.text,
+          OAU_PHARMD_COURSES,
+          getAdaptivePatterns(accountId),
+          { accountId, filename: item.name, profileLevel, profileSemester },
+        );
+        if (!recognition.highConfidence || !recognition.best?.course) return item;
+        return {
+          ...item,
+          courseId: recognition.best.course.id,
+          course: recognition.best.course,
+          assignmentStatus: "auto",
+          recognitionStatus: "classified",
+          publicationStatus: "published",
+          documentType: "course",
+          documentTypeVersion: 3,
+          confidence: recognition.confidence,
+          updatedAt: new Date().toISOString(),
+        };
+      }));
+      const repairedById = new Map(repairedItems.map((item) => [item.id, item]));
+      currentLocalItems = currentLocalItems.map((item) => repairedById.get(item.id) || item);
+      await Promise.all(repairedItems
+        .filter((item, index) => item !== repairableItems[index])
+        .map((item) => saveResource(item).catch(() => {})));
+    }
     // IndexedDB is the source of truth for ordinary resources. Show it before
     // attempting the optional legacy-cloud reconciliation.
     const applyCurriculumPlacement = (itemsToPlace) => itemsToPlace.map((resource) => ({
@@ -394,6 +560,8 @@ function Resources() {
     const recoverableAssignments = currentLocalItems
       .filter((item) =>
         !item.courseId &&
+        item.documentType !== "past-question" &&
+        item.documentType !== "uncertain" &&
         item.assignmentStatus !== "skipped" &&
         ["awaiting-classification", "recognition-uncertain", "recognition-failed"].includes(item.recognitionStatus),
       )
@@ -426,7 +594,7 @@ function Resources() {
     }
     setResources(items);
     setCourseDescriptions(descriptions);
-  }, [accountId, currentCurriculumIds]);
+  }, [accountId, currentCurriculumIds, profileLevel, profileSemester]);
 
   useEffect(() => {
     if (!accountId) return undefined;
@@ -571,11 +739,14 @@ function Resources() {
   }), [query, resources]);
 
   const organizedResources = filteredResources.filter((item) =>
+    item.documentType !== "past-question" &&
     item.courseId && ["eligible", "explicitly-included"].includes(item.curriculumStatus),
   );
   const unorganizedResources = filteredResources.filter((item) =>
-    !item.courseId || item.curriculumStatus === "curriculum-mapping-unavailable",
+    item.documentType !== "past-question" &&
+    (!item.courseId || item.curriculumStatus === "curriculum-mapping-unavailable"),
   );
+  const pastQuestionResources = filteredResources.filter((item) => item.documentType === "past-question");
   const activeCourse = offeredCourses.find((course) => course.id === activeCourseId);
   const courseResources = activeCourse
     ? organizedResources.filter((item) => item.courseId === activeCourse.id)
@@ -591,15 +762,16 @@ function Resources() {
 
     if (!files.length || !accountId) return;
 
-    const validFiles = files.filter(
-      (file) =>
-        file.type === "application/pdf" ||
-        file.name.toLowerCase().endsWith(".pdf"),
-    );
+    if (files.length > MAX_IMPORT_FILES) {
+      notify("error", `You selected ${files.length} documents. RxCT allows a maximum of ${MAX_IMPORT_FILES} per import; nothing was imported.`);
+      return;
+    }
+
+    const validFiles = files.filter(isSupportedDocumentFile);
     const unsupported = files.length - validFiles.length;
 
     if (!validFiles.length) {
-      notify("error", "Please choose PDF files.");
+      notify("error", "Please choose supported academic documents.");
       return;
     }
 
@@ -614,7 +786,7 @@ function Resources() {
       completed: 0,
       total: validFiles.length,
       activeFiles: [],
-      message: "Checking selected PDF files…",
+      message: "Checking selected documents…",
     });
 
     try {
@@ -634,7 +806,7 @@ function Resources() {
         message: "Preparing documents for your library…",
       });
 
-      const batch = await importPdfDocuments({
+      const batch = await importDocuments({
         accountId,
         items: validFiles.map((file) => ({ file, name: file.name })),
         signal: controller.signal,
@@ -646,7 +818,7 @@ function Resources() {
             total: progress.total,
             activeFiles: progress.name ? [progress.name] : [],
             message: progress.name
-              ? `${progress.stage === "analysing" ? "Analyzing" : "Processing"} ${progress.name}`
+              ? `${progress.stage === "analysing" ? "Analyzing" : progress.stage === "ocr" || progress.stage === "ocr-loading" ? "Reading image text from" : "Processing"} ${progress.name}`
               : "Saving your library changes…",
           });
           if (job) updateBackgroundJob(accountId, job.id, {
@@ -668,40 +840,49 @@ function Resources() {
             checkpoint: { ...job.checkpoint, ...checkpoint },
             processedItems: checkpoint.processed || 0,
           }).catch(() => {});
+          // Staging is already durable. Paint the saved files immediately
+          // without calling the full refresh path, which intentionally treats
+          // active jobs as recoverable interruptions.
+          if (checkpoint.stage === "persisted") {
+            getResources(accountId).then(setResources).catch(() => {});
+          }
         },
         onDuplicate: async ({ item }, duplicate) => {
           if (duplicate.cloudItemId) await updateCloudResource(duplicate.cloudItemId, { display_name: item.name });
           await renameDuplicateResource(accountId, duplicate, item.name);
         },
         buildResource: (item, contentHash, status) => buildImportedResource(item, contentHash, accountId, status, "local"),
-        understand: (resource, pdfBytes) => understandImportedResource(resource, pdfBytes, accountId),
+        understand: (resource, pdfBytes, item, onDocumentProgress, signal) =>
+          understandImportedResource(resource, pdfBytes, accountId, user, onDocumentProgress, signal),
       });
 
-      const newlyPending = batch.resources
-        .filter((resource) => !resource.courseId && resource.assignmentStatus !== "skipped")
+      const newlyCoursePending = batch.resources
+        .filter((resource) => !resource.courseId && resource.documentType !== "past-question" && resource.assignmentStatus !== "skipped")
         .map((resource) => ({ resource, suggestedCourseId: resource.suggestions?.[0]?.courseId || "" }));
-      if (newlyPending.length) {
-        setPendingResources((current) => [...current, ...newlyPending]);
-        setPendingCourseId((current) => current || newlyPending[0].suggestedCourseId);
+      if (newlyCoursePending.length) {
+        setPendingResources((current) => [...current, ...newlyCoursePending]);
+        setPendingCourseId((current) => current || newlyCoursePending[0].suggestedCourseId);
       }
 
       await refresh();
 
       const summary = [
-        `${batch.imported} saved`,
+        `${batch.stored ?? batch.imported} stored`,
+        ...(batch.imported !== (batch.stored ?? batch.imported) ? [`${batch.imported} organized`] : []),
         `${batch.duplicates} duplicate${batch.duplicates === 1 ? "" : "s"} skipped`,
-        ...(batch.failed ? [`${batch.failed} failed`] : []),
+        ...(batch.failed ? [`${batch.failed} failed (${batch.failures.slice(0, 2).map(({ item }) => item.name).join(", ")}${batch.failed > 2 ? ", …" : ""})`] : []),
         ...(unsupported ? [`${unsupported} unsupported file${unsupported === 1 ? "" : "s"} skipped`] : []),
       ].join(" · ");
 
-      const finalMessage = batch.imported > 0
+      const storedCount = batch.stored ?? batch.imported;
+      const finalMessage = storedCount > 0
         ? `Import complete: ${summary}.`
         : batch.failed || unsupported
-          ? `No PDFs were saved: ${summary}.`
+          ? `No documents were saved: ${summary}.`
           : `Import complete: ${summary}.`;
 
       const finalStatus = batch.failed || unsupported
-        ? (batch.imported > 0 || batch.duplicates > 0 ? "partial" : "error")
+        ? (storedCount > 0 || batch.duplicates > 0 ? "partial" : "error")
         : "complete";
 
       setUploadStatus({
@@ -930,22 +1111,24 @@ function Resources() {
  
   
   const openResource = async (resource) => {
-    let driveWindow = null;
+    // Open synchronously from the button click so Chrome does not classify
+    // the later blob navigation (after async storage/download work) as an
+    // unsolicited popup.
+    const documentWindow = window.open("about:blank", "_blank");
 
     try {
+      if (!documentWindow) {
+        notify("error", "Your browser blocked the document window. Allow pop-ups for localhost and try again.");
+        return;
+      }
+      documentWindow.document.title = "Loading document…";
+      documentWindow.document.body.innerHTML =
+        "<p style='font-family:sans-serif;padding:24px'>Loading your document…</p>";
       let blob = resource.blob;
 
       // First open of a Google Drive document: download and cache it.
       if (!blob && resource.driveFileId) {
-        driveWindow = window.open("about:blank", "_blank");
-
-        if (!driveWindow) {
-          notify("error", "Your browser blocked the document window. Allow pop-ups and try again.");
-          return;
-        }
-
-        driveWindow.document.title = "Loading document…";
-        driveWindow.document.body.innerHTML =
+        documentWindow.document.body.innerHTML =
           "<p style='font-family:sans-serif;padding:24px'>Downloading and saving your document for offline access…</p>";
 
         const token = await requestDriveAccess();
@@ -975,7 +1158,7 @@ function Resources() {
         await saveResource(openedResource);
 
         const url = URL.createObjectURL(blob);
-        driveWindow.location.replace(url);
+        documentWindow.location.replace(url);
 
         await refresh();
         notify("success", "Document saved for offline access.");
@@ -1016,17 +1199,12 @@ function Resources() {
       }
 
       const url = URL.createObjectURL(blob);
-      const opened = window.open(url, "_blank", "noopener,noreferrer");
-
-      if (!opened) {
-        URL.revokeObjectURL(url);
-        throw new Error("Your browser blocked the document window. Allow pop-ups and try again.");
-      }
+      documentWindow.location.replace(url);
 
       await refresh();
     } catch (openError) {
-      if (driveWindow && !driveWindow.closed) {
-        driveWindow.close();
+      if (documentWindow && !documentWindow.closed) {
+        documentWindow.close();
       }
 
       notify("error", openError.message || "Could not open this document.");
@@ -1246,7 +1424,7 @@ if (controller.signal.aborted) return;
             checkpoint: { source: "portable-export", token: importPayload.token, hashes: selectedItems.map((item) => item.content_hash) },
           });
           const manifestByHash = new Map((importPayload.manifest?.documents || []).map((document) => [document.contentHash, document]));
-          const batch = await importPdfDocuments({
+          const batch = await importDocuments({
             accountId,
             items: selectedItems,
             signal: controller.signal,
@@ -1276,7 +1454,8 @@ if (controller.signal.aborted) return;
               ...buildImportedResource(item, contentHash, accountId, status, "portable-library"),
               portableIntelligence: manifestByHash.get(contentHash) || null,
             }),
-            understand: (resource, pdfBytes) => understandImportedResource(resource, pdfBytes, accountId),
+            understand: (resource, pdfBytes, item, onDocumentProgress, signal) =>
+              understandImportedResource(resource, pdfBytes, accountId, user, onDocumentProgress, signal),
           });
           importedCount = batch.imported;
           failedFiles.push(...batch.failures.map(({ item, error }) => `${item.name}: ${error.message || "could not be imported"}`));
@@ -1319,7 +1498,7 @@ if (controller.signal.aborted) return;
           };
         });
         const sharedDriveToken = driveSelected.length ? (driveToken || await requestDriveAccess()) : null;
-        const batch = await importPdfDocuments({
+        const batch = await importDocuments({
           accountId,
           items: sharedItems,
           signal: controller.signal,
@@ -1350,12 +1529,13 @@ if (controller.signal.aborted) return;
             processedItems: checkpoint.processed || 0,
           }).catch(() => {}),
           buildResource: (item, contentHash, status) => buildImportedResource(item, contentHash, accountId, status, "shared-library"),
-          understand: (resource, pdfBytes) => understandImportedResource(resource, pdfBytes, accountId),
+            understand: (resource, pdfBytes, item, onDocumentProgress, signal) =>
+              understandImportedResource(resource, pdfBytes, accountId, user, onDocumentProgress, signal),
         });
         importedCount = batch.imported;
         failedFiles.push(...batch.failures.map(({ item, error }) => `${item.name}: ${error.message || "could not be imported"}`));
         unassignedResources.push(...batch.resources
-          .filter((resource) => !resource.courseId)
+          .filter((resource) => !resource.courseId && resource.documentType !== "past-question" && resource.documentType !== "uncertain")
           .map((resource) => ({ resource, suggestedCourseId: resource.suggestions?.[0]?.courseId || "" })));
 
         await completeBackgroundJob(accountId, job.id, {
@@ -1383,7 +1563,7 @@ if (controller.signal.aborted) return;
         checkpoint: { source: "google-drive", itemIds: selectedItems.map((item) => item.id) },
       });
 
-      const batch = await importPdfDocuments({
+      const batch = await importDocuments({
         accountId,
         items: selectedItems,
         signal: controller.signal,
@@ -1419,13 +1599,14 @@ if (controller.signal.aborted) return;
           ...buildImportedResource(item, contentHash, accountId, status, "google-drive"),
           folderPath: item.folderPath || "",
         }),
-        understand: (resource, pdfBytes) => understandImportedResource(resource, pdfBytes, accountId),
+          understand: (resource, pdfBytes, item, onDocumentProgress, signal) =>
+            understandImportedResource(resource, pdfBytes, accountId, user, onDocumentProgress, signal),
       });
 
       importedCount = batch.imported;
       failedFiles.push(...batch.failures.map(({ item, error }) => `${item.name}: ${error.message || "could not be imported"}`));
       unassignedResources.push(...batch.resources
-        .filter((resource) => !resource.courseId)
+        .filter((resource) => !resource.courseId && resource.documentType !== "past-question" && resource.documentType !== "uncertain")
         .map((resource) => ({ resource, suggestedCourseId: resource.suggestions?.[0]?.courseId || "" })));
 
       await refresh();
@@ -1549,14 +1730,14 @@ if (controller.signal.aborted) return;
           <div className={styles.heroActions}>
             <button className={styles.primaryAction} type="button" onClick={openUpload} disabled={uploading}>
               <i className="fa-solid fa-cloud-arrow-up" />
-              {uploading ? "Reading PDFs…" : "Upload documents"}
+              {uploading ? "Reading documents…" : "Upload documents"}
             </button>
             <span>{levelLabel || "Your course-aware archive"}</span>
           </div>
                     <input
             ref={fileInput}
             type="file"
-            accept="application/pdf,.pdf"
+            accept=".pdf,.docx,.pptx,.xlsx,.odt,.odp,.ods,.rtf,.txt,.md,.png,.jpg,.jpeg,.webp"
             multiple
             onChange={handleFile}
             hidden
@@ -1616,6 +1797,7 @@ if (controller.signal.aborted) return;
           {[
             ["Organized", organizedResources.length],
             ["Unorganized", unorganizedResources.length],
+            ["Past Questions", pastQuestionResources.length],
             ["All", resources.length],
             ["Coverage", null],
           ].map(([tab, count]) => (
@@ -1706,6 +1888,15 @@ if (controller.signal.aborted) return;
               resources={unorganizedResources}
               emptyTitle="Nothing needs organizing"
               emptyText="New documents that need a course decision will appear here."
+              onOpen={openResource}
+              onAssign={assignResource}
+              onDelete={deleteResource}
+            />
+          ) : activeTab === "Past Questions" ? (
+            <ResourceList
+              resources={pastQuestionResources}
+              emptyTitle="No past questions yet"
+              emptyText="Past-question PDFs will appear here independently of course organization."
               onOpen={openResource}
               onAssign={assignResource}
               onDelete={deleteResource}
@@ -1829,6 +2020,7 @@ if (controller.signal.aborted) return;
           onSkipAll={skipAllCourseAssignments}
         />
       )}
+
 
       {removeTarget && (
         <div className={styles.modalBackdrop}>
@@ -2370,6 +2562,7 @@ function CourseCoverage({ courses, resources, onOpen }) {
     </div>
   );
 }
+
 function ResourceCard({ resource, onOpen, onAssign, onDelete }) {
   const [courseId, setCourseId] = useState(
     resource.courseId || resource.suggestions?.[0]?.courseId || "",
@@ -2449,7 +2642,9 @@ function ResourceCard({ resource, onOpen, onAssign, onDelete }) {
 
         <h4>{resource.name}</h4>
         <p>
-          {resource.course
+          {resource.documentType === "past-question"
+            ? <><i className="fa-solid fa-clipboard-question" /> Past Questions</>
+            : resource.course
             ? <><i className="fa-solid fa-layer-group" /> {resource.course.code} · {resource.course.title}</>
             : "Needs a course assignment"}
         </p>
@@ -2479,7 +2674,7 @@ function ResourceCard({ resource, onOpen, onAssign, onDelete }) {
           </button>
         </div>
 
-        <div className={styles.assignment} ref={assignmentRef}>
+        {resource.documentType !== "past-question" && <div className={styles.assignment} ref={assignmentRef}>
           <button
             className={styles.assignmentTrigger}
             type="button"
@@ -2641,7 +2836,7 @@ function ResourceCard({ resource, onOpen, onAssign, onDelete }) {
               </section>
             </div>
           )}
-        </div>
+        </div>}
       </div>
     </article>
   );

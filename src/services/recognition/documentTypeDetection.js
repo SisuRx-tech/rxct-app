@@ -1,0 +1,88 @@
+const normalize = (value = "") => String(value)
+  .toLowerCase()
+  .replace(/[^a-z0-9?\-–—]+/g, " ")
+  .replace(/\s+/g, " ")
+  .trim();
+
+function splitPages(text) {
+  const source = String(text || "");
+  const pages = [...source.matchAll(/\[PDF_PAGE\s+\d+\]([\s\S]*?)(?=\[PDF_PAGE\s+\d+\]|$)/gi)]
+    .map((match) => match[1].trim())
+    .filter(Boolean);
+  return pages.length ? pages : [source];
+}
+
+const QUESTION_LINE = /(?:^|\s)(?:\d{1,3}[.)]|q(?:uestion)?\s*\d{1,3}[.)]?)[\s:–-]+/i;
+const OPTION_LINE = /^\s*[a-d][.)]\s+/i;
+const QUESTION_LANGUAGE = /\?|\b(true\s*\/\s*false|true or false|calculate|compute|determine|show your working|fill(?:ing)? in the blanks?|complete the statement|state|define|explain|discuss|describe|list|which|what|how|why|compare|mention|outline|identify|write short notes?)\b/i;
+const EXAM_STRUCTURE = /\b(mcq|multiple choice|objective test|choose the correct answer|answer all|answer any|attempt all|examination|exam paper|test paper|quiz|mid[- ]?semester|past questions?)\b/i;
+
+function substantiveLines(text) {
+  return String(text || "")
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^\s*\[PDF_PAGE\s+\d+\]\s*/i, "").trim())
+    .filter((line) => line.length >= 8);
+}
+
+function getQuestionCoverage(text) {
+  const lines = substantiveLines(text);
+  const questionLines = lines.filter((line) =>
+    OPTION_LINE.test(line) ||
+    QUESTION_LINE.test(line) ||
+    QUESTION_LANGUAGE.test(line) ||
+    EXAM_STRUCTURE.test(line)
+  );
+  const questionCharacters = questionLines.reduce((total, line) => total + line.length, 0);
+  const totalCharacters = lines.reduce((total, line) => total + line.length, 0);
+  const questionLineRatio = questionLines.length / Math.max(1, lines.length);
+  const questionCharacterRatio = questionCharacters / Math.max(1, totalCharacters);
+  return {
+    substantiveLines: lines.length,
+    questionLines: questionLines.length,
+    questionLineRatio,
+    questionCharacterRatio,
+    coverage: (questionLineRatio + questionCharacterRatio) / 2,
+  };
+}
+
+export function detectDocumentType({ text = "", filename = "" } = {}) {
+  const extractedText = String(text || "").replace(/\[PDF_PAGE\s+\d+\]/gi, " ").trim();
+  // Do not infer an assessment from image-only/scanned extraction. OCR is not
+  // available yet, so these files follow the established course/manual flow.
+  if (extractedText.length < 120) {
+    return {
+      type: "unsupported",
+      confidence: 0,
+      assessmentScore: 0,
+      learningScore: 0,
+      evidence: { pages: splitPages(text).length, questionCoverage: 0, questionLines: 0, substantiveLines: 0, examStructure: false },
+    };
+  }
+
+  const coverage = getQuestionCoverage(text);
+  const fullText = normalize(`${filename} ${text}`);
+  const examStructure = EXAM_STRUCTURE.test(fullText);
+  const questionPageCount = splitPages(text).filter((page) => getQuestionCoverage(page).coverage >= 0.55).length;
+  // The detector is deliberately conservative: a document must be mostly
+  // substantive question content, not merely contain assessment vocabulary.
+  const strongPastQuestionEvidence = coverage.coverage >= 0.80 &&
+    coverage.questionLines >= 2 &&
+    (examStructure || coverage.questionLineRatio >= 0.80 || questionPageCount >= 2);
+
+  return {
+    type: strongPastQuestionEvidence ? "past-question" : "course",
+    confidence: Math.round(coverage.coverage * 100),
+    assessmentScore: Number(coverage.coverage.toFixed(3)),
+    learningScore: Number((1 - coverage.coverage).toFixed(3)),
+    evidence: {
+      pages: splitPages(text).length,
+      questionCoverage: Number(coverage.coverage.toFixed(3)),
+      questionLineRatio: Number(coverage.questionLineRatio.toFixed(3)),
+      questionCharacterRatio: Number(coverage.questionCharacterRatio.toFixed(3)),
+      questionLines: coverage.questionLines,
+      substantiveLines: coverage.substantiveLines,
+      examStructure,
+      questionPageCount,
+    },
+  };
+}

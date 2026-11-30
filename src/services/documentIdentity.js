@@ -14,6 +14,12 @@ export function normalizeDocumentContent(value = "") {
     .trim();
 }
 
+export function hasMeaningfulDocumentText(value = "", minimumLength = 80) {
+  const withoutStructureMarkers = String(value || "")
+    .replace(/\[(?:PDF_TITLE|PDF_PAGE|OCR_PAGE|OCR_UNCERTAIN_PAGE|OCR_IMAGE|OCR_UNCERTAIN_IMAGE)[^\]]*\]/gi, " ");
+  return normalizeDocumentContent(withoutStructureMarkers).length >= minimumLength;
+}
+
 function compactHash(value, seed = 2166136261) {
   let hash = seed >>> 0;
   for (let index = 0; index < value.length; index += 1) {

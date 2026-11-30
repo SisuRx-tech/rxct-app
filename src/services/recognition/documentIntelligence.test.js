@@ -13,6 +13,73 @@ import { recognizeCourse } from "../courseRecognition.js";
 assert.equal(containsCode("PCT 502 Lecture Notes", "PCT 502"), true);
 assert.equal(containsCode("XPCT 5020", "PCT 502"), false);
 
+const spacedCode = rankCourseCandidates(
+  { filename: "ANA 2 03 lecture.pdf", text: "Course code ANA 2 03" },
+  [{ code: "ANA 203", title: "Histology", keywords: ["tissue structure", "microscopy"] }, { code: "ANA 201", title: "Basic Anatomy" }],
+);
+assert.equal(spacedCode.candidates[0].course.code, "ANA 203");
+assert.equal(spacedCode.candidates[0].codeMatch, true);
+
+const profileContext = rankCourseCandidates(
+  { text: "Organic Pharmaceutical Chemistry. Benzene substitution, stereochemistry and racemic mixtures" },
+  [
+    { code: "PCH 301", title: "Organic Pharmaceutical Chemistry", level: 300, semester: "harmattan" },
+    { code: "PCH 201", title: "Organic Pharmaceutical Chemistry", level: 200, semester: "rain" },
+  ],
+  { profileLevel: 300, profileSemester: "harmattan" },
+);
+assert.equal(profileContext.recommendation.code, "PCH 301");
+assert.equal(profileContext.candidates[0].profileLevelMatch, true);
+
+const profileResolvesSiblingCourseTie = rankCourseCandidates(
+  {
+    filename: "Pharmacognosy_Class_Notes-1.pdf",
+    text: "Pharmacognosy. Medicinal plants, crude drugs, fixed oils, gums, collection and sources of drugs.",
+  },
+  [
+    { code: "PCG 201", title: "Introduction to Pharmacognosy", level: 200, keywords: ["pharmacognosy", "medicinal plant", "crude drug", "fixed oils", "gums"] },
+    { code: "PCG 301", title: "Pharmacognosy I", level: 300, keywords: ["pharmacognosy", "resin", "surgical dressing", "standardisation"] },
+    { code: "PCG 302", title: "Pharmacognosy II", level: 300, keywords: ["pharmacognosy", "herbal medicine", "collection", "formulation", "quality"] },
+  ],
+  { profileLevel: 200, profileSemester: "harmattan" },
+);
+assert.equal(profileResolvesSiblingCourseTie.recommendation.code, "PCG 201");
+assert.equal(profileResolvesSiblingCourseTie.shouldAutoAssign, true);
+
+const realWorldPcgNotes = rankCourseCandidates(
+  {
+    filename: "Pharmacognosy_Class_Notes-1.pdf",
+    text: [
+      "PHARMACOGNOSY CLASS NOTES",
+      "An organised lecture-note edition covering the definition, history, roles, applications and key terminologies of Pharmacognosy.",
+      "1. DEFINITION OF PHARMACOGNOSY",
+      "Pharmacognosy deals with the history, collection, identification, cultivation, active constituents and uses of natural drugs.",
+      "2. HISTORY OF PHARMACOGNOSY",
+      "The history of Pharmacognosy is divided into four eras: Ancient Era, Medieval Era, Modern Era and Contemporary Era.",
+      "Medicinal plants, crude drugs, fixed oils, gums and natural products.",
+    ].join("\n"),
+  },
+  [
+    { code: "PCG 201", title: "Introduction to Pharmacognosy", level: 200, keywords: ["pharmacognosy", "medicinal plant", "crude drug", "fixed oils", "gums"] },
+    { code: "PCG 301", title: "Pharmacognosy I", level: 300, keywords: ["pharmacognosy", "resin", "surgical dressing", "standardisation"] },
+    { code: "PCG 302", title: "Pharmacognosy II", level: 300, keywords: ["pharmacognosy", "herbal medicine", "collection", "formulation", "quality"] },
+  ],
+  { profileLevel: 200, profileSemester: "harmattan" },
+);
+assert.equal(realWorldPcgNotes.recommendation.code, "PCG 201");
+assert.equal(realWorldPcgNotes.shouldAutoAssign, true);
+
+const unmappedPharmacology = recognizeCourse(
+  "PHA 201: General Pharmacology\\nPHA 202: Systemic Pharmacology",
+  [{ code: "PHA 301", title: "General Principles of Pharmacology", keywords: ["pharmacology"] }],
+  [],
+  { accountId: "pharmacology-test", filename: "pharmacology.pdf" },
+);
+assert.equal(unmappedPharmacology.best, null);
+assert.equal(unmappedPharmacology.highConfidence, false);
+assert.equal(unmappedPharmacology.externalCandidates[0].code, "PHA 201");
+assert.match(unmappedPharmacology.suggestionReason, /not present in the active catalogue/);
+
 const course = {
   code: "PCT 502",
   title: "Pharmaceutical Technology",
@@ -189,6 +256,43 @@ const histologyResult = rankCourseCandidates(
   [histology, organicChemistry],
 );
 assert.equal(histologyResult.recommendation.code, "ANA 203");
+
+// Textbooks often expose their title and chapter headings on different pages.
+// Page markers are produced by the bounded PDF extractor and let the scorer
+// use representative evidence without treating one long body-text match as
+// the whole document identity.
+const textbookWithDistributedEvidence = rankCourseCandidates(
+  {
+    filename: "organic-chemistry-textbook.pdf",
+    text: [
+      "[PDF_PAGE 1]\nORGANIC PHARMACEUTICAL CHEMISTRY\nContents",
+      "[PDF_PAGE 2]\nAromaticity and benzene substitution\nElectrophilic substitution",
+      "[PDF_PAGE 7]\nStereochemistry, chiral molecules and racemic mixtures",
+      "[PDF_PAGE 12]\nHeterocyclic compounds and medicinal compound synthesis",
+    ].join("\n"),
+  },
+  [histology, organicChemistry],
+);
+assert.equal(textbookWithDistributedEvidence.recommendation.code, "PCH 301");
+assert.equal(textbookWithDistributedEvidence.shouldAutoAssign, true);
+assert.equal(textbookWithDistributedEvidence.candidates[0].headingTitleMatch, true);
+assert.ok(textbookWithDistributedEvidence.candidates[0].distinctivePageCoverage > 0);
+
+// A textbook that mentions two related subjects should not be auto-assigned
+// merely because broad vocabulary appears in both profiles.
+const mixedTextbook = rankCourseCandidates(
+  {
+    filename: "human-body-textbook.pdf",
+    text: [
+      "[PDF_PAGE 1]\nBasic Anatomy\nContents",
+      "[PDF_PAGE 2]\nGross anatomy, regional anatomy, body planes and anatomical terminology",
+      "[PDF_PAGE 8]\nHistology tissue structure and microscopic tissue identification",
+    ].join("\n"),
+  },
+  [histology, { code: "ANA 201", title: "Basic Anatomy", keywords: ["gross anatomy", "regional anatomy", "body planes"] }],
+);
+assert.equal(mixedTextbook.shouldAutoAssign, false);
+assert.ok(mixedTextbook.recommendation);
 
 const contradictoryDocument = rankCourseCandidates(
   { text: "Course code PCH 301\nHistology slides and microscopic tissue identification" },

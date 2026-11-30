@@ -13,6 +13,7 @@ import {
   isCautiousNearDuplicate,
   normalizeDocumentContent,
 } from "./documentIdentity";
+import { getDocumentFormat, readDocumentBytes } from "./documentExtraction";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -142,9 +143,8 @@ export async function recoverProcessingResources(accountId) {
 function validateResource(resource) {
   if (!resource || !resource.id) throw new Error("This document is missing its storage ID.");
   requireAccount(resource.accountId);
-  if (resource.mimeType && resource.mimeType !== "application/pdf") {
-    throw new Error("Only PDF documents can be stored in the resource library.");
-  }
+  if (resource.mimeType && !resource.name) throw new Error("A stored document must include its filename.");
+  if (resource.name || resource.mimeType) getDocumentFormat({ name: resource.name, type: resource.mimeType });
 }
 
 export async function saveResource(resource) {
@@ -472,14 +472,18 @@ export async function extractPdfText(file, existingBytes = null, options = {}) {
     throw new Error(`${file.name || "This PDF"} is too large to analyse safely (maximum ${Math.round(MAX_PDF_BYTES / (1024 * 1024))} MB).`);
   }
 
-  // Reuse the validation/hash buffer when supplied. Do not copy it again.
-  const data = existingBytes || new Uint8Array(await file.arrayBuffer());
+  // PDF.js may detach the ArrayBuffer it receives. Keep the validation/hash
+  // buffer intact because OCR may need the same bytes immediately afterward.
+  const data = existingBytes
+    ? existingBytes.slice()
+    : new Uint8Array(await file.arrayBuffer());
   const maxPages = Math.max(1, Math.min(MAX_EXTRACTED_PAGES, Number(options.maxPages) || MAX_EXTRACTED_PAGES));
   const maxChars = Math.max(1000, Math.min(MAX_EXTRACTED_TEXT_CHARS, Number(options.maxChars) || MAX_EXTRACTED_TEXT_CHARS));
   const loadingTask = pdfjsLib.getDocument({ data });
   let document;
   let text = "";
   let truncated = false;
+  const pageTextLengths = {};
 
   try {
     document = await loadingTask.promise;
@@ -510,6 +514,8 @@ export async function extractPdfText(file, existingBytes = null, options = {}) {
       try {
         page = await document.getPage(pageNumber);
         const content = await page.getTextContent();
+        const pageMarker = `[PDF_PAGE ${pageNumber}]\n`;
+        if (text.length + pageMarker.length <= maxChars) text += pageMarker;
         for (const item of content.items || []) {
           const value = String(item.str || "").trim();
           if (!value) continue;
@@ -531,12 +537,22 @@ export async function extractPdfText(file, existingBytes = null, options = {}) {
             break;
           }
         }
+        pageTextLengths[pageNumber] = content.items
+          ?.map((item) => String(item.str || "").trim())
+          .filter(Boolean)
+          .join(" ").length || 0;
         if (text && !text.endsWith("\n") && text.length < maxChars) text += "\n";
+      } catch (pageError) {
+        // A damaged or image-only page must not turn an otherwise valid PDF
+        // into a failed import. Keep its page slot empty so OCR can target it.
+        pageTextLengths[pageNumber] = 0;
+        if (text.length + 20 <= maxChars) text += `[PDF_PAGE ${pageNumber}]\n`;
+        if (pageError?.name === "PasswordException") throw pageError;
       } finally {
         page?.cleanup?.();
       }
 
-      if (await options.shouldStop?.({
+      if (options.allowEarlyStop && await options.shouldStop?.({
         text,
         pageNumber,
         pageCount: document.numPages,
@@ -551,6 +567,7 @@ export async function extractPdfText(file, existingBytes = null, options = {}) {
       text,
       pageCount: document.numPages,
       sampledPages: pageNumbers,
+      pageTextLengths,
       truncated,
       extractionStatus: text.trim() ? "text" : "scanned-or-empty",
     };
@@ -581,7 +598,7 @@ export { fingerprint };
 
 export async function hashPdfContent(file, existingBytes = null) {
   if (!file || typeof file.arrayBuffer !== "function") {
-    throw new Error("A valid PDF file is required to calculate its content hash.");
+    throw new Error("A valid document file is required to calculate its content hash.");
   }
 
   if (!globalThis.crypto?.subtle) {
@@ -595,6 +612,10 @@ export async function hashPdfContent(file, existingBytes = null) {
     .map((byte) => byte.toString(16).padStart(2, "0"))
     .join("");
 }
+
+// Kept as a separate generic name for the multi-format importer while the
+// PDF-specific export remains available to existing integrations.
+export const hashDocumentContent = hashPdfContent;
 
 export async function hashNormalizedContent(text) {
   const normalized = normalizeDocumentContent(text);
@@ -717,6 +738,38 @@ export async function validatePdfFile(file, existingBytes = null) {
   }
   const bytes = existingBytes || await readAndValidatePdf(file);
   if (!validatePdfBytes(bytes)) throw new Error(`${file.name || "The file"} is not a valid PDF.`);
+  let document;
+  let loadingTask;
+  try {
+    // Validate the PDF container, not its text layer. Scanned PDFs commonly
+    // have zero text items and are still valid documents for OCR.
+    // PDF.js may transfer and detach the supplied ArrayBuffer. Validate a
+    // private copy so the original bytes remain usable by hashing, storage,
+    // text extraction, and OCR later in the same import.
+    loadingTask = pdfjsLib.getDocument({ data: bytes.slice() });
+    document = await loadingTask.promise;
+    if (!document.numPages) throw new Error("The PDF contains no pages.");
+  } catch (error) {
+    throw new Error(`${file.name || "This PDF"} is corrupt or cannot be opened as a PDF.`, { cause: error });
+  } finally {
+    try {
+      document?.cleanup?.();
+    } finally {
+      try {
+        await document?.destroy?.();
+      } finally {
+        await loadingTask?.destroy?.();
+      }
+    }
+  }
+  return bytes;
+}
+
+export async function validateDocumentFile(file, existingBytes = null) {
+  const format = getDocumentFormat(file);
+  const bytes = existingBytes || await readDocumentBytes(file);
+  if (format.key === "pdf") return validatePdfFile(file, bytes);
+  if (!bytes.length) throw new Error(`${file.name || "This document"} is empty.`);
   return bytes;
 }
 

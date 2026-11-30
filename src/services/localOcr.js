@@ -1,0 +1,203 @@
+import { createWorker } from "tesseract.js";
+import engModelUrl from "@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz?url";
+import * as pdfjsLib from "pdfjs-dist";
+import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+
+const MIN_RELIABLE_CONFIDENCE = 45;
+const MIN_RELIABLE_CHARS = 12;
+const MAX_IMAGE_PIXELS = 1_500_000;
+const OCR_INIT_TIMEOUT_MS = 30_000;
+const OCR_PAGE_TIMEOUT_MS = 25_000;
+let workerPromise;
+
+function throwIfAborted(signal) {
+  if (signal?.aborted) throw new DOMException("The OCR operation was cancelled.", "AbortError");
+}
+
+function withTimeout(promise, milliseconds, message) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), milliseconds);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+async function getWorker(onProgress, signal) {
+  if (!workerPromise) {
+    const initialization = (async () => {
+      throwIfAborted(signal);
+      const modelResponse = await fetch(engModelUrl, { cache: "force-cache" });
+      if (!modelResponse.ok) throw new Error(`Local OCR language data could not be loaded (${modelResponse.status}).`);
+      const model = new Uint8Array(await modelResponse.arrayBuffer());
+      const worker = await createWorker(
+        [{ code: "eng", data: model }],
+        1,
+        {
+          workerPath: "/ocr/worker.min.js",
+          corePath: "/ocr/core",
+          cachePath: "rxct-ocr-v1",
+          cacheMethod: "write",
+          workerBlobURL: false,
+          logger: (message) => onProgress?.({ stage: "ocr-loading", ...message }),
+        },
+      );
+      // A fixed block layout is faster for lecture pages and screenshots than
+      // Tesseract's general-purpose page segmentation pass.
+      await worker.setParameters?.({ tessedit_pageseg_mode: "6" });
+      return worker;
+    })();
+    workerPromise = withTimeout(initialization, OCR_INIT_TIMEOUT_MS, "Local OCR took too long to start.")
+      .catch((error) => {
+      workerPromise = null;
+      throw error;
+      });
+  }
+  throwIfAborted(signal);
+  return workerPromise;
+}
+
+function createPageCanvas(page) {
+  if (typeof document === "undefined") throw new Error("OCR requires a browser canvas.");
+  const initialViewport = page.getViewport({ scale: 1.5 });
+  const maxPixels = 1_500_000;
+  const scale = Math.min(1.5, Math.sqrt(maxPixels / (initialViewport.width * initialViewport.height)));
+  const viewport = page.getViewport({ scale: Math.max(0.8, scale) });
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.ceil(viewport.width);
+  canvas.height = Math.ceil(viewport.height);
+  return { canvas, viewport };
+}
+
+function isReliable(result) {
+  const text = String(result?.text || "").trim();
+  const confidence = Number(result?.confidence);
+  return text.length >= MIN_RELIABLE_CHARS && Number.isFinite(confidence) && confidence >= MIN_RELIABLE_CONFIDENCE;
+}
+
+async function recognizeImage(worker, image, signal) {
+  throwIfAborted(signal);
+  let result;
+  try {
+    result = await withTimeout(
+      worker.recognize(image, { rotateAuto: false }, { hocr: false, tsv: false }),
+      OCR_PAGE_TIMEOUT_MS,
+      "Local OCR took too long on this image.",
+    );
+  } catch (error) {
+    if (error?.message === "Local OCR took too long on this image.") {
+      try { await worker.terminate?.(); } catch { /* the timed-out worker is already unusable */ }
+      workerPromise = null;
+    }
+    throw error;
+  }
+  throwIfAborted(signal);
+  return {
+    text: String(result?.data?.text || "").trim(),
+    confidence: Number(result?.data?.confidence) || 0,
+  };
+}
+
+async function prepareImageForOcr(image) {
+  if (typeof createImageBitmap !== "function" || typeof document === "undefined") return image;
+  try {
+    const bitmap = await createImageBitmap(image);
+    const scale = Math.min(1, Math.sqrt(MAX_IMAGE_PIXELS / (bitmap.width * bitmap.height)));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    canvas.getContext("2d", { willReadFrequently: false }).drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close?.();
+    return canvas;
+  } catch {
+    return image;
+  }
+}
+
+export async function ocrPdfPages(file, existingBytes, pageNumbers, { signal, onProgress, shouldStop } = {}) {
+  if (!pageNumbers?.length) return { pages: [], text: "", uncertainText: "", status: "not-needed" };
+  // Keep the caller's validation/extraction buffer reusable for later stages.
+  const bytes = existingBytes
+    ? existingBytes.slice()
+    : new Uint8Array(await file.arrayBuffer());
+  const loadingTask = pdfjsLib.getDocument({ data: bytes });
+  const document = await loadingTask.promise;
+  const worker = await getWorker(onProgress, signal);
+  const pages = [];
+  const uncertain = [];
+  try {
+    for (let index = 0; index < pageNumbers.length; index += 1) {
+      const pageNumber = pageNumbers[index];
+      throwIfAborted(signal);
+      const page = await document.getPage(pageNumber);
+      let canvas;
+      try {
+        ({ canvas } = createPageCanvas(page));
+        const context = canvas.getContext("2d", { willReadFrequently: false });
+        await page.render({ canvasContext: context, viewport: page.getViewport({ scale: canvas.width / page.getViewport({ scale: 1 }).width }) }).promise;
+        const result = await recognizeImage(worker, canvas, signal);
+        const entry = { pageNumber, text: result.text, confidence: result.confidence };
+        pages.push(entry);
+        if (isReliable(result)) uncertain.push(null);
+        else uncertain.push(entry);
+        onProgress?.({ stage: "ocr", completed: index + 1, total: pageNumbers.length, pageNumber, confidence: result.confidence });
+        if (isReliable(result) && await shouldStop?.({ pageNumber, text: result.text, confidence: result.confidence })) break;
+      } finally {
+        page.cleanup?.();
+        if (canvas) { canvas.width = 1; canvas.height = 1; }
+      }
+    }
+  } finally {
+    await loadingTask.destroy?.();
+  }
+  const reliablePages = pages.filter((page) => isReliable(page));
+  return {
+    pages,
+    text: reliablePages.map((page) => `[OCR_PAGE ${page.pageNumber}]\n${page.text}`).join("\n\n"),
+    uncertainText: uncertain.filter(Boolean).map((page) => `[OCR_UNCERTAIN_PAGE ${page.pageNumber}]\n${page.text}`).join("\n\n"),
+    status: reliablePages.length ? "completed" : "low-confidence",
+  };
+}
+
+export async function ocrEmbeddedImages(images, { signal, onProgress } = {}) {
+  if (!images?.length) return { text: "", uncertainText: "", pages: [], status: "not-needed" };
+  const candidates = images
+    .filter((image) => Number(image?.data?.byteLength || image?.data?.size || 0) >= 8_000)
+    .slice(0, 3);
+  if (!candidates.length) return { text: "", uncertainText: "", pages: [], status: "not-needed" };
+  const worker = await getWorker(onProgress, signal);
+  const pages = [];
+  for (let index = 0; index < candidates.length; index += 1) {
+    throwIfAborted(signal);
+    const image = candidates[index];
+    const source = new Blob([image.data], { type: image.mimeType || "image/png" });
+    const prepared = await prepareImageForOcr(source);
+    const result = await recognizeImage(worker, prepared, signal);
+    pages.push({ pageNumber: image.name, ...result });
+    onProgress?.({ stage: "ocr", completed: index + 1, total: candidates.length, pageNumber: image.name, confidence: result.confidence });
+  }
+  const reliable = pages.filter((page) => isReliable(page));
+  const uncertain = pages.filter((page) => !isReliable(page));
+  return {
+    pages,
+    text: reliable.map((page) => `[OCR_IMAGE ${page.pageNumber}]\n${page.text}`).join("\n\n"),
+    uncertainText: uncertain.map((page) => `[OCR_UNCERTAIN_IMAGE ${page.pageNumber}]\n${page.text}`).join("\n\n"),
+    status: reliable.length ? "completed" : "low-confidence",
+  };
+}
+
+export async function ocrImage(image, options = {}) {
+  return ocrEmbeddedImages([{
+    name: image.name || "image",
+    data: new Uint8Array(await image.arrayBuffer()),
+    mimeType: image.type || "image/png",
+  }], options);
+}
+
+export {
+  HANDWRITING_SUPPORT,
+  getOcrConfidence,
+  getOcrEvidencePolicy,
+  mergeReliableOcrText,
+  selectOcrPages,
+} from "./ocrPolicy";

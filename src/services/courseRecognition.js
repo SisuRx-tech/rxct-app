@@ -102,7 +102,7 @@ function detectExternalCourseCodes(documentText, courses) {
   return [...candidates.values()];
 }
 
-function recognitionCacheKey(cacheKey, courses, adaptivePatterns) {
+function recognitionCacheKey(cacheKey, courses, adaptivePatterns, context = {}) {
   const normalizedText = normalizeRecognitionText(cacheKey?.documentText || "");
   if (!normalizedText) return null;
   const contentFingerprint = `${normalizedText.length}:${compactHash(normalizedText)}:${compactHash(normalizedText, 2654435761)}:${normalizedText.slice(0, 96)}:${normalizedText.slice(-96)}`;
@@ -111,7 +111,12 @@ function recognitionCacheKey(cacheKey, courses, adaptivePatterns) {
     .filter((pattern) => pattern.status === "active" && pattern.evidenceCount >= 3)
     .map((pattern) => `${pattern.id || pattern.courseId}:${pattern.updatedAt || pattern.evidenceCount}:${pattern.status}:${(pattern.tokens || []).join(" ")}`)
     .join(",");
-  return `${RECOGNITION_ALGORITHM_VERSION}|${cacheKey.accountId || "anonymous"}|${contentFingerprint}|${courseKey}|${adaptiveKey}`;
+  const contextKey = JSON.stringify({
+    filename: context.filename || "",
+    level: context.profileLevel || "",
+    semester: context.profileSemester || "",
+  });
+  return `${RECOGNITION_ALGORITHM_VERSION}|${cacheKey.accountId || "anonymous"}|${contentFingerprint}|${courseKey}|${adaptiveKey}|${contextKey}`;
 }
 
 function compactHash(value, seed = 2166136261) {
@@ -128,7 +133,7 @@ export function recognizeCourse(documentText, courses, adaptivePatterns = [], op
   const cacheKey = recognitionCacheKey({
     documentText,
     accountId: options.accountId,
-  }, availableCourses, adaptivePatterns);
+  }, availableCourses, adaptivePatterns, options);
   const cached = cacheKey ? recognitionCache.get(cacheKey) : null;
   if (cached) {
     if (Date.now() - cached.createdAt <= RECOGNITION_CACHE_TTL_MS) {
@@ -138,8 +143,12 @@ export function recognizeCourse(documentText, courses, adaptivePatterns = [], op
   }
 
   const intelligence = rankCourseCandidates(
-    { text: documentText },
+    { text: documentText, filename: options.filename, name: options.filename },
     availableCourses,
+    {
+      profileLevel: options.profileLevel,
+      profileSemester: options.profileSemester,
+    },
   );
 
   const adaptiveByCourse = new Map(
@@ -173,29 +182,46 @@ export function recognizeCourse(documentText, courses, adaptivePatterns = [], op
   const best = ranked[0] || null;
   const second = ranked[1] || null;
 
-  const highConfidence = Boolean(best && intelligence.shouldAutoAssign && intelligence.recommendation === best.course);
-
   const externalCandidates = detectExternalCourseCodes(
     documentText,
     availableCourses,
   );
 
-  const recognizedIdentity = best
+  // An explicit code that is absent from the active catalogue must not be
+  // replaced by a generic same-subject course. For example, a document that
+  // says PHA 201 should not silently become PHA 301 just because both contain
+  // the word "pharmacology". Keep the unmapped identity visible so the
+  // catalogue can be corrected or the user can confirm it manually.
+  const hasMappedCodeEvidence = intelligence.candidates.some((candidate) => candidate.codeMatch);
+  const externalIdentityConflict = Boolean(
+    externalCandidates.length &&
+    !hasMappedCodeEvidence &&
+    !best?.strongAcademicEvidence,
+  );
+  const effectiveBest = externalIdentityConflict ? null : best;
+  const effectiveSuggestions = externalIdentityConflict ? [] : ranked.slice(0, 5);
+  const highConfidence = Boolean(
+    effectiveBest &&
+    intelligence.shouldAutoAssign &&
+    intelligence.recommendation === effectiveBest.course,
+  );
+
+  const recognizedIdentity = effectiveBest
     ? {
-        code: best.course.code,
-        title: best.course.title,
+        code: effectiveBest.course.code,
+        title: effectiveBest.course.title,
         status: "in-catalogue",
-        confidence: Math.round(best.score * 100),
+        confidence: Math.round(effectiveBest.score * 100),
       }
     : externalCandidates[0] || null;
 
   const result = {
-    best,
-    suggestions: ranked.slice(0, 5),
-    confidence: best ? Math.round(best.score * 100) : 0,
+    best: effectiveBest,
+    suggestions: effectiveSuggestions,
+    confidence: effectiveBest ? Math.round(effectiveBest.score * 100) : 0,
     highConfidence,
-    ambiguous: Boolean(best && intelligence.confidence === "ambiguous"),
-    noMatch: !best || !intelligence.recommendation,
+    ambiguous: Boolean(effectiveBest && intelligence.confidence === "ambiguous"),
+    noMatch: !effectiveBest || !intelligence.recommendation,
     secondConfidence: second
       ? Math.round(second.score * 100)
       : 0,
@@ -203,14 +229,16 @@ export function recognizeCourse(documentText, courses, adaptivePatterns = [], op
     // Additional identity information for later import-flow integration.
     recognizedIdentity,
     externalCandidates,
-    curriculumStatus: best
+    curriculumStatus: effectiveBest
       ? "in-catalogue"
       : externalCandidates.length
         ? "outside-catalogue"
         : "unresolved",
     recognitionStage: intelligence.recognitionStage,
-    suggestionQuality: best?.suggestionStrength || "weak",
-    suggestionReason: intelligence.reason,
+    suggestionQuality: effectiveBest?.suggestionStrength || "weak",
+    suggestionReason: externalIdentityConflict
+      ? "An explicit course code is not present in the active catalogue; no unrelated course was substituted."
+      : intelligence.reason,
   };
 
   if (cacheKey) {

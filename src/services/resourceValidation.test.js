@@ -30,3 +30,7 @@ test("rejects a corrupt file-like PDF", async () => {
     /not a valid PDF/,
   );
 });
+
+test("keeps the PDF signature validator independent from text readability", () => {
+  assert.equal(validatePdfBytes(new TextEncoder().encode("%PDF-1.7\n/image-only-page\n")), true);
+});
