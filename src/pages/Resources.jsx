@@ -1102,6 +1102,7 @@ function Resources() {
           // A small worker pool overlaps independent PDF parsing without
           // flooding a mobile browser with twenty simultaneous render jobs.
           let preparationIndex = 0;
+          const localReadyTasks = [];
           const preparationWorkers = Array.from(
             { length: Math.min(3, entries.length) },
             async () => {
@@ -1110,6 +1111,13 @@ function Resources() {
                 const entry = entries[index];
                 try {
                   await prepareEntry(entry);
+                  const local = localContexts.get(entry.resource.id) || {};
+                  const isVisualCandidate = visualCandidates.some((candidate) => candidate.id === entry.resource.id);
+                  if (!isVisualCandidate && (local.localExtracted || local.visualResult) && !local.batchError) {
+                    // Start local recognition as soon as this document's local
+                    // extraction completes; do not wait for other PDFs to render.
+                    localReadyTasks.push(Promise.resolve().then(() => onLocalReady?.(entry, local)));
+                  }
                 } catch (error) {
                   if (error?.name === "AbortError") throw error;
                   localContexts.set(entry.resource.id, { batchError: error?.message || "Visual preparation failed." });
@@ -1123,17 +1131,8 @@ function Resources() {
             },
           );
           await Promise.all(preparationWorkers);
+          await Promise.all(localReadyTasks);
           const visualCandidateIds = new Set(visualCandidates.map((candidate) => candidate.id));
-          // Finish locally extractable documents before waiting for the
-          // network-bound Gemini batch. Visual candidates remain staged.
-          for (const entry of entries) {
-            const local = localContexts.get(entry.resource.id) || {};
-            if (!visualCandidateIds.has(entry.resource.id)
-              && (local.localExtracted || local.visualResult)
-              && !local.batchError) {
-              await onLocalReady?.(entry, local);
-            }
-          }
           const visualResults = visualCandidates.length
             ? await requestGeminiBatchEvidence({
                 accountId,
