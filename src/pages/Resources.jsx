@@ -2777,65 +2777,47 @@ function CourseFolder({ accountId, course, resources, description, onBack, onSav
 }
 
 function CoursePrompt({ resource, selectedCourseId, setSelectedCourseId, suggestions, queueCount, assigningCourse, onAssign, onSkip, onSkipAll }) {
+  const suggested = suggestions
+    .map((item) => getSubjectById(item.subjectId))
+    .filter(Boolean);
   return (
     <div className={styles.modalBackdrop}>
-      <section className={`${styles.modal} resourceCoursePrompt`} role="dialog" aria-modal="true" aria-labelledby="course-prompt-title">
+      <section className={`${styles.modal} resourceCoursePrompt`} role="dialog" aria-modal="true" aria-labelledby="subject-prompt-title">
         <div className={styles.modalHeader}>
           <div>
-            <span className={styles.sectionKicker}>COURSE ORGANIZATION · {queueCount} UNASSIGNED</span>
-            <h2 id="course-prompt-title">Where should this go?</h2>
+            <span className={styles.sectionKicker}>LIBRARY ORGANIZATION · {queueCount} NEED REVIEW</span>
+            <h2 id="subject-prompt-title">Which subject is this about?</h2>
           </div>
           <span className="resourcePromptFile"><i className="fa-regular fa-file-pdf" /></span>
         </div>
         <p className={styles.modalIntro}>
-          <strong>{resource.name}</strong> has been saved. RxCT couldn't identify its course confidently, so choose one below.
+          <strong>{resource.name}</strong> is safely saved. RxCT couldn't identify its subject confidently. Choose the closest subject; it doesn't have to be an official course title.
         </p>
-        {suggestions.length > 0 && (
+        {suggested.length > 0 && (
           <div className="resourceSuggestionList">
-            <span>Possible matches</span>
-            {suggestions.slice(0, 3).map((suggestion) => {
-              const course = OAU_PHARMD_COURSES.find((item) => item.id === suggestion.courseId);
-              if (!course) return null;
+            <span>Suggested subjects</span>
+            {suggested.slice(0, 4).map((subject) => {
+              const score = suggestions.find((item) => item.subjectId === subject.id)?.score || 0;
               return (
-                <button
-                  type="button"
-                  key={course.id}
-                  className={selectedCourseId === course.id ? "selected" : ""}
-                  onClick={() => setSelectedCourseId(course.id)}
-                >
-                  <span><strong>{course.code}</strong><small>{course.title}</small></span>
-                  <em>{formatConfidence(suggestion.score * 100)}</em>
+                <button type="button" key={subject.id} className={selectedCourseId === subject.id ? "selected" : ""} onClick={() => setSelectedCourseId(subject.id)}>
+                  <span><strong>{subject.name}</strong><small>{subject.curriculumStatus === "curriculum-aligned" ? "OAU PharmD curriculum area" : "Additional academic reference"}</small></span>
+                  <em>{Math.round(score * 100)}%</em>
                 </button>
               );
             })}
           </div>
         )}
-        <label className="resourceCourseSelectLabel" htmlFor="resource-course-select">Choose course</label>
-        <select
-          id="resource-course-select"
-          value={selectedCourseId}
-          disabled={assigningCourse}
-          onChange={(event) => setSelectedCourseId(event.target.value)}
-        >
-          <option value="">Select a course…</option>
-          {OAU_PHARMD_COURSES.map((course) => (
-            <option value={course.id} key={course.id}>
-              {course.code} · {course.title}
-            </option>
-          ))}
+        <label className="resourceCourseSelectLabel" htmlFor="resource-subject-select">Choose subject</label>
+        <select id="resource-subject-select" value={selectedCourseId} disabled={assigningCourse} onChange={(event) => setSelectedCourseId(event.target.value)}>
+          <option value="">Select a subject…</option>
+          {RXCT_SUBJECTS.map((subject) => <option value={subject.id} key={subject.id}>{subject.name}{subject.curriculumStatus === "external-reference" ? " · Reference" : ""}</option>)}
         </select>
         <div className={styles.modalActions}>
-          <button type="button" className={styles.secondaryButton} onClick={onSkip}>Skip this</button>
-          <button type="button" className={styles.secondaryButton} onClick={onSkipAll}>Skip all</button>
-          <button
-            type="button"
-            className={styles.primaryAction}
-            disabled={!selectedCourseId || assigningCourse}
-            aria-busy={assigningCourse}
-            onClick={onAssign}
-          >
+          <button type="button" className={styles.secondaryButton} onClick={onSkip}>Not now</button>
+          <button type="button" className={styles.secondaryButton} onClick={onSkipAll}>Skip remaining</button>
+          <button type="button" className={styles.primaryAction} disabled={!selectedCourseId || assigningCourse} aria-busy={assigningCourse} onClick={onAssign}>
             {assigningCourse && <i className="fa-solid fa-spinner fa-spin" aria-hidden="true" />}
-            {assigningCourse ? " Assigning…" : "Assign course"}
+            {assigningCourse ? " Saving…" : "Organize"}
           </button>
         </div>
       </section>
@@ -2845,345 +2827,129 @@ function CoursePrompt({ resource, selectedCourseId, setSelectedCourseId, suggest
 
 function CourseCoverage({ courses, resources, onOpen }) {
   const [expanded, setExpanded] = useState(null);
-
+  const subjects = RXCT_SUBJECTS.filter((subject) =>
+    resources.some((resource) => resource.subjectId === subject.id
+      || (!resource.subjectId && getSubjectForCourseId(resource.courseId)?.id === subject.id)),
+  );
   return (
     <div className={styles.coverageList}>
-      {courses.length ? [...courses].sort((a, b) =>
-        String(a.code || "").localeCompare(String(b.code || ""), undefined, {
-          numeric: true,
-          sensitivity: "base",
-        })
-      ).map((course) => {
-        const items = resources.filter((resource) => resource.courseId === course.id);
-        const isOpen = expanded === course.id;
-
+      {subjects.length ? subjects.map((subject) => {
+        const items = resources.filter((resource) => resource.subjectId === subject.id
+          || (!resource.subjectId && getSubjectForCourseId(resource.courseId)?.id === subject.id));
+        const isOpen = expanded === subject.id;
         return (
-          <div className={styles.coverageCourse} key={course.id}>
-            <button
-              type="button"
-              className={styles.coverageRow}
-              onClick={() => setExpanded(isOpen ? null : course.id)}
-            >
+          <div className={styles.coverageCourse} key={subject.id}>
+            <button type="button" className={styles.coverageRow} onClick={() => setExpanded(isOpen ? null : subject.id)}>
               <span className={items.length ? styles.coverageDotReady : styles.coverageDot} />
-              <div><strong>{course.code}</strong><span>{course.title}</span></div>
-              <em>{items.length ? `${items.length} document${items.length === 1 ? "" : "s"}` : "No document yet"}</em>
+              <div><strong>{subject.name}</strong><span>{subject.curriculumStatus === "curriculum-aligned" ? "OAU PharmD curriculum" : "Additional reference"}</span></div>
+              <em>{items.length} {items.length === 1 ? "document" : "documents"}</em>
               <i className={`fa-solid fa-chevron-${isOpen ? "up" : "down"}`} />
             </button>
-            {isOpen && (
-              <div className={styles.coverageDocuments}>
-                {items.length ? items.map((resource) => (
-                  <button type="button" key={resource.id} onClick={() => onOpen(resource)}>
-                    <i className="fa-regular fa-file-pdf" /> {resource.name}
-                  </button>
-                )) : <p>No resources assigned to this course yet.</p>}
-              </div>
-            )}
+            {isOpen && <div className={styles.coverageDocuments}>{items.map((resource) => (
+              <button type="button" key={resource.id} onClick={() => onOpen(resource)}><i className="fa-regular fa-file-pdf" /> {resource.name}</button>
+            ))}</div>}
           </div>
         );
-      }) : (
-        <div className={styles.empty}>
-          <h3>No profile courses found</h3>
-          <p>Select courses in your academic profile to see coverage.</p>
-        </div>
-      )}
+      }) : <div className={styles.empty}><h3>No subjects organized yet</h3><p>As you add materials, RxCT will build your subject library here.</p></div>}
     </div>
   );
 }
 
 function ResourceCard({ resource, onOpen, onAssign, onDelete, onReanalyse, reanalyzing = false }) {
-  const [courseId, setCourseId] = useState(
-    resource.courseId || resource.suggestions?.[0]?.courseId || "",
+  const [subjectId, setSubjectId] = useState(
+    resource.subjectId || resource.subjectSuggestions?.[0]?.subjectId || getSubjectForCourseId(resource.courseId)?.id || "",
   );
   const [assignmentOpen, setAssignmentOpen] = useState(false);
-  const [courseSearch, setCourseSearch] = useState("");
+  const [subjectSearch, setSubjectSearch] = useState("");
   const assignmentRef = useRef(null);
 
   useEffect(() => {
     if (!assignmentOpen) return;
-
     const handleOutsideTap = (event) => {
-      if (!assignmentRef.current?.contains(event.target)) {
-        setAssignmentOpen(false);
-      }
+      if (!assignmentRef.current?.contains(event.target)) setAssignmentOpen(false);
     };
-
     document.addEventListener("pointerdown", handleOutsideTap);
     return () => document.removeEventListener("pointerdown", handleOutsideTap);
   }, [assignmentOpen]);
 
-  const suggestions = resource.suggestions || [];
-  const normalizedCourseSearch = courseSearch.trim().toLowerCase();
-
-  const matchesCourse = (course) =>
-    `${course.code} ${course.title}`.toLowerCase().includes(normalizedCourseSearch);
-
-  const suggestedCourses = suggestions
-    .map((suggestion) =>
-      OAU_PHARMD_COURSES.find((course) => course.id === suggestion.courseId)
-    )
-    .filter((course, index, list) =>
-      course && matchesCourse(course) &&
-      list.findIndex((item) => item?.id === course.id) === index
-    );
-
-  const suggestedCourseIds = new Set(
-    suggestedCourses.map((course) => course.id)
-  );
-
-  const otherCourses = OAU_PHARMD_COURSES.filter(
-    (course) => !suggestedCourseIds.has(course.id) && matchesCourse(course)
-  );
-
-  const selectedCourse = OAU_PHARMD_COURSES.find(
-    (course) => course.id === courseId
-  );
-
+  const suggestions = resource.subjectSuggestions || [];
+  const normalizedSearch = subjectSearch.trim().toLowerCase();
+  const matchesSubject = (subject) => `${subject.name} ${subject.aliases.join(" ")}`.toLowerCase().includes(normalizedSearch);
+  const suggestedSubjects = suggestions
+    .map((suggestion) => getSubjectById(suggestion.subjectId))
+    .filter((subject, index, list) => subject && matchesSubject(subject) && list.findIndex((item) => item?.id === subject.id) === index);
+  const suggestedIds = new Set(suggestedSubjects.map((subject) => subject.id));
+  const otherSubjects = RXCT_SUBJECTS.filter((subject) => !suggestedIds.has(subject.id) && matchesSubject(subject));
+  const selectedSubject = getSubjectById(subjectId);
+  const currentSubject = getSubjectById(resource.subjectId) || getSubjectForCourseId(resource.courseId);
   const hasDriveSource = Boolean(resource.driveUrl);
-  const hasOpenSource = Boolean(
-    resource.blob || resource.cloudItemId || hasDriveSource,
-  );
+  const hasOpenSource = Boolean(resource.blob || resource.cloudItemId || hasDriveSource);
 
   return (
     <article className={styles.resourceCard}>
-      <span className={`${styles.resourceIcon} ${resource.courseId ? styles.green : styles.orange}`}>
-        <i className="fa-solid fa-file-pdf" />
-      </span>
+      <span className={`${styles.resourceIcon} ${currentSubject ? styles.green : styles.orange}`}><i className="fa-solid fa-file-pdf" /></span>
       <div className={styles.cardBody}>
         <div className={styles.cardTop}>
-          <span className={styles.fileType}>PDF · {resource.pageCount || "?"} pages</span>
-          <span className={styles.cardUpdated}>
-            <i className={`fa-solid ${
-              hasDriveSource
-                ? "fa-cloud"
-                : resource.cloudItemId
-                  ? "fa-cloud"
-                  : "fa-hard-drive"
-            }`} />
-            {hasDriveSource
-              ? "Google Drive"
-              : resource.cloudItemId
-                ? "Cloud saved"
-                : "Local only"}
-          </span>
+          <span className={styles.fileType}>{String(resource.mimeType || "application/pdf").includes("pdf") ? "PDF" : (resource.name.split(".").pop() || "FILE").toUpperCase()} · {resource.pageCount || "?"} pages</span>
+          <span className={styles.cardUpdated}><i className={`fa-solid ${hasDriveSource || resource.cloudItemId ? "fa-cloud" : "fa-hard-drive"}`} />{hasDriveSource ? "Google Drive" : resource.cloudItemId ? "Cloud saved" : "Local only"}</span>
         </div>
-
         <h4>{resource.name}</h4>
         <p>
           {resource.documentType === "past-question"
             ? <><i className="fa-solid fa-clipboard-question" /> Past Questions</>
-            : resource.course
-            ? <><i className="fa-solid fa-layer-group" /> {resource.course.code} · {resource.course.title}</>
-            : "Needs a course assignment"}
+            : currentSubject
+              ? <><i className="fa-solid fa-layer-group" /> {currentSubject.name}</>
+              : "Needs a subject"}
         </p>
-        {resource.curriculumStatus === "outside-current-curriculum" && (
-          <small className={styles.cardUpdated}>Outside current curriculum · All Documents</small>
-        )}
-        {resource.curriculumStatus === "curriculum-mapping-unavailable" && resource.courseId && (
-          <small className={styles.cardUpdated}>Curriculum placement unavailable · All Documents</small>
-        )}
-
-        {resource.processingError && (
-          <small className={styles.cardUpdated} role="status">
-            Analysis needs retry: {resource.processingError}
-          </small>
-        )}
+        {currentSubject && <small className={styles.cardUpdated}>{currentSubject.curriculumStatus === "curriculum-aligned" ? "Aligned with OAU PharmD curriculum" : "Additional academic reference · Not a standalone curriculum subject"}</small>}
+        {resource.processingError && <small className={styles.cardUpdated} role="status">Analysis needs retry: {resource.processingError}</small>}
         <div className={styles.cardActions}>
-          {onReanalyse && resource.blob && (
-            <button
-              className={styles.openButton}
-              type="button"
-              disabled={reanalyzing}
-              onClick={() => onReanalyse(resource)}
-            >
-              <i className={`fa-solid ${reanalyzing ? "fa-spinner fa-spin" : "fa-rotate"}`} />
-              {reanalyzing ? "Analysing…" : "Retry analysis"}
-            </button>
-          )}
-          <button
-            className={styles.openButton}
-            type="button"
-            disabled={!hasOpenSource}
-            onClick={() => onOpen(resource)}
-          >
-            <i className="fa-solid fa-file-arrow-up" />
-            {hasOpenSource ? "Open document" : "Source unavailable"}
-          </button>
-          <button
-            className={styles.deleteButton}
-            type="button"
-            onClick={() => onDelete(resource)}
-          >
-            <i className="fa-solid fa-trash" /> Remove
-          </button>
+          {onReanalyse && resource.blob && <button className={styles.openButton} type="button" disabled={reanalyzing} onClick={() => onReanalyse(resource)}><i className={`fa-solid ${reanalyzing ? "fa-spinner fa-spin" : "fa-rotate"}`} />{reanalyzing ? "Analysing…" : "Retry analysis"}</button>}
+          <button className={styles.openButton} type="button" disabled={!hasOpenSource} onClick={() => onOpen(resource)}><i className="fa-solid fa-file-arrow-up" />{hasOpenSource ? "Open document" : "Source unavailable"}</button>
+          <button className={styles.deleteButton} type="button" onClick={() => onDelete(resource)}><i className="fa-solid fa-trash" /> Remove</button>
         </div>
-
         {resource.documentType !== "past-question" && <div className={styles.assignment} ref={assignmentRef}>
-          <button
-            className={styles.assignmentTrigger}
-            type="button"
-            aria-expanded={assignmentOpen}
-            onClick={() => {
-              setCourseSearch("");
-              setAssignmentOpen(true);
-            }}
-          >
-            <span>{resource.courseId ? "Change course" : "Assign a course"}</span>
-            <i className="fa-solid fa-chevron-down" aria-hidden="true" />
+          <button className={styles.assignmentTrigger} type="button" aria-expanded={assignmentOpen} onClick={() => { setSubjectSearch(""); setAssignmentOpen(true); }}>
+            <span>{currentSubject ? "Change subject" : "Choose subject"}</span><i className="fa-solid fa-chevron-down" aria-hidden="true" />
           </button>
-
-          {assignmentOpen && (
-            <div
-              className={`${styles.modalBackdrop} ${styles.courseAssignmentBackdrop}`}
-              onClick={(event) => {
-                if (event.target === event.currentTarget) {
-                  setAssignmentOpen(false);
-                  setCourseSearch("");
-                }
-              }}
-            >
-              <section
-                className={`${styles.modal} ${styles.courseAssignmentModal}`}
-                role="dialog"
-                aria-modal="true"
-                aria-labelledby={`course-assignment-title-${resource.id}`}
-              >
-                <div className={styles.modalHeader}>
-                  <div>
-                    <span className={styles.sectionKicker}>RESOURCE ORGANIZATION</span>
-                    <h2 id={`course-assignment-title-${resource.id}`}>
-                      {resource.courseId ? "Change course" : "Assign a course"}
-                    </h2>
-                  </div>
-                  <button
-                    type="button"
-                    className={styles.closeButton}
-                    onClick={() => {
-                      setAssignmentOpen(false);
-                      setCourseSearch("");
-                    }}
-                    aria-label="Close course picker"
-                  >
-                    <i className="fa-solid fa-xmark" />
-                  </button>
-                </div>
-
-                <p className={styles.modalIntro}>
-                  Choose the course for <strong>{resource.name}</strong>.
-                </p>
-
-                <div className={styles.coursePicker}>
-                  <label className={styles.coursePickerSearch}>
-                    <i className="fa-solid fa-magnifying-glass" />
-                    <input
-                      type="search"
-                      value={courseSearch}
-                      onChange={(event) => setCourseSearch(event.target.value)}
-                      placeholder="Search course code or title"
-                      aria-label={`Search courses for ${resource.name}`}
-                    />
-                  </label>
-
-                  <div className={styles.coursePickerList}>
-                    {suggestedCourses.length > 0 && (
-                      <div className={styles.coursePickerGroup}>
-                        <span className={styles.coursePickerHeading}>
-                          Suggested for this document
-                        </span>
-
-                        {suggestedCourses.map((course) => {
-                          const suggestion = suggestions.find(
-                            (item) => item.courseId === course.id
-                          );
-
-                          return (
-                          <button
-                            type="button"
-                            key={`suggested-${course.id}`}
-                            className={`${styles.coursePickerOption} ${
-                              courseId === course.id ? styles.coursePickerSelected : ""
-                            }`}
-                            aria-pressed={courseId === course.id}
-                            onClick={() => setCourseId(course.id)}
-                          >
-                            <span>
-                              <strong>{course.code}</strong>
-                              <small>{course.title}</small>
-                            </span>
-                            <span className={styles.coursePickerMeta}>
-                              {suggestion?.score != null && (
-                                <small>{formatConfidence(suggestion.score * 100)} match</small>
-                              )}
-                              {courseId === course.id && (
-                                <i className="fa-solid fa-check" />
-                              )}
-                            </span>
-                          </button>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    <div className={styles.coursePickerGroup}>
-                      <span className={styles.coursePickerHeading}>
-                        {suggestedCourses.length ? "Other courses" : "All courses"}
-                      </span>
-
-                      {otherCourses.map((course) => (
-                        <button
-                          type="button"
-                          key={course.id}
-                          className={`${styles.coursePickerOption} ${
-                            courseId === course.id ? styles.coursePickerSelected : ""
-                          }`}
-                          aria-pressed={courseId === course.id}
-                          onClick={() => setCourseId(course.id)}
-                        >
-                          <span>
-                            <strong>{course.code}</strong>
-                            <small>{course.title}</small>
-                          </span>
-                          {courseId === course.id && (
-                            <i className="fa-solid fa-check" />
-                          )}
-                        </button>
-                      ))}
-
-                      {!suggestedCourses.length && !otherCourses.length && (
-                        <p className={styles.coursePickerEmpty}>
-                          No matching courses found.
-                        </p>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className={styles.coursePickerFooter}>
-                    <span>
-                      {selectedCourse
-                        ? `${selectedCourse.code} selected`
-                        : "Choose a course"}
-                    </span>
-                    <button
-                      className={styles.assignButton}
-                      type="button"
-                      disabled={!courseId || courseId === resource.courseId}
-                      onClick={() => {
-                        onAssign(resource, courseId);
-                        setAssignmentOpen(false);
-                        setCourseSearch("");
-                      }}
-                    >
-                      {resource.courseId ? "Save" : "Assign"}
-                    </button>
+          {assignmentOpen && <div className={`${styles.modalBackdrop} ${styles.courseAssignmentBackdrop}`} onClick={(event) => { if (event.target === event.currentTarget) setAssignmentOpen(false); }}>
+            <section className={`${styles.modal} ${styles.courseAssignmentModal}`} role="dialog" aria-modal="true" aria-labelledby={`subject-assignment-title-${resource.id}`}>
+              <div className={styles.modalHeader}>
+                <div><span className={styles.sectionKicker}>SUBJECT ORGANIZATION</span><h2 id={`subject-assignment-title-${resource.id}`}>{currentSubject ? "Change subject" : "Choose a subject"}</h2></div>
+                <button type="button" className={styles.closeButton} onClick={() => setAssignmentOpen(false)} aria-label="Close subject picker"><i className="fa-solid fa-xmark" /></button>
+              </div>
+              <p className={styles.modalIntro}>Choose what <strong>{resource.name}</strong> is actually about. It doesn't need a course code.</p>
+              <div className={styles.coursePicker}>
+                <label className={styles.coursePickerSearch}><i className="fa-solid fa-magnifying-glass" /><input type="search" value={subjectSearch} onChange={(event) => setSubjectSearch(event.target.value)} placeholder="Search subjects or topics" aria-label={`Search subjects for ${resource.name}`} /></label>
+                <div className={styles.coursePickerList}>
+                  {suggestedSubjects.length > 0 && <div className={styles.coursePickerGroup}><span className={styles.coursePickerHeading}>Suggested for this document</span>
+                    {suggestedSubjects.map((subject) => {
+                      const suggestion = suggestions.find((item) => item.subjectId === subject.id);
+                      return <button type="button" key={subject.id} className={`${styles.coursePickerOption} ${subjectId === subject.id ? styles.coursePickerSelected : ""}`} aria-pressed={subjectId === subject.id} onClick={() => setSubjectId(subject.id)}>
+                        <span><strong>{subject.name}</strong><small>{subject.curriculumStatus === "curriculum-aligned" ? "OAU PharmD curriculum" : "Additional reference"}</small></span>
+                        <span className={styles.coursePickerMeta}><small>{Math.round((suggestion?.score || 0) * 100)}% match</small>{subjectId === subject.id && <i className="fa-solid fa-check" />}</span>
+                      </button>;
+                    })}
+                  </div>}
+                  <div className={styles.coursePickerGroup}><span className={styles.coursePickerHeading}>{suggestedSubjects.length ? "All subjects" : "Subjects"}</span>
+                    {otherSubjects.map((subject) => <button type="button" key={subject.id} className={`${styles.coursePickerOption} ${subjectId === subject.id ? styles.coursePickerSelected : ""}`} aria-pressed={subjectId === subject.id} onClick={() => setSubjectId(subject.id)}>
+                      <span><strong>{subject.name}</strong><small>{subject.curriculumStatus === "curriculum-aligned" ? "OAU PharmD curriculum" : "Additional academic reference"}</small></span>{subjectId === subject.id && <i className="fa-solid fa-check" />}
+                    </button>)}
+                    {!suggestedSubjects.length && !otherSubjects.length && <p className={styles.coursePickerEmpty}>No matching subject found.</p>}
                   </div>
                 </div>
-              </section>
-            </div>
-          )}
+                <div className={styles.coursePickerFooter}><span>{selectedSubject?.name || "Choose a subject"}</span>
+                  <button className={styles.assignButton} type="button" disabled={!subjectId || subjectId === resource.subjectId} onClick={() => { onAssign(resource, subjectId); setAssignmentOpen(false); setSubjectSearch(""); }}>Organize</button>
+                </div>
+              </div>
+            </section>
+          </div>}
         </div>}
       </div>
     </article>
   );
 }
+
 function PortableDialog({ resources, selection, setSelection, link, progress, error, busy, onCreate, onClose }) {
   const allSelected = resources.length > 0 && resources.every((resource) => selection.includes(resource.id));
   const selectedBytes = resources
