@@ -239,6 +239,7 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
       text = expanded.text;
       pageCount = expanded.pageCount;
       sampledPages = expanded.sampledPages;
+      pageTextLengths = expanded.pageTextLengths;
       truncated = expanded.truncated;
       extractionStatus = expanded.extractionStatus;
       recognition = recognizeCourse(text, OAU_PHARMD_COURSES, getAdaptivePatterns(accountId), recognitionOptions);
@@ -253,7 +254,9 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
       handwriting: HANDWRITING_SUPPORT,
     };
     let geminiResult = { status: "not-needed", text: "", pages: [], confidence: 0, evidence: {} };
-    const imageFormat = ["png", "jpg", "jpeg", "webp"].includes(format.key);
+    const mimeType = String(resource.mimeType || format.mimeType || "").toLowerCase();
+    const imageFormat = ["png", "jpg", "jpeg", "webp"].includes(format.key)
+      || mimeType.startsWith("image/");
     const ocrSelection = format.key === "pdf"
       ? selectOcrPages({ text, sampledPages, pageTextLengths })
       : { needsFallback: imageFormat || embeddedImages?.length > 0, pages: [] };
@@ -264,22 +267,27 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
     // images. Prepare visual pages and send them straight to Gemini instead.
     if (requiresVisualReading) {
       if (!hasGeminiConsent(accountId)) {
-        geminiResult = { ...geminiResult, status: "consent-required" };
-        ocrResult.status = "gemini-consent-required";
+        throw new Error("Gemini visual analysis is required for scanned documents. Enable “Allow Gemini visual analysis” in Settings, then retry this document.");
       } else {
         try {
           let visualPages = [];
           if (format.key === "pdf") {
+            const selectedPages = ocrSelection.pages.length
+              ? ocrSelection.pages
+              : Array.from(
+                { length: Math.min(Number(pageCount) || 1, 8) },
+                (_, index) => index + 1,
+              );
             visualPages = await renderPdfPagesForGemini(
               resource.blob,
               fileBytes,
-              ocrSelection.pages,
+              selectedPages,
               { signal, onProgress },
             );
           } else if (imageFormat) {
             visualPages = [await prepareImageForGemini(resource.blob, { pageNumber: 1 })];
           } else {
-            const candidates = (embeddedImages || []).slice(0, 8);
+            const candidates = embeddedImages || [];
             for (let index = 0; index < candidates.length; index += 1) {
               const image = candidates[index];
               visualPages.push(await prepareImageForGemini(
@@ -313,7 +321,10 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
               pages: visualPages.map(({ pageNumber }) => ({ pageNumber })),
             };
           } else {
-            geminiResult = { ...geminiResult, status: "no-visual-pages" };
+            throw new Error("RxCT could not render any pages from this scanned document for Gemini. The original file is saved; retry after updating the app.");
+          }
+          if (!String(geminiResult.text || "").trim()) {
+            throw new Error("Gemini received the document but returned no readable text. The original file is saved; retry the analysis.");
           }
         } catch (visualError) {
           if (visualError?.name === "AbortError") throw visualError;
