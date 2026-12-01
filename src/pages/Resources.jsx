@@ -412,13 +412,21 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
         ? recognition.best?.course
         : null
     );
-    // Course recognition is authoritative. PQ detection is only a fallback
-    // for documents the academic organizer could not confidently identify.
-    documentType = assignedCourse
-      ? { type: "course", confidence: recognition.confidence, evidence: { reason: "confident-course-recognition" } }
-      : canClassify
-        ? detectDocumentType({ text, filename: resource.name })
-        : { type: "uncertain", confidence: ocrEvidence.confidence, evidence: { reason: "low-confidence-ocr" } };
+    // Course and document type are separate dimensions: a past question can
+    // belong to a known course. A strong visual PQ signal must not be hidden
+    // merely because course recognition also succeeded.
+    const detectedDocumentType = canClassify
+      ? detectDocumentType({ text, filename: resource.name })
+      : { type: "uncertain", confidence: ocrEvidence.confidence, evidence: { reason: "low-confidence-ocr" } };
+    const geminiQuestionSignal = visualEvidenceReliable && (
+      geminiResult.evidence?.documentType === "past-question"
+      || geminiResult.evidence?.isQuestionHeavy === true
+    );
+    documentType = geminiQuestionSignal
+      ? { type: "past-question", confidence: geminiResult.confidence, evidence: { reason: "gemini-visual-question-signal" } }
+      : assignedCourse
+        ? { type: "course", confidence: recognition.confidence, evidence: { reason: "confident-course-recognition" } }
+        : detectedDocumentType;
     return {
       ...resource,
       fingerprint: documentFingerprint,
