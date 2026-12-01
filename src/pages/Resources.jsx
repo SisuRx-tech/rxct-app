@@ -386,7 +386,7 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
             ocrResult = {
               ...ocrResult,
               status: geminiResult.status === "completed" || geminiResult.status === "cached"
-                ? "delegated-to-gemini"
+                ? "delegated-to-visual-analysis"
                 : geminiResult.status,
               pages: visualPages.map(({ pageNumber }) => ({ pageNumber })),
             };
@@ -1053,15 +1053,14 @@ function Resources() {
               return;
             }
             if (format.key === "pdf") {
-              const extracted = await extractPdfText(entry.resource.blob, entry.bytes, { maxPages: 6, maxChars: 18000 });
+              const extracted = await extractPdfText(entry.resource.blob, entry.bytes, { maxPages: 4, maxChars: 12000 });
               localContexts.set(entry.resource.id, { localExtracted: extracted });
               const selection = selectOcrPages({ text: extracted.text, sampledPages: extracted.sampledPages, pageTextLengths: extracted.pageTextLengths });
               if (selection.needsFallback) {
-                // One cover/title page plus one representative content page is
-                // usually enough for triage; avoid rendering three large images.
+                // One cover/title page plus the first content page is enough for
+                // fast triage in most course packs and past-question papers.
                 const pageCount = Math.max(1, Number(extracted.pageCount) || 1);
-                const contentPage = Math.max(1, Math.ceil(pageCount / 2));
-                const pageNumbers = [...new Set([1, contentPage])];
+                const pageNumbers = [...new Set([1, Math.min(2, pageCount)])];
                 const pages = await renderPdfPagesForGemini(entry.resource.blob, entry.bytes, pageNumbers, { signal });
                 if (pages.length) visualCandidates.push({
                   id: entry.resource.id,
@@ -1086,7 +1085,8 @@ function Resources() {
                   await prepareEntry(entry);
                 } catch (error) {
                   if (error?.name === "AbortError") throw error;
-                  console.warn("Document preflight skipped; per-file analysis will handle it.", {
+                  localContexts.set(entry.resource.id, { batchError: error?.message || "Visual preparation failed." });
+                  console.warn("Document visual preparation failed.", {
                     name: entry.item.name,
                     message: error?.message || "Preparation failed.",
                   });
@@ -1110,7 +1110,7 @@ function Resources() {
             const local = localContexts.get(entry.resource.id) || {};
             const visualResult = visualResults.get(entry.resource.id) || null;
             const missingBatchResult = visualCandidateIds.has(entry.resource.id) && !visualResult;
-            if (local.localExtracted || visualResult || missingBatchResult) {
+            if (local.localExtracted || local.batchError || visualResult || missingBatchResult) {
               contexts.set(entry.resource.id, {
                 ...local,
                 ...(visualResult ? { visualResult } : {}),
