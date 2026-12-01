@@ -1053,7 +1053,10 @@ function Resources() {
               return;
             }
             if (format.key === "pdf") {
-              const extracted = await extractPdfText(entry.resource.blob, entry.bytes, { maxPages: 4, maxChars: 12000 });
+              // Load one PDF buffer inside the bounded worker pool and reuse it
+              // for text extraction and page rendering.
+              const bytes = entry.bytes || await entry.getBytes?.();
+              const extracted = await extractPdfText(entry.resource.blob, bytes, { maxPages: 4, maxChars: 12000 });
               localContexts.set(entry.resource.id, { localExtracted: extracted });
               const selection = selectOcrPages({ text: extracted.text, sampledPages: extracted.sampledPages, pageTextLengths: extracted.pageTextLengths });
               if (selection.needsFallback) {
@@ -1061,7 +1064,7 @@ function Resources() {
                 // fast triage in most course packs and past-question papers.
                 const pageCount = Math.max(1, Number(extracted.pageCount) || 1);
                 const pageNumbers = [...new Set([1, Math.min(2, pageCount)])];
-                const pages = await renderPdfPagesForGemini(entry.resource.blob, entry.bytes, pageNumbers, { signal });
+                const pages = await renderPdfPagesForGemini(entry.resource.blob, bytes, pageNumbers, { signal });
                 if (pages.length) visualCandidates.push({
                   id: entry.resource.id,
                   filename: entry.item.name,
