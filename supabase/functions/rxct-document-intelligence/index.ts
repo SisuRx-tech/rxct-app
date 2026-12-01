@@ -43,7 +43,7 @@ function parseModelJson(value: string) {
 }
 
 async function understand(body: any) {
-  const key = Deno.env.get("GEMINI_API_KEY") || Deno.env.get("GOOGLE_API_KEY") || Deno.env.get("GOOGLE_GEMINI_API_KEY");
+  const key = Deno.env.get("GEMINI_API_KEY") || Deno.env.get("GEMINI_API_KEYS") || Deno.env.get("GOOGLE_API_KEY") || Deno.env.get("GOOGLE_GEMINI_API_KEY");
   const model = (Deno.env.get("GEMINI_MODEL") || "gemini-3.8-flash").trim();
   if (!key) throw new Error("Gemini API key is missing from this Supabase project. Add GEMINI_API_KEY (or GOOGLE_API_KEY) under Edge Function Secrets.");
   const pages = Array.isArray(body.pages) ? body.pages.slice(0, MAX_PAGES) : [];
