@@ -68,7 +68,7 @@ function Settings() {
       <section className="settings-section">
         <div className="settings-section-heading">
           <h2>Document understanding</h2>
-          <p>RxCT uses local extraction and OCR first. Optional visual analysis can help with scans and handwriting.</p>
+          <p>Scans, photos, screenshots and image-based pages are sent directly to Gemini for visual reading. Local OCR is not used for these files.</p>
         </div>
 
         <label className="settings-account-card" htmlFor="gemini-document-consent">
