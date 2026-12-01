@@ -1105,11 +1105,17 @@ function Resources() {
               })
             : new Map();
           const contexts = new Map();
+          const visualCandidateIds = new Set(visualCandidates.map((candidate) => candidate.id));
           for (const entry of entries) {
             const local = localContexts.get(entry.resource.id) || {};
             const visualResult = visualResults.get(entry.resource.id) || null;
-            if (local.localExtracted || visualResult) {
-              contexts.set(entry.resource.id, { ...local, ...(visualResult ? { visualResult } : {}) });
+            const missingBatchResult = visualCandidateIds.has(entry.resource.id) && !visualResult;
+            if (local.localExtracted || visualResult || missingBatchResult) {
+              contexts.set(entry.resource.id, {
+                ...local,
+                ...(visualResult ? { visualResult } : {}),
+                ...(missingBatchResult ? { batchError: "No classification result was returned for this document in the shared analysis batch." } : {}),
+              });
             }
           }
           return contexts;
