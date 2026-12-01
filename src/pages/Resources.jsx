@@ -377,7 +377,7 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
           if (visualPages.length) {
             if (geminiResult.text) {
               text = mergeReliableOcrText(text, geminiResult.text);
-              extractionStatus = `${extractionStatus}+gemini-visual`;
+              extractionStatus = `${extractionStatus}+visual-analysis`;
               recognition = recognizeCourse(text, OAU_PHARMD_COURSES, getAdaptivePatterns(accountId), recognitionOptions);
             }
             ocrResult = {
@@ -448,7 +448,7 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
       || geminiResult.evidence?.isQuestionHeavy === true
     );
     documentType = geminiQuestionSignal
-      ? { type: "past-question", confidence: geminiResult.confidence, evidence: { reason: "gemini-visual-question-signal" } }
+      ? { type: "past-question", confidence: geminiResult.confidence, evidence: { reason: "visual-question-signal" } }
       : assignedCourse
         ? { type: "course", confidence: recognition.confidence, evidence: { reason: "confident-course-recognition" } }
         : detectedDocumentType;
