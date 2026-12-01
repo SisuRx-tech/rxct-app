@@ -135,7 +135,12 @@ export async function importDocuments({
     const stagedResource = staged[index];
     let processedResource = null;
     try {
-      const bytes = await validateDocumentFile(entry.item.file);
+      const batchResult = batchUnderstanding instanceof Map
+        ? batchUnderstanding.get(stagedResource.id) || null
+        : batchUnderstanding?.[stagedResource.id] || null;
+      // PDF preflight already parsed this Blob and carries extracted context
+      // forward, so avoid reading and validating the complete PDF a second time.
+      const bytes = batchResult?.localExtracted ? null : await validateDocumentFile(entry.item.file);
       onProgress?.({
         stage: "analysing",
         completed: completedCount,
@@ -148,7 +153,7 @@ export async function importDocuments({
         entry.item,
         (progress) => onProgress?.({ ...progress, name: entry.item.name }),
         signal,
-        batchUnderstanding instanceof Map ? batchUnderstanding.get(stagedResource.id) || null : batchUnderstanding?.[stagedResource.id] || null,
+        batchResult,
       );
       const normalizedDuplicate = resource.normalizedContentHash
         ? normalizedBatch.get(resource.normalizedContentHash) || await findDuplicateResourceByNormalizedHash(
