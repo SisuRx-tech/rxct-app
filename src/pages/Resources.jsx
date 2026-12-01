@@ -479,6 +479,7 @@ function Resources() {
   const [toastPosition, setToastPosition] = useState(null);
   const toastTouchStart = useRef(null);
   const [uploading, setUploading] = useState(false);
+  const [reanalyzingIds, setReanalyzingIds] = useState([]);
   const [pendingResources, setPendingResources] = useState([]);
   const [pendingCourseId, setPendingCourseId] = useState("");
   const [assigningCourse, setAssigningCourse] = useState(false);
@@ -685,6 +686,53 @@ function Resources() {
     setResources(items);
     setCourseDescriptions(descriptions);
   }, [accountId, currentCurriculumIds, profileLevel, profileSemester]);
+
+  const reanalyseResource = useCallback(async (resource) => {
+    if (!resource?.blob || !accountId) {
+      notify("error", "The original local file is unavailable for re-analysis.");
+      return;
+    }
+    if (reanalyzingIds.includes(resource.id)) return;
+    setReanalyzingIds((current) => [...current, resource.id]);
+    setUploadStatus({
+      status: "uploading",
+      stage: "analysing",
+      completed: 0,
+      total: 1,
+      activeFiles: [resource.name],
+      message: `Re-analysing ${resource.name} with Gemini…`,
+    });
+    try {
+      const bytes = new Uint8Array(await resource.blob.arrayBuffer());
+      const updated = await understandImportedResource(
+        resource,
+        bytes,
+        accountId,
+        user,
+        (progress) => setUploadStatus({
+          status: "uploading",
+          stage: progress.stage || "analysing",
+          completed: progress.completed || 0,
+          total: progress.total || 1,
+          activeFiles: [resource.name],
+          message: progress.stage === "visual-analysis"
+            ? `Gemini is reading ${resource.name}…`
+            : `Preparing ${resource.name}…`,
+        }),
+      );
+      await saveResource(updated);
+      await refresh();
+      notify(updated.courseId ? "success" : "info", updated.courseId
+        ? `${resource.name} was analysed and organised into ${updated.course?.code || "its course"}.`
+        : `${resource.name} was re-analysed. It still needs a course assignment.`);
+    } catch (error) {
+      notify("error", error.message || `Could not re-analyse ${resource.name}.`);
+    } finally {
+      setReanalyzingIds((current) => current.filter((id) => id !== resource.id));
+      setUploadStatus({ status: "success", stage: "complete", completed: 1, total: 1, activeFiles: [], message: "Re-analysis finished." });
+    }
+  }, [accountId, notify, reanalyzingIds, refresh, setUploadStatus, user]);
+
 
   useEffect(() => {
     if (!accountId) return undefined;
@@ -1927,6 +1975,8 @@ if (controller.signal.aborted) return;
               onOpen={openResource}
               onAssign={assignResource}
               onDelete={deleteResource}
+              onReanalyse={reanalyseResource}
+              reanalyzingIds={reanalyzingIds}
             />
           ) : activeTab === "Organized" ? (
             offeredCourses.length ? (
@@ -2301,7 +2351,7 @@ if (controller.signal.aborted) return;
   );
 }
 
-function ResourceList({ resources, emptyTitle, emptyText, onOpen, onAssign, onDelete }) {
+function ResourceList({ resources, emptyTitle, emptyText, onOpen, onAssign, onDelete, onReanalyse, reanalyzingIds = [] }) {
   if (!resources.length) {
     return (
       <div className={styles.empty}>
@@ -2320,6 +2370,8 @@ function ResourceList({ resources, emptyTitle, emptyText, onOpen, onAssign, onDe
           onOpen={onOpen}
           onAssign={onAssign}
           onDelete={onDelete}
+          onReanalyse={onReanalyse}
+          reanalyzing={reanalyzingIds.includes(resource.id)}
         />
       ))}
     </div>
@@ -2653,7 +2705,7 @@ function CourseCoverage({ courses, resources, onOpen }) {
   );
 }
 
-function ResourceCard({ resource, onOpen, onAssign, onDelete }) {
+function ResourceCard({ resource, onOpen, onAssign, onDelete, onReanalyse, reanalyzing = false }) {
   const [courseId, setCourseId] = useState(
     resource.courseId || resource.suggestions?.[0]?.courseId || "",
   );
@@ -2745,7 +2797,23 @@ function ResourceCard({ resource, onOpen, onAssign, onDelete }) {
           <small className={styles.cardUpdated}>Curriculum placement unavailable · All Documents</small>
         )}
 
+        {resource.processingError && (
+          <small className={styles.cardUpdated} role="status">
+            Analysis needs retry: {resource.processingError}
+          </small>
+        )}
         <div className={styles.cardActions}>
+          {onReanalyse && resource.blob && (
+            <button
+              className={styles.openButton}
+              type="button"
+              disabled={reanalyzing}
+              onClick={() => onReanalyse(resource)}
+            >
+              <i className={`fa-solid ${reanalyzing ? "fa-spinner fa-spin" : "fa-rotate"}`} />
+              {reanalyzing ? "Analysing…" : "Retry analysis"}
+            </button>
+          )}
           <button
             className={styles.openButton}
             type="button"
