@@ -120,17 +120,20 @@ async function imageBlobToGeminiPage(blob, pageNumber) {
   }
   const bitmap = await createImageBitmap(blob);
   try {
-    const maxPixels = 900_000;
-    const scale = Math.min(1, Math.sqrt(maxPixels / (bitmap.width * bitmap.height)));
+    // Send a compact identifying crop, not the entire scan/photo.
+    // The upper section carries titles, headings, course labels and opening lines.
+    const sourceHeight = Math.max(1, Math.round(bitmap.height * 0.48));
+    const maxPixels = 420_000;
+    const scale = Math.min(1, Math.sqrt(maxPixels / (bitmap.width * sourceHeight)));
     const canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    canvas.height = Math.max(1, Math.round(sourceHeight * scale));
     const context = canvas.getContext("2d", { willReadFrequently: false });
     if (!context) throw new Error("Image preparation failed.");
-    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    context.drawImage(bitmap, 0, 0, bitmap.width, sourceHeight, 0, 0, canvas.width, canvas.height);
     return {
       pageNumber,
-      imageData: canvas.toDataURL("image/jpeg", 0.68),
+      imageData: canvas.toDataURL("image/jpeg", 0.58),
     };
   } finally {
     bitmap.close?.();
