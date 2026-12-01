@@ -1078,9 +1078,11 @@ function Resources() {
           const visualCandidates = [];
           const localContexts = new Map();
           const pendingVisual = [];
+          const visualQueuedIds = new Set();
           const visualWaiters = [];
           let visualQueueClosed = false;
           const enqueueVisual = (task) => {
+            visualQueuedIds.add(task.entry.resource.id);
             pendingVisual.push(task);
             visualWaiters.splice(0).forEach((wake) => wake());
           };
@@ -1197,7 +1199,7 @@ function Resources() {
                 try {
                   await prepareEntry(entry);
                   const local = localContexts.get(entry.resource.id) || {};
-                  const queuedForVisual = pendingVisual.some((task) => task.entry.resource.id === entry.resource.id);
+                  const queuedForVisual = visualQueuedIds.has(entry.resource.id);
                   if (!queuedForVisual && (local.localExtracted || local.visualResult)) {
                     await onLocalReady?.(entry, local);
                   }
