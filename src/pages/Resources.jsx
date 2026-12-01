@@ -265,6 +265,7 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
 
     // No Tesseract pass for scans, photos, screenshots, JPEGs or embedded
     // images. Prepare visual pages and send them straight to Gemini instead.
+    let hasStructuredVisualEvidence = false;
     if (requiresVisualReading) {
       if (!hasGeminiConsent(accountId)) {
         throw new Error("Gemini visual analysis is required for scanned documents. Enable “Allow Gemini visual analysis” in Settings, then retry this document.");
@@ -366,7 +367,7 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
             }
           }
           const visualEvidence = geminiResult.evidence || {};
-          const hasStructuredVisualEvidence = Boolean(
+          hasStructuredVisualEvidence = Boolean(
             (visualEvidence.courseCodes || []).length
             || (visualEvidence.titles || []).length
             || (visualEvidence.topics || []).length
