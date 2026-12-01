@@ -209,14 +209,19 @@ Deno.serve(async (req) => {
     return reply(await understand(body));
   } catch (error) {
     const message = error instanceof Error ? error.message : "Visual document analysis failed.";
-    const isProviderFailure = message.startsWith("Document analysis service error ") || message.startsWith("Google Gemini rate limit reached") || message.startsWith("Document analysis is temporarily busy") || message.startsWith("Gemini could not be reached") || message.startsWith("RxCT could not schedule Gemini") || message.startsWith("Gemini is busy with other RxCT requests");
+    const isProviderFailure = message.startsWith("Document analysis service error ")
+      || message.startsWith("Document analysis is temporarily rate-limited")
+      || message.startsWith("Document analysis is temporarily busy")
+      || message.startsWith("The document analysis service could not be reached")
+      || message.startsWith("RxCT could not schedule document analysis")
+      || message.startsWith("Document analysis is busy with other RxCT requests");
     const isConfigurationFailure = message.startsWith("Document analysis credentials are not configured");
     console.error("RxCT document intelligence failed", {
       stage: isProviderFailure ? "gemini-provider" : isConfigurationFailure ? "configuration" : "request-validation",
       message: message.slice(0, 500),
     });
     const status = message.startsWith("Document analysis is temporarily rate-limited") || message.startsWith("Document analysis is busy with other RxCT requests") ? 429
-      : message.startsWith("Google Gemini is temporarily overloaded") ? 503
+      : message.startsWith("Document analysis is temporarily busy") ? 503
       : isProviderFailure ? 502 : isConfigurationFailure ? 503 : 400;
     return reply({ error: message, stage: isProviderFailure ? "gemini-provider" : isConfigurationFailure ? "configuration" : "request-validation" }, status);
   }
