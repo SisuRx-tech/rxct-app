@@ -253,9 +253,14 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
     };
     let geminiResult = { status: "not-needed", text: "", pages: [], confidence: 0, evidence: {} };
     const imageFormat = ["png", "jpg", "jpeg", "webp"].includes(format.key);
+    // Office documents are text-first: diagrams/media do not trigger OCR
+    // when the locally extracted document already contains useful text.
+    const officeVisualFallback = Boolean(
+      embeddedImages?.length && String(text || "").trim().length < 180
+    );
     const ocrSelection = format.key === "pdf"
-      ? selectOcrPages({ text, sampledPages, pageTextLengths })
-      : { needsFallback: imageFormat || embeddedImages?.length > 0, pages: [] };
+      ? selectOcrPages({ text, sampledPages, pageTextLengths, pageCount })
+      : { needsFallback: imageFormat || officeVisualFallback, pages: [] };
     if (ocrSelection.needsFallback) {
       try {
         ocrResult = format.key === "pdf"
@@ -299,7 +304,7 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
     const shouldUseGemini = hasGeminiConsent(accountId) && !recognition.highConfidence && (
       format.key === "pdf" && ocrSelection.needsFallback ||
       imageFormat ||
-      embeddedImages?.length > 0
+      officeVisualFallback
     );
     if (shouldUseGemini) {
       try {
