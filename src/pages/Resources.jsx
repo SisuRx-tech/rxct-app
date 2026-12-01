@@ -80,7 +80,7 @@ import {
   downloadPortableDocument,
   resolvePortableExport,
 } from "../services/portableLibrary";
-import { hasGeminiConsent, requestGeminiEvidence } from "../services/geminiIntelligence";
+import { hasGeminiConsent, requestGeminiEvidence, requestGeminiBatchEvidence } from "../services/geminiIntelligence";
 import styles from "./Resources.module.css";
 import "./ResourcesOverrides.css";
 
@@ -189,7 +189,7 @@ function buildImportedResource(item, contentHash, accountId, status = "processin
   };
 }
 
-async function understandImportedResource(resource, fileBytes, accountId, user = null, onProgress = null, signal = null) {
+async function understandImportedResource(resource, fileBytes, accountId, user = null, onProgress = null, signal = null, batchGeminiResult = null) {
   if (resource.portableIntelligence?.text && resource.portableIntelligence.pageCount) {
     const intelligence = resource.portableIntelligence;
     const normalizedContentHash = await hashNormalizedContent(intelligence.text);
@@ -271,10 +271,11 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
       } else {
         try {
           let visualPages = [];
-          if (format.key === "pdf") {
-            // Analyse every page of a scanned PDF in bounded eight-page batches.
-            // This avoids both the old first-eight-page blind spot and oversized
-            // Gemini requests on large lecture packs.
+          if (batchGeminiResult) {
+            geminiResult = batchGeminiResult;
+            visualPages = (batchGeminiResult.pages || [{ pageNumber: 1 }]).map(({ pageNumber }) => ({ pageNumber }));
+          } else if (format.key === "pdf") {
+            // Single-document fallback remains available for retries and old imports.
             const totalPages = Math.max(1, Number(pageCount) || 1);
             const allPageNumbers = Array.from({ length: totalPages }, (_, index) => index + 1);
             const transcripts = [];
@@ -411,13 +412,21 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
         ? recognition.best?.course
         : null
     );
-    // Course recognition is authoritative. PQ detection is only a fallback
-    // for documents the academic organizer could not confidently identify.
-    documentType = assignedCourse
-      ? { type: "course", confidence: recognition.confidence, evidence: { reason: "confident-course-recognition" } }
-      : canClassify
-        ? detectDocumentType({ text, filename: resource.name })
-        : { type: "uncertain", confidence: ocrEvidence.confidence, evidence: { reason: "low-confidence-ocr" } };
+    // Course and document type are separate dimensions: a past question can
+    // belong to a known course. A strong visual PQ signal must not be hidden
+    // merely because course recognition also succeeded.
+    const detectedDocumentType = canClassify
+      ? detectDocumentType({ text, filename: resource.name })
+      : { type: "uncertain", confidence: ocrEvidence.confidence, evidence: { reason: "low-confidence-ocr" } };
+    const geminiQuestionSignal = visualEvidenceReliable && (
+      geminiResult.evidence?.documentType === "past-question"
+      || geminiResult.evidence?.isQuestionHeavy === true
+    );
+    documentType = geminiQuestionSignal
+      ? { type: "past-question", confidence: geminiResult.confidence, evidence: { reason: "gemini-visual-question-signal" } }
+      : assignedCourse
+        ? { type: "course", confidence: recognition.confidence, evidence: { reason: "confident-course-recognition" } }
+        : detectedDocumentType;
     return {
       ...resource,
       fingerprint: documentFingerprint,
@@ -1002,8 +1011,43 @@ function Resources() {
           await renameDuplicateResource(accountId, duplicate, item.name);
         },
         buildResource: (item, contentHash, status) => buildImportedResource(item, contentHash, accountId, status, "local"),
-        understand: (resource, pdfBytes, item, onDocumentProgress, signal) =>
-          understandImportedResource(resource, pdfBytes, accountId, user, onDocumentProgress, signal),
+        understandBatch: async (entries, signal) => {
+          if (!hasGeminiConsent(accountId)) return new Map();
+          const visualCandidates = [];
+          for (const entry of entries) {
+            const format = getDocumentFormat(entry.item.name);
+            const mime = String(entry.resource.mimeType || format.mimeType || "").toLowerCase();
+            const isImage = ["png", "jpg", "jpeg", "webp"].includes(format.key) || mime.startsWith("image/");
+            if (isImage) {
+              const page = await prepareImageForGemini(entry.resource.blob, { pageNumber: 1 });
+              visualCandidates.push({ id: entry.resource.id, filename: entry.item.name, contentHash: entry.resource.contentHash, pages: [page] });
+              continue;
+            }
+            if (format.key === "pdf") {
+              const extracted = await extractPdfText(entry.resource.blob, entry.bytes, { maxPages: 2, maxChars: 6000 });
+              const selection = selectOcrPages({ text: extracted.text, sampledPages: extracted.sampledPages, pageTextLengths: extracted.pageTextLengths });
+              if (selection.needsFallback) {
+                const pages = await renderPdfPagesForGemini(entry.resource.blob, entry.bytes, [1], { signal });
+                if (pages.length) visualCandidates.push({
+                  id: entry.resource.id,
+                  filename: entry.item.name,
+                  contentHash: entry.resource.contentHash,
+                  existingText: extracted.text,
+                  pages,
+                });
+              }
+            }
+          }
+          if (!visualCandidates.length) return new Map();
+          return requestGeminiBatchEvidence({
+            accountId,
+            documents: visualCandidates,
+            signal,
+            onProgress: (progress) => onProgress?.({ ...progress, total: entries.length }),
+          });
+        },
+        understand: (resource, pdfBytes, item, onDocumentProgress, signal, batchResult) =>
+          understandImportedResource(resource, pdfBytes, accountId, user, onDocumentProgress, signal, batchResult),
       });
 
       const newlyCoursePending = batch.resources

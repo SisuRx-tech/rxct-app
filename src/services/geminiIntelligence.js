@@ -81,3 +81,69 @@ export async function requestGeminiEvidence({
   onProgress?.({ stage: "visual-analysis", completed: body.pages.length, total: body.pages.length });
   return result;
 }
+
+export async function requestGeminiBatchEvidence({ accountId, documents, signal, onProgress }) {
+  if (!hasGeminiConsent(accountId)) throw new Error("Gemini visual analysis consent is required.");
+  const pending = (documents || []).filter((doc) => doc?.id && Array.isArray(doc.pages) && doc.pages.length);
+  const results = new Map();
+  const uncached = [];
+  for (const doc of pending) {
+    const cached = readGeminiCache(accountId, doc.contentHash);
+    if (cached) results.set(doc.id, { ...cached, status: "cached" });
+    else uncached.push(doc);
+  }
+  if (!uncached.length) return results;
+  throwIfAborted(signal);
+  onProgress?.({ stage: "visual-preparing", completed: 0, total: uncached.length });
+  let encodedBytes = 0;
+  const bounded = [];
+  for (const doc of uncached) {
+    const page = doc.pages[0];
+    const encodedLength = String(page?.imageData || "").length;
+    const estimatedBytes = Math.ceil(encodedLength * 0.75);
+    if (encodedBytes + estimatedBytes > 19 * 1024 * 1024) continue;
+    encodedBytes += estimatedBytes;
+    bounded.push(doc);
+  }
+  if (!bounded.length) return results;
+  const payload = {
+    action: "understand_batch",
+    documents: bounded.map((doc) => ({
+      id: String(doc.id),
+      filename: String(doc.filename || "document").slice(0, 255),
+      content_hash: String(doc.contentHash || ""),
+      existing_text: String(doc.existingText || "").slice(0, 2500),
+      pages: doc.pages.slice(0, 1).map((page) => ({
+        page_number: page.pageNumber || 1,
+        image_data: page.imageData || (page.data ? `data:${page.mimeType || "image/jpeg"};base64,${btoa(Array.from(page.data, (byte) => String.fromCharCode(byte)).join(""))}` : null),
+      })).filter((page) => page.image_data),
+    })),
+  };
+  const { data, error } = await supabase.functions.invoke(FUNCTION_NAME, { body: payload });
+  throwIfAborted(signal);
+  if (error) {
+    let detail = "";
+    try {
+      if (error.context?.clone) detail = String((await error.context.clone().json())?.error || "");
+    } catch {}
+    throw new Error(detail || error.message || "Batch visual analysis is unavailable.");
+  }
+  if (data?.error) throw new Error(data.error);
+  for (const item of data?.results || []) {
+    const result = {
+      status: "completed",
+      text: String(item.text || "").trim(),
+      pages: Array.isArray(item.pages) ? item.pages : [],
+      confidence: Number(item.confidence) || 0,
+      evidence: item.evidence || {},
+      model: data.model || null,
+    };
+    const source = bounded.find((doc) => doc.id === item.id);
+    if (source && result.text) {
+      results.set(source.id, result);
+      writeGeminiCache(accountId, source.contentHash, result);
+    }
+  }
+  onProgress?.({ stage: "visual-analysis", completed: uncached.length, total: uncached.length });
+  return results;
+}
