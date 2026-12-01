@@ -2159,13 +2159,13 @@ if (controller.signal.aborted) return;
               resources={organizedResources}
               onOpen={openResource}
             />
-          ) : activeTab === "Organized" && activeCourse ? (
+          ) : activeTab === "Organized" && activeSubject ? (
             <CourseFolder
-              key={`${accountId}:${activeCourse.id}`}
+              key={`${accountId}:${activeSubject.id}`}
               accountId={accountId}
-              course={activeCourse}
+              course={activeSubject}
               resources={courseResources}
-              description={courseDescriptions[activeCourse.id] || ""}
+              description={courseDescriptions[activeSubject.id] || ""}
               onBack={() => setActiveCourseId(null)}
               onSaveDescription={saveDescription}
               onOpen={openResource}
