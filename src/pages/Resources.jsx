@@ -1072,7 +1072,9 @@ function Resources() {
         },
         buildResource: (item, contentHash, status) => buildImportedResource(item, contentHash, accountId, status, "local"),
         understandBatch: async (entries, signal, { onLocalReady, onProgress } = {}) => {
-          if (!hasGeminiConsent(accountId)) return new Map();
+          // Local extraction is always allowed and remains on-device.
+          // Consent gates only transmission of representative page images.
+          const visualConsent = hasGeminiConsent(accountId);
           const visualCandidates = [];
           const localContexts = new Map();
           const pendingVisual = [];
@@ -1086,7 +1088,7 @@ function Resources() {
                 localContexts.set(entry.resource.id, { visualResult: { ...cached, status: "cached" } });
                 return;
               }
-              pendingVisual.push({ kind: "image", entry });
+              if (visualConsent) pendingVisual.push({ kind: "image", entry });
               return;
             }
             if (format.key === "pdf") {
@@ -1102,13 +1104,13 @@ function Resources() {
                 pageTextLengths: extracted.pageTextLengths,
                 pageCount: extracted.pageCount,
               });
-              if (selection.needsFallback) pendingVisual.push({ kind: "pdf", entry, bytes, extracted, selection });
+              if (selection.needsFallback && visualConsent) pendingVisual.push({ kind: "pdf", entry, bytes, extracted, selection });
               return;
             }
             const bytes = entry.bytes || await entry.getBytes?.();
             const extracted = await extractDocumentContent(entry.resource.blob, bytes);
             localContexts.set(entry.resource.id, { localExtracted: extracted });
-            if (extracted.embeddedImages?.length && String(extracted.text || "").trim().length < 180) {
+            if (visualConsent && extracted.embeddedImages?.length && String(extracted.text || "").trim().length < 180) {
               const cached = readGeminiCache(accountId, entry.resource.contentHash);
               if (cached) {
                 localContexts.set(entry.resource.id, { localExtracted: extracted, visualResult: { ...cached, status: "cached" } });
