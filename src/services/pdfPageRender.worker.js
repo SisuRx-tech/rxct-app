@@ -27,14 +27,20 @@ self.onmessage = async (event) => {
         if (!context) throw new Error("Background PDF canvas is unavailable.");
         await page.render({ canvasContext: context, viewport }).promise;
         const blob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.78 });
-        pages.push({ pageNumber, imageData: await blob.arrayBuffer() });
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        let binary = "";
+        const chunkSize = 0x8000;
+        for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+          binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
+        }
+        pages.push({ pageNumber, imageData: `data:image/jpeg;base64,${btoa(binary)}` });
         self.postMessage({ type: "progress", completed: index + 1, total: pageNumbers.length, pageNumber });
       } finally {
         page.cleanup?.();
         if (canvas) { canvas.width = 1; canvas.height = 1; }
       }
     }
-    self.postMessage({ type: "done", pages }, pages.map((page) => page.imageData));
+    self.postMessage({ type: "done", pages });
   } catch (error) {
     self.postMessage({ type: "error", message: error?.message || "PDF page rendering failed." });
   } finally {
