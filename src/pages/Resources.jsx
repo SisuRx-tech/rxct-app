@@ -263,9 +263,12 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
     const requiresVisualReading = imageFormat || embeddedImages?.length > 0
       || (format.key === "pdf" && ocrSelection.needsFallback);
 
-    // No Tesseract pass for scans, photos, screenshots, JPEGs or embedded
-    // images. Prepare visual pages and send them straight to Gemini instead.
+    // No local OCR pass for scans, photos, screenshots, JPEGs or embedded
+    // images. Prepare visual pages for the external analysis service instead.
     let hasStructuredVisualEvidence = false;
+    if (requiresVisualReading && batchGeminiResult?.batchError) {
+      throw new Error("Visual analysis is temporarily unavailable. Your original is saved locally; retry later. " + batchGeminiResult.batchError);
+    }
     if (requiresVisualReading) {
       if (!hasGeminiConsent(accountId)) {
         throw new Error("Visual document analysis is required for scanned documents. Enable “Allow visual document analysis” in Settings, then retry this document.");
