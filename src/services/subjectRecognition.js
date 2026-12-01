@@ -93,20 +93,80 @@ function scoreSubject(subject, document, profile) {
   };
 }
 
+const ACADEMIC_DOMAIN_TERMS = new Set([
+  "anatomy", "physiology", "biology", "biochemistry", "chemistry", "microbiology",
+  "pharmacology", "pharmacokinetics", "pharmacognosy", "pharmaceutics", "pharmacy",
+  "medicine", "medical", "clinical", "pathology", "toxicology", "immunology",
+  "therapeutics", "nutrition", "genetics", "genomics", "biotechnology", "botany",
+  "zoology", "epidemiology", "statistics", "biostatistics", "radiology",
+  "radiopharmacy", "mathematics", "physics", "neuroscience", "neuroanatomy",
+  "public", "health", "molecular", "histology", "histopathology", "virology",
+  "parasitology", "haematology", "hematology", "oncology", "dermatology",
+]);
+
+function externalSubjectCandidate(document) {
+  const filename = String(document.filename || document.name || "")
+    .replace(/\.[a-z0-9]{1,8}$/i, "")
+    .replace(/[_-]+/g, " ")
+    .replace(/\b(lecture notes?|class notes?|notes?|handout|slides?|textbook|document|chapter|material)\b/gi, " ")
+    .replace(/\s+/g, " ").trim();
+  const lines = String(document.text || document.content || "")
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^\[PDF_PAGE\s+\d+\]\s*/i, "").trim())
+    .filter((line) => line.length >= 4 && line.length <= 80);
+  const heading = lines.find((line) =>
+    !/^(contents|table of contents|chapter \d+|introduction|references|index)$/i.test(line) &&
+    !/\b[A-Z]{2,5}\s*\d{3}\b/i.test(line),
+  ) || "";
+  const candidates = [
+    { value: heading, anchored: true },
+    { value: filename, anchored: true },
+  ];
+  for (const candidate of candidates) {
+    const cleaned = candidate.value.replace(/\s+/g, " ").trim();
+    if (!cleaned || cleaned.length > 64) continue;
+    const words = normalize(cleaned).split(" ").filter(Boolean);
+    if (!words.length || words.length > 6) continue;
+    const domainSignal = words.some((word) => ACADEMIC_DOMAIN_TERMS.has(word));
+    if (!domainSignal) continue;
+    const slug = words.join("-");
+    return {
+      subjectId: `external-${slug}`,
+      name: words.map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(" "),
+      score: 0.72,
+      curriculumStatus: "external-reference",
+      curriculumCourses: [],
+      evidence: {
+        titleMatch: true,
+        headingMatch: candidate.value === heading && Boolean(heading),
+        filenameMatch: candidate.value === filename && Boolean(filename),
+        matchedTopics: [],
+        matchedHeadings: [],
+        source: candidate.value === heading ? "document-heading" : "filename",
+      },
+    };
+  }
+  return null;
+}
+
 export function recognizeSubject(document, profile = {}) {
   const ranked = RXCT_SUBJECTS
     .map((subject) => scoreSubject(subject, document, profile))
     .sort((a, b) => b.score - a.score);
-  const best = ranked[0] || null;
-  const second = ranked[1] || null;
+  const bestKnown = ranked[0] || null;
+  const best = bestKnown && bestKnown.score >= 0.2
+    ? bestKnown
+    : externalSubjectCandidate(document);
+  const second = bestKnown && best === bestKnown ? ranked[1] || null : bestKnown;
   const gap = best ? best.score - (second?.score || 0) : 0;
   const highConfidence = Boolean(
     best && best.score >= 0.58 && gap >= 0.09 &&
     (best.evidence.headingMatch || best.evidence.filenameMatch ||
       best.evidence.matchedTopics.length >= 4),
   );
-  const suggestions = ranked
-    .filter((candidate) => candidate.score >= 0.22)
+  const suggestions = (best && bestKnown !== best
+    ? [best, ...ranked.filter((candidate) => candidate.score >= 0.22)]
+    : ranked.filter((candidate) => candidate.score >= 0.22))
     .slice(0, 5);
   return {
     best: best && best.score >= 0.2 ? best : null,
