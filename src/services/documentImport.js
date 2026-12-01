@@ -139,7 +139,7 @@ export async function importDocuments({
               name: entry.item.name,
             });
             await onCheckpoint?.({
-              stage: result.courseId || result.documentType === "past-question" ? "published" : "awaiting-classification",
+              stage: result.subjectId || result.courseId || result.documentType === "past-question" ? "published" : "awaiting-classification",
               resourceIds: [result.id],
               processed: preprocessedResources.size,
               total: unique.length,
