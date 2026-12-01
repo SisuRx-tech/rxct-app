@@ -105,6 +105,7 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
     encodedBytes += estimatedBytes;
     bounded.push(doc);
   }
+  if (!bounded.length) return results;
   const payload = {
     action: "understand_batch",
     documents: bounded.map((doc) => ({
