@@ -423,7 +423,7 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
     );
     const assignedSubject = subjectRecognition.highConfidence && canClassify
       ? subjectRecognition.best
-      : null;
+      : (assignedCourse ? getSubjectForCourseId(assignedCourse.id) : null);
     if (!recognition.highConfidence) {
       recordRecognitionObservation(accountId, {
         fingerprint: documentFingerprint,
@@ -946,8 +946,8 @@ function Resources() {
   const filteredResources = useMemo(() => resources.filter((resource) => {
     const searchable = [
       resource.name,
+      resource.subjectName,
       resource.course?.title,
-      resource.course?.code,
     ].join(" ").toLowerCase();
 
     return searchable.includes(query.toLowerCase());
@@ -1207,7 +1207,7 @@ function Resources() {
 
       const newlyCoursePending = batch.resources
         .filter((resource) => !resource.subjectId && !resource.courseId && resource.documentType !== "past-question" && resource.assignmentStatus !== "skipped")
-        .map((resource) => ({ resource, suggestedSubjectId: resource.suggestions?.[0]?.courseId || "" }));
+        .map((resource) => ({ resource, suggestedSubjectId: resource.subjectSuggestions?.[0]?.subjectId || "" }));
       if (newlyCoursePending.length) {
         setPendingResources((current) => [...current, ...newlyCoursePending]);
         setPendingCourseId((current) => current || newlyCoursePending[0].suggestedSubjectId);
@@ -1870,7 +1870,7 @@ if (controller.signal.aborted) return;
         failedFiles.push(...batch.failures.map(({ item, error }) => `${item.name}: ${error.message || "could not be imported"}`));
         unassignedResources.push(...batch.resources
           .filter((resource) => !resource.subjectId && !resource.courseId && resource.documentType !== "past-question" && resource.documentType !== "uncertain")
-          .map((resource) => ({ resource, suggestedSubjectId: resource.suggestions?.[0]?.courseId || "" })));
+          .map((resource) => ({ resource, suggestedSubjectId: resource.subjectSuggestions?.[0]?.subjectId || "" })));
 
         await completeBackgroundJob(accountId, job.id, {
           processedItems: importedCount,
@@ -1941,7 +1941,7 @@ if (controller.signal.aborted) return;
       failedFiles.push(...batch.failures.map(({ item, error }) => `${item.name}: ${error.message || "could not be imported"}`));
       unassignedResources.push(...batch.resources
         .filter((resource) => !resource.subjectId && !resource.courseId && resource.documentType !== "past-question" && resource.documentType !== "uncertain")
-        .map((resource) => ({ resource, suggestedSubjectId: resource.suggestions?.[0]?.courseId || "" })));
+        .map((resource) => ({ resource, suggestedSubjectId: resource.subjectSuggestions?.[0]?.subjectId || "" })));
 
       await refresh();
 
@@ -2643,7 +2643,7 @@ function CourseFolder({ accountId, course, resources, description, onBack, onSav
       <div className="resourceFolderHeading">
         <span className="resourceFolderIcon"><i className="fa-regular fa-folder-open" /></span>
         <div><strong>{course.curriculumStatus === "curriculum-aligned" ? "OAU PHARMD" : "REFERENCE SUBJECT"}</strong><h3>{course.name}</h3></div>
-        <span>{resources.length} {resources.length === 1 ? "resource" : "resources"}</span>
+        <span>{resources.length} {resources.length === 1 ? "document" : "documents"}</span>
       </div>
       <section className="resourceUsefulPanel">
       <form
