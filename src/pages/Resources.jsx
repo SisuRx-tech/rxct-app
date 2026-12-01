@@ -331,7 +331,7 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
             if (imageFormat) {
               visualPages = [await prepareImageForGemini(resource.blob, { pageNumber: 1 })];
             } else {
-              const candidates = embeddedImages || [];
+              const candidates = (embeddedImages || []).slice(0, 3);
               for (let index = 0; index < candidates.length; index += 1) {
                 const image = candidates[index];
                 visualPages.push(await prepareImageForGemini(
