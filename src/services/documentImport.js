@@ -97,9 +97,19 @@ export async function importDocuments({
       batchUnderstanding = await understandBatch(entries, signal) || new Map();
     } catch (error) {
       if (error?.name === "AbortError") throw error;
-      // Batch analysis is an optimization, not a reason to lose local imports.
-      batchUnderstanding = new Map();
-      onProgress?.({ stage: "batch-fallback", completed: 0, total: unique.length, message: error?.message || "Batch analysis unavailable; using individual analysis." });
+      // A failed shared batch must not fan out into one provider request per
+      // document. Keep originals durable and mark visual analysis for retry.
+      // Readable text documents can still complete through local recognition.
+      batchUnderstanding = new Map(staged.map((resource) => [
+        resource.id,
+        { batchError: error?.message || "Batch document analysis is temporarily unavailable." },
+      ]));
+      onProgress?.({
+        stage: "batch-unavailable",
+        completed: 0,
+        total: unique.length,
+        message: "Visual analysis is temporarily unavailable. Your documents are saved and can be retried.",
+      });
     }
   }
   let successfulImports = 0;
