@@ -1015,7 +1015,7 @@ function Resources() {
           // Staging is already durable. Paint the saved files immediately
           // without calling the full refresh path, which intentionally treats
           // active jobs as recoverable interruptions.
-          if (checkpoint.stage === "persisted") {
+          if (["persisted", "published", "awaiting-classification"].includes(checkpoint.stage)) {
             getResources(accountId).then(setResources).catch(() => {});
           }
         },
