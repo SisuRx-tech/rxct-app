@@ -263,9 +263,12 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
     const requiresVisualReading = imageFormat || embeddedImages?.length > 0
       || (format.key === "pdf" && ocrSelection.needsFallback);
 
-    // No Tesseract pass for scans, photos, screenshots, JPEGs or embedded
-    // images. Prepare visual pages and send them straight to Gemini instead.
+    // No local OCR pass for scans, photos, screenshots, JPEGs or embedded
+    // images. Prepare visual pages for the external analysis service instead.
     let hasStructuredVisualEvidence = false;
+    if (requiresVisualReading && batchGeminiResult?.batchError) {
+      throw new Error("Visual analysis is temporarily unavailable. Your original is saved locally; retry later. " + batchGeminiResult.batchError);
+    }
     if (requiresVisualReading) {
       if (!hasGeminiConsent(accountId)) {
         throw new Error("Visual document analysis is required for scanned documents. Enable “Allow visual document analysis” in Settings, then retry this document.");
@@ -1102,11 +1105,17 @@ function Resources() {
               })
             : new Map();
           const contexts = new Map();
+          const visualCandidateIds = new Set(visualCandidates.map((candidate) => candidate.id));
           for (const entry of entries) {
             const local = localContexts.get(entry.resource.id) || {};
             const visualResult = visualResults.get(entry.resource.id) || null;
-            if (local.localExtracted || visualResult) {
-              contexts.set(entry.resource.id, { ...local, ...(visualResult ? { visualResult } : {}) });
+            const missingBatchResult = visualCandidateIds.has(entry.resource.id) && !visualResult;
+            if (local.localExtracted || visualResult || missingBatchResult) {
+              contexts.set(entry.resource.id, {
+                ...local,
+                ...(visualResult ? { visualResult } : {}),
+                ...(missingBatchResult ? { batchError: "No classification result was returned for this document in the shared analysis batch." } : {}),
+              });
             }
           }
           return contexts;
