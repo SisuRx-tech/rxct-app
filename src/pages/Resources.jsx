@@ -1149,17 +1149,23 @@ function Resources() {
           // Publish local results before visual work starts. Even a scan with
           // sparse text can be safely staged now and refined when OCR returns.
           const visualPendingIds = new Set(pendingVisual.map(({ entry }) => entry.resource.id));
-          const localReadyTasks = [];
-          for (const entry of entries) {
+          const locallyReady = entries.filter((entry) => {
             const local = localContexts.get(entry.resource.id) || {};
             // Do not finalize a document before its queued visual evidence is
             // available; otherwise the early local result would mask the
             // later scan classification in the import finalizer.
-            if (!visualPendingIds.has(entry.resource.id) && (local.localExtracted || local.visualResult)) {
-              localReadyTasks.push(Promise.resolve().then(() => onLocalReady?.(entry, local)));
-            }
-          }
-          await Promise.all(localReadyTasks);
+            return !visualPendingIds.has(entry.resource.id) && (local.localExtracted || local.visualResult);
+          });
+          let localPublishIndex = 0;
+          await Promise.all(Array.from(
+            { length: Math.min(2, locallyReady.length) },
+            async () => {
+              while (localPublishIndex < locallyReady.length) {
+                const entry = locallyReady[localPublishIndex++];
+                await onLocalReady?.(entry, localContexts.get(entry.resource.id) || {});
+              }
+            },
+          ));
 
           // Phase two renders only documents that actually need visual evidence.
           // Rendering has its own small pool and cannot delay text extraction.
