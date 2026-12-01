@@ -955,6 +955,15 @@ function Resources() {
     item.documentType !== "past-question" && !item.subjectId,
   );
   const pastQuestionResources = filteredResources.filter((item) => item.documentType === "past-question");
+  const librarySubjects = [...new Map(organizedResources.map((resource) => {
+    const subject = getSubjectById(resource.subjectId) || {
+      id: resource.subjectId,
+      name: resource.subjectName || "Additional Subject",
+      curriculumStatus: resource.subjectCurriculumStatus || "external-reference",
+      aliases: [],
+    };
+    return [subject.id, subject];
+  }))].map(([, subject]) => subject).sort((a, b) => a.name.localeCompare(b.name));
   const activeSubject = RXCT_SUBJECTS.find((subject) => subject.id === activeSubjectId)
     || (resources.find((item) => item.subjectId === activeSubjectId)?.subjectId
       ? getSubjectById(activeSubjectId)
@@ -2166,13 +2175,7 @@ if (controller.signal.aborted) return;
           ) : activeTab === "Organized" ? (
             organizedResources.length ? (
               <div className="resourceCourseGrid">
-                {RXCT_SUBJECTS
-                  .filter((subject) => organizedResources.some((resource) =>
-                    resource.subjectId === subject.id
-                    || (!resource.subjectId && getSubjectForCourseId(resource.courseId)?.id === subject.id),
-                  ))
-                  .sort((a, b) => a.name.localeCompare(b.name))
-                  .map((subject) => {
+                {librarySubjects.map((subject) => {
                     const count = organizedResources.filter((resource) =>
                       resource.subjectId === subject.id
                       || (!resource.subjectId && getSubjectForCourseId(resource.courseId)?.id === subject.id),
@@ -2821,10 +2824,14 @@ function SubjectPrompt({ resource, selectedSubjectId, setSelectedSubjectId, sugg
 
 function SubjectCoverage({ courses, resources, onOpen }) {
   const [expanded, setExpanded] = useState(null);
-  const subjects = RXCT_SUBJECTS.filter((subject) =>
-    resources.some((resource) => resource.subjectId === subject.id
-      || (!resource.subjectId && getSubjectForCourseId(resource.courseId)?.id === subject.id)),
-  );
+  const subjects = [...new Map(resources.filter((resource) => resource.subjectId).map((resource) => {
+    const subject = getSubjectById(resource.subjectId) || {
+      id: resource.subjectId,
+      name: resource.subjectName || "Additional Subject",
+      curriculumStatus: resource.subjectCurriculumStatus || "external-reference",
+    };
+    return [subject.id, subject];
+  }))].map(([, subject]) => subject).sort((a, b) => a.name.localeCompare(b.name));
   return (
     <div className={styles.coverageList}>
       {subjects.length ? subjects.map((subject) => {
