@@ -263,15 +263,6 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
             signal,
             onProgress,
             includeImages: hasGeminiConsent(accountId),
-            shouldStop: ({ text: pageText }) => {
-              const candidateText = mergeReliableOcrText(text, `[OCR_PAGE]\n${pageText}`);
-              return recognizeCourse(
-                candidateText,
-                OAU_PHARMD_COURSES,
-                getAdaptivePatterns(accountId),
-                recognitionOptions,
-              ).highConfidence;
-            },
           })
           : imageFormat
             ? await ocrImage(resource.blob, { signal, onProgress })
@@ -296,7 +287,14 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
         };
       }
     }
-    const shouldUseGemini = hasGeminiConsent(accountId) && !recognition.highConfidence && (
+    // Course classification and visual transcription are different tasks.
+    // A printed heading can identify the course while handwritten/scanned
+    // pages remain unreadable. When the user has opted in, send the selected
+    // visual pages to Gemini regardless of the course-recognition score.
+    const hasVisualPages = ocrResult.pages.some((page) => Boolean(page.imageData))
+      || imageFormat
+      || embeddedImages?.length > 0;
+    const shouldUseGemini = hasGeminiConsent(accountId) && hasVisualPages && (
       format.key === "pdf" && ocrSelection.needsFallback ||
       imageFormat ||
       embeddedImages?.length > 0
