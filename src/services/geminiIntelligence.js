@@ -55,7 +55,19 @@ export async function requestGeminiEvidence({
   onProgress?.({ stage: "visual-analysis", completed: 0, total: body.pages.length });
   const { data, error } = await supabase.functions.invoke(FUNCTION_NAME, { body });
   throwIfAborted(signal);
-  if (error) throw new Error(error.message || "Visual document analysis is unavailable.");
+  if (error) {
+    // Supabase FunctionsHttpError stores the Edge Function response in context.
+    // Read it so Google validation errors survive instead of becoming generic SDK errors.
+    let detail = "";
+    try {
+      const context = error.context;
+      if (context && typeof context.clone === "function") {
+        const payload = await context.clone().json();
+        detail = String(payload?.error || payload?.message || "");
+      }
+    } catch { /* keep the SDK message when the response isn't JSON */ }
+    throw new Error(detail || error.message || "Visual document analysis is unavailable.");
+  }
   if (data?.error) throw new Error(data.error);
   const result = {
     status: data?.status || "completed",
