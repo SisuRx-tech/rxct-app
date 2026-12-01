@@ -57,15 +57,41 @@ async function understand(body: any) {
     parts.push({ text: `Page ${page.page_number}:` });
     parts.push({ inline_data: { mime_type: image.mimeType, data: image.data } });
   }
-  const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { responseMimeType: "application/json", thinkingConfig: { thinkingLevel: "LOW" } } }),
-  });
-  const payload = await response.json().catch(() => ({}));
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
+  const requestBody = JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { responseMimeType: "application/json", thinkingConfig: { thinkingLevel: "LOW" } } });
+  let response: Response | null = null;
+  let payload: any = {};
+  let providerError: any = {};
+  let providerMessage = "";
+  // Google documents temporary 503 high-demand responses; retry transient failures
+  // with bounded exponential backoff rather than failing the student's import immediately.
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      response = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: requestBody,
+        signal: AbortSignal.timeout(90_000),
+      });
+      payload = await response.json().catch(() => ({}));
+      providerError = payload?.error || {};
+      providerMessage = String(providerError.message || "No provider message returned.").replace(/(?:key|token|authorization)[^,;]*/gi, "[redacted]").slice(0, 360);
+      if (response.ok || ![429, 500, 502, 503, 504].includes(response.status) || attempt === 2) break;
+      const retryAfter = Number(response.headers.get("retry-after"));
+      const waitMs = Number.isFinite(retryAfter) && retryAfter > 0
+        ? Math.min(retryAfter * 1000, 10_000)
+        : 1200 * (2 ** attempt);
+      console.warn("Gemini transient response; retrying", { httpStatus: response.status, model, attempt: attempt + 1, waitMs });
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+    } catch (error) {
+      if (attempt === 2) throw new Error("Gemini request timed out or the provider connection failed after 3 attempts. The original remains saved locally; retry analysis.");
+      const waitMs = 1200 * (2 ** attempt);
+      console.warn("Gemini request failed transiently; retrying", { model, attempt: attempt + 1, waitMs });
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+    }
+  }
+  if (!response) throw new Error("Gemini did not return a response after 3 attempts. The original remains saved locally; retry analysis.");
   if (!response.ok) {
-    const providerError = payload?.error || {};
-    const providerMessage = String(providerError.message || "No provider message returned.").replace(/(?:key|token|authorization)[^,;]*/gi, "[redacted]").slice(0, 360);
     console.error("Gemini generateContent rejected request", {
       httpStatus: response.status,
       model,
@@ -74,7 +100,7 @@ async function understand(body: any) {
       message: providerMessage,
     });
     if (response.status === 429 || response.status === 503) {
-      throw new Error("Gemini is temporarily busy. The document remains saved locally and can be retried.");
+      throw new Error(`Gemini is temporarily unavailable after 3 attempts (HTTP ${response.status}, ${String(providerError.status || "provider busy")}). The original remains saved locally; retry analysis shortly.`);
     }
     throw new Error(`Gemini API error ${response.status}: ${providerMessage}`);
   }
@@ -103,7 +129,7 @@ Deno.serve(async (req) => {
     return reply(await understand(body));
   } catch (error) {
     const message = error instanceof Error ? error.message : "Visual document analysis failed.";
-    const isProviderFailure = message.startsWith("Gemini API error ");
+    const isProviderFailure = message.startsWith("Gemini API error ") || message.startsWith("Gemini is temporarily unavailable") || message.startsWith("Gemini request timed out") || message.startsWith("Gemini did not return a response");
     const isConfigurationFailure = message.startsWith("Gemini API key is missing");
     console.error("RxCT document intelligence failed", {
       stage: isProviderFailure ? "gemini-provider" : isConfigurationFailure ? "configuration" : "request-validation",
