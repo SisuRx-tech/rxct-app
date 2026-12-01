@@ -239,6 +239,7 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
       text = expanded.text;
       pageCount = expanded.pageCount;
       sampledPages = expanded.sampledPages;
+      pageTextLengths = expanded.pageTextLengths;
       truncated = expanded.truncated;
       extractionStatus = expanded.extractionStatus;
       recognition = recognizeCourse(text, OAU_PHARMD_COURSES, getAdaptivePatterns(accountId), recognitionOptions);
@@ -253,7 +254,9 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
       handwriting: HANDWRITING_SUPPORT,
     };
     let geminiResult = { status: "not-needed", text: "", pages: [], confidence: 0, evidence: {} };
-    const imageFormat = ["png", "jpg", "jpeg", "webp"].includes(format.key);
+    const mimeType = String(resource.mimeType || format.mimeType || "").toLowerCase();
+    const imageFormat = ["png", "jpg", "jpeg", "webp"].includes(format.key)
+      || mimeType.startsWith("image/");
     const ocrSelection = format.key === "pdf"
       ? selectOcrPages({ text, sampledPages, pageTextLengths })
       : { needsFallback: imageFormat || embeddedImages?.length > 0, pages: [] };
@@ -264,42 +267,89 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
     // images. Prepare visual pages and send them straight to Gemini instead.
     if (requiresVisualReading) {
       if (!hasGeminiConsent(accountId)) {
-        geminiResult = { ...geminiResult, status: "consent-required" };
-        ocrResult.status = "gemini-consent-required";
+        throw new Error("Gemini visual analysis is required for scanned documents. Enable “Allow Gemini visual analysis” in Settings, then retry this document.");
       } else {
         try {
           let visualPages = [];
           if (format.key === "pdf") {
-            visualPages = await renderPdfPagesForGemini(
-              resource.blob,
-              fileBytes,
-              ocrSelection.pages,
-              { signal, onProgress },
-            );
-          } else if (imageFormat) {
-            visualPages = [await prepareImageForGemini(resource.blob, { pageNumber: 1 })];
+            // Analyse every page of a scanned PDF in bounded eight-page batches.
+            // This avoids both the old first-eight-page blind spot and oversized
+            // Gemini requests on large lecture packs.
+            const totalPages = Math.max(1, Number(pageCount) || 1);
+            const allPageNumbers = Array.from({ length: totalPages }, (_, index) => index + 1);
+            const transcripts = [];
+            const batchResults = [];
+            for (let offset = 0; offset < allPageNumbers.length; offset += 8) {
+              const pageNumbers = allPageNumbers.slice(offset, offset + 8);
+              const batchPages = await renderPdfPagesForGemini(
+                resource.blob,
+                fileBytes,
+                pageNumbers,
+                { signal, onProgress },
+              );
+              if (!batchPages.length) throw new Error(`RxCT could not render PDF pages ${pageNumbers[0]}–${pageNumbers.at(-1)} for Gemini.`);
+              const result = await requestGeminiEvidence({
+                accountId,
+                contentHash: `${resource.contentHash}:visual-pages:${pageNumbers[0]}-${pageNumbers.at(-1)}`,
+                filename: resource.name,
+                pages: batchPages,
+                existingText: text,
+                profile: { level: profileLevel, semester: profileSemester },
+                signal,
+                onProgress: (progress) => onProgress?.({
+                  ...progress,
+                  stage: "visual-analysis",
+                  completed: Math.min(totalPages, offset + (progress.completed || pageNumbers.length)),
+                  total: totalPages,
+                }),
+              });
+              if (!String(result.text || "").trim()) {
+                throw new Error(`Gemini returned no readable text for PDF pages ${pageNumbers[0]}–${pageNumbers.at(-1)}.`);
+              }
+              transcripts.push(result.text);
+              batchResults.push(result);
+              visualPages.push(...batchPages.map(({ pageNumber }) => ({ pageNumber })));
+            }
+            geminiResult = {
+              status: batchResults.every((result) => result.status === "cached") ? "cached" : "completed",
+              text: transcripts.join("\n\n"),
+              pages: visualPages,
+              confidence: Math.round(batchResults.reduce((sum, result) => sum + (Number(result.confidence) || 0), 0) / batchResults.length),
+              evidence: batchResults.reduce((combined, result) => ({
+                courseCodes: [...new Set([...(combined.courseCodes || []), ...(result.evidence?.courseCodes || [])])],
+                titles: [...new Set([...(combined.titles || []), ...(result.evidence?.titles || [])])],
+                topics: [...new Set([...(combined.topics || []), ...(result.evidence?.topics || [])])],
+                isQuestionHeavy: Boolean(combined.isQuestionHeavy || result.evidence?.isQuestionHeavy),
+              }), {}),
+            };
           } else {
-            const candidates = (embeddedImages || []).slice(0, 8);
-            for (let index = 0; index < candidates.length; index += 1) {
-              const image = candidates[index];
-              visualPages.push(await prepareImageForGemini(
-                new Blob([image.data], { type: image.mimeType || "image/png" }),
-                { pageNumber: image.name || index + 1 },
-              ));
+            if (imageFormat) {
+              visualPages = [await prepareImageForGemini(resource.blob, { pageNumber: 1 })];
+            } else {
+              const candidates = embeddedImages || [];
+              for (let index = 0; index < candidates.length; index += 1) {
+                const image = candidates[index];
+                visualPages.push(await prepareImageForGemini(
+                  new Blob([image.data], { type: image.mimeType || "image/png" }),
+                  { pageNumber: image.name || index + 1 },
+                ));
+              }
+            }
+            if (visualPages.length) {
+              onProgress?.({ stage: "visual-analysis", completed: 0, total: visualPages.length });
+              geminiResult = await requestGeminiEvidence({
+                accountId,
+                contentHash: resource.contentHash,
+                filename: resource.name,
+                pages: visualPages,
+                existingText: text,
+                profile: { level: profileLevel, semester: profileSemester },
+                signal,
+                onProgress,
+              });
             }
           }
           if (visualPages.length) {
-            onProgress?.({ stage: "visual-analysis", completed: 0, total: visualPages.length });
-            geminiResult = await requestGeminiEvidence({
-              accountId,
-              contentHash: resource.contentHash,
-              filename: resource.name,
-              pages: visualPages,
-              existingText: text,
-              profile: { level: profileLevel, semester: profileSemester },
-              signal,
-              onProgress,
-            });
             if (geminiResult.text) {
               text = mergeReliableOcrText(text, geminiResult.text);
               extractionStatus = `${extractionStatus}+gemini-visual`;
@@ -313,7 +363,10 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
               pages: visualPages.map(({ pageNumber }) => ({ pageNumber })),
             };
           } else {
-            geminiResult = { ...geminiResult, status: "no-visual-pages" };
+            throw new Error("RxCT could not render any pages from this scanned document for Gemini. The original file is saved; retry after updating the app.");
+          }
+          if (!String(geminiResult.text || "").trim()) {
+            throw new Error("Gemini received the document but returned no readable text. The original file is saved; retry the analysis.");
           }
         } catch (visualError) {
           if (visualError?.name === "AbortError") throw visualError;
