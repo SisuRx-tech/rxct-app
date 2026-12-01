@@ -289,7 +289,7 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
               geminiResult.text = hints.join("\n");
               geminiResult.evidenceOnly = Boolean(hints.length);
             }
-            visualPages = (batchGeminiResult.pages || [{ pageNumber: 1 }]).map(({ pageNumber }) => ({ pageNumber }));
+            visualPages = (batchGeminiResult.visualResult.pages || [{ pageNumber: 1 }]).map(({ pageNumber }) => ({ pageNumber }));
           } else if (format.key === "pdf") {
             // Single-document fallback remains available for retries and old imports.
             const totalPages = Math.max(1, Number(pageCount) || 1);
