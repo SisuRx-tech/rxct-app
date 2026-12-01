@@ -66,7 +66,7 @@ export async function requestGeminiEvidence({
         detail = String(payload?.error || payload?.message || "");
       }
     } catch { /* keep the SDK message when the response isn't JSON */ }
-    throw new Error(detail || error.message || "Visual document analysis is unavailable.");
+    throw new Error(detail || error.message || "Document analysis is unavailable.");
   }
   if (data?.error) throw new Error(data.error);
   const result = {
@@ -83,7 +83,7 @@ export async function requestGeminiEvidence({
 }
 
 export async function requestGeminiBatchEvidence({ accountId, documents, signal, onProgress }) {
-  if (!hasGeminiConsent(accountId)) throw new Error("Gemini visual analysis consent is required.");
+  if (!hasGeminiConsent(accountId)) throw new Error("Visual document analysis consent is required.");
   const pending = (documents || []).filter((doc) => doc?.id && Array.isArray(doc.pages) && doc.pages.length);
   const results = new Map();
   const uncached = [];
@@ -126,7 +126,7 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
     try {
       if (error.context?.clone) detail = String((await error.context.clone().json())?.error || "");
     } catch {}
-    throw new Error(detail || error.message || "Batch visual analysis is unavailable.");
+    throw new Error(detail || error.message || "Batch document analysis is unavailable.");
   }
   if (data?.error) throw new Error(data.error);
   for (const item of data?.results || []) {
