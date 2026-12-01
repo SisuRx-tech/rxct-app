@@ -43,9 +43,9 @@ function parseModelJson(value: string) {
 }
 
 async function understand(body: any) {
-  const key = Deno.env.get("GEMINI_API_KEY");
-  const model = Deno.env.get("GEMINI_MODEL");
-  if (!key || !model) throw new Error("Gemini visual analysis is not configured yet.");
+  const key = Deno.env.get("GEMINI_API_KEY") || Deno.env.get("GOOGLE_API_KEY") || Deno.env.get("GOOGLE_GEMINI_API_KEY");
+  const model = (Deno.env.get("GEMINI_MODEL") || "gemini-3.8-flash").trim();
+  if (!key) throw new Error("Gemini API key is missing from this Supabase project. Add GEMINI_API_KEY (or GOOGLE_API_KEY) under Edge Function Secrets.");
   const pages = Array.isArray(body.pages) ? body.pages.slice(0, MAX_PAGES) : [];
   if (!pages.length) throw new Error("No visual pages were provided.");
   let requestBytes = 0;
@@ -60,7 +60,7 @@ async function understand(body: any) {
   const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { temperature: 0, responseMimeType: "application/json" } }),
+    body: JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { responseMimeType: "application/json", thinkingConfig: { thinkingLevel: "LOW" } } }),
   });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -102,7 +102,14 @@ Deno.serve(async (req) => {
     if (body.action !== "understand") return reply({ error: "Unknown action." }, 400);
     return reply(await understand(body));
   } catch (error) {
-    return reply({ error: error instanceof Error ? error.message : "Visual document analysis failed." }, 400);
+    const message = error instanceof Error ? error.message : "Visual document analysis failed.";
+    const isProviderFailure = message.startsWith("Gemini API error ");
+    const isConfigurationFailure = message.startsWith("Gemini API key is missing");
+    console.error("RxCT document intelligence failed", {
+      stage: isProviderFailure ? "gemini-provider" : isConfigurationFailure ? "configuration" : "request-validation",
+      message: message.slice(0, 500),
+    });
+    return reply({ error: message, stage: isProviderFailure ? "gemini-provider" : isConfigurationFailure ? "configuration" : "request-validation" }, isProviderFailure ? 502 : isConfigurationFailure ? 503 : 400);
   }
 });
 
