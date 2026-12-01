@@ -5,9 +5,10 @@ const cors = {
   "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info, x-supabase-api-version",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
-const MAX_PAGES = 3;
-const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
-const MAX_REQUEST_BYTES = 12 * 1024 * 1024;
+const MAX_PAGES = 8;
+const MAX_IMAGE_BYTES = 3 * 1024 * 1024;
+const MAX_REQUEST_BYTES = 20 * 1024 * 1024;
+const MAX_ENCODED_REQUEST_BYTES = 28 * 1024 * 1024;
 
 const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
   status,
@@ -83,7 +84,7 @@ Deno.serve(async (req) => {
   try {
     await requireUser(req);
     const contentLength = Number(req.headers.get("content-length") || 0);
-    if (contentLength > MAX_REQUEST_BYTES) return reply({ error: "Visual analysis request is too large." }, 413);
+    if (contentLength > MAX_ENCODED_REQUEST_BYTES) return reply({ error: "Visual analysis request is too large." }, 413);
     const body = await req.json();
     if (body.action !== "understand") return reply({ error: "Unknown action." }, 400);
     return reply(await understand(body));

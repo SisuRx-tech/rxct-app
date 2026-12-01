@@ -33,13 +33,11 @@ import {
 } from "../services/documentExtraction";
 import {
   HANDWRITING_SUPPORT,
-  getOcrConfidence,
   getOcrEvidencePolicy,
   mergeReliableOcrText,
-  ocrEmbeddedImages,
-  ocrImage,
-  ocrPdfPages,
   selectOcrPages,
+  prepareImageForGemini,
+  renderPdfPagesForGemini,
 } from "../services/localOcr";
 import {
   completeBackgroundJob,
@@ -104,7 +102,9 @@ function progressLabel(progress, mode = "import") {
     : `Saving documents · ${count} complete`;
   if (stage === "scanning") return progress.message || "Scanning Drive folder…";
   if (stage === "connecting") return "Connecting to Google Drive…";
-  if (stage === "ocr" || stage === "ocr-loading") return "Reading image text locally…";
+  if (stage === "visual-preparing") return `Preparing visual pages for Gemini · ${count}`;
+  if (stage === "visual-analysis") return `Gemini is reading document pages · ${count}`;
+  if (stage === "ocr" || stage === "ocr-loading") return "Preparing document…";
   if (stage === "resolving") return "Checking the shared library link…";
   if (stage === "manifest") return "Reading the shared library list…";
   if (stage === "complete") return "Transfer complete.";
@@ -248,6 +248,7 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
       status: "not-needed",
       confidence: 0,
       pages: [],
+      text: "",
       uncertainText: "",
       handwriting: HANDWRITING_SUPPORT,
     };
@@ -256,73 +257,74 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
     const ocrSelection = format.key === "pdf"
       ? selectOcrPages({ text, sampledPages, pageTextLengths })
       : { needsFallback: imageFormat || embeddedImages?.length > 0, pages: [] };
-    if (ocrSelection.needsFallback) {
-      try {
-        ocrResult = format.key === "pdf"
-          ? await ocrPdfPages(resource.blob, fileBytes, ocrSelection.pages, {
-            signal,
-            onProgress,
-            includeImages: hasGeminiConsent(accountId),
-          })
-          : imageFormat
-            ? await ocrImage(resource.blob, { signal, onProgress })
-            : await ocrEmbeddedImages(embeddedImages, { signal, onProgress });
-        text = mergeReliableOcrText(text, ocrResult.text);
-        if (ocrResult.text) {
-          extractionStatus = `${extractionStatus}+ocr`;
-          recognition = recognizeCourse(text, OAU_PHARMD_COURSES, getAdaptivePatterns(accountId), recognitionOptions);
+    const requiresVisualReading = imageFormat || embeddedImages?.length > 0
+      || (format.key === "pdf" && ocrSelection.needsFallback);
+
+    // No Tesseract pass for scans, photos, screenshots, JPEGs or embedded
+    // images. Prepare visual pages and send them straight to Gemini instead.
+    if (requiresVisualReading) {
+      if (!hasGeminiConsent(accountId)) {
+        geminiResult = { ...geminiResult, status: "consent-required" };
+        ocrResult.status = "gemini-consent-required";
+      } else {
+        try {
+          let visualPages = [];
+          if (format.key === "pdf") {
+            visualPages = await renderPdfPagesForGemini(
+              resource.blob,
+              fileBytes,
+              ocrSelection.pages,
+              { signal, onProgress },
+            );
+          } else if (imageFormat) {
+            visualPages = [await prepareImageForGemini(resource.blob, { pageNumber: 1 })];
+          } else {
+            const candidates = (embeddedImages || []).slice(0, 8);
+            for (let index = 0; index < candidates.length; index += 1) {
+              const image = candidates[index];
+              visualPages.push(await prepareImageForGemini(
+                new Blob([image.data], { type: image.mimeType || "image/png" }),
+                { pageNumber: image.name || index + 1 },
+              ));
+            }
+          }
+          if (visualPages.length) {
+            onProgress?.({ stage: "visual-analysis", completed: 0, total: visualPages.length });
+            geminiResult = await requestGeminiEvidence({
+              accountId,
+              contentHash: resource.contentHash,
+              filename: resource.name,
+              pages: visualPages,
+              existingText: text,
+              profile: { level: profileLevel, semester: profileSemester },
+              signal,
+              onProgress,
+            });
+            if (geminiResult.text) {
+              text = mergeReliableOcrText(text, geminiResult.text);
+              extractionStatus = `${extractionStatus}+gemini-visual`;
+              recognition = recognizeCourse(text, OAU_PHARMD_COURSES, getAdaptivePatterns(accountId), recognitionOptions);
+            }
+            ocrResult = {
+              ...ocrResult,
+              status: geminiResult.status === "completed" || geminiResult.status === "cached"
+                ? "delegated-to-gemini"
+                : geminiResult.status,
+              pages: visualPages.map(({ pageNumber }) => ({ pageNumber })),
+            };
+          } else {
+            geminiResult = { ...geminiResult, status: "no-visual-pages" };
+          }
+        } catch (visualError) {
+          if (visualError?.name === "AbortError") throw visualError;
+          geminiResult = {
+            ...geminiResult,
+            status: "failed",
+            error: visualError.message || "Gemini could not process these visual pages.",
+          };
+          ocrResult.status = "gemini-failed";
+          ocrResult.error = geminiResult.error;
         }
-        ocrResult = {
-          ...ocrResult,
-          confidence: getOcrConfidence(ocrResult.pages),
-          handwriting: HANDWRITING_SUPPORT,
-        };
-      } catch (ocrError) {
-        if (ocrError?.name === "AbortError") throw ocrError;
-        ocrResult = {
-          ...ocrResult,
-          status: "failed",
-          error: ocrError.message || "Local OCR could not process these pages.",
-          handwriting: HANDWRITING_SUPPORT,
-        };
-      }
-    }
-    // Course classification and visual transcription are different tasks.
-    // A printed heading can identify the course while handwritten/scanned
-    // pages remain unreadable. When the user has opted in, send the selected
-    // visual pages to Gemini regardless of the course-recognition score.
-    const hasVisualPages = ocrResult.pages.some((page) => Boolean(page.imageData))
-      || imageFormat
-      || embeddedImages?.length > 0;
-    const shouldUseGemini = hasGeminiConsent(accountId) && hasVisualPages && (
-      format.key === "pdf" && ocrSelection.needsFallback ||
-      imageFormat ||
-      embeddedImages?.length > 0
-    );
-    if (shouldUseGemini) {
-      try {
-        geminiResult = await requestGeminiEvidence({
-          accountId,
-          contentHash: resource.contentHash,
-          filename: resource.name,
-          pages: ocrResult.pages,
-          existingText: text,
-          profile: { level: profileLevel, semester: profileSemester },
-          signal,
-          onProgress,
-        });
-        if (geminiResult.text) {
-          text = mergeReliableOcrText(text, geminiResult.text);
-          extractionStatus = `${extractionStatus}+visual`;
-          recognition = recognizeCourse(text, OAU_PHARMD_COURSES, getAdaptivePatterns(accountId), recognitionOptions);
-        }
-      } catch (visualError) {
-        if (visualError?.name === "AbortError") throw visualError;
-        geminiResult = {
-          ...geminiResult,
-          status: "failed",
-          error: visualError.message || "Visual analysis could not process these pages.",
-        };
       }
     }
     const ocrEvidence = getOcrEvidencePolicy({

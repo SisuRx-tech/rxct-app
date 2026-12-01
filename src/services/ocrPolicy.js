@@ -1,7 +1,6 @@
-// OCR is the expensive fallback. Three representative pages are enough to
-// identify most course scans while preventing a long textbook from blocking
-// the entire import queue.
-const OCR_PAGE_LIMIT = 3;
+// Visual analysis is delegated to Gemini, so include a broader page sample
+// while keeping each request within the edge function's bounded payload.
+const OCR_PAGE_LIMIT = 8;
 
 function normalizeForComparison(value) {
   return String(value || "")
