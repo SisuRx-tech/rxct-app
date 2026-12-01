@@ -264,10 +264,13 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
     const mimeType = String(resource.mimeType || format.mimeType || "").toLowerCase();
     const imageFormat = ["png", "jpg", "jpeg", "webp"].includes(format.key)
       || mimeType.startsWith("image/");
+    const officeVisualFallback = Boolean(
+      embeddedImages?.length && String(text || "").trim().length < 180
+    );
     const ocrSelection = format.key === "pdf"
-      ? selectOcrPages({ text, sampledPages, pageTextLengths })
-      : { needsFallback: imageFormat || embeddedImages?.length > 0, pages: [] };
-    const requiresVisualReading = imageFormat || embeddedImages?.length > 0
+      ? selectOcrPages({ text, sampledPages, pageTextLengths, pageCount })
+      : { needsFallback: imageFormat || officeVisualFallback, pages: [] };
+    const requiresVisualReading = imageFormat || officeVisualFallback
       || (format.key === "pdf" && ocrSelection.needsFallback);
 
     // No local OCR pass for scans, photos, screenshots, JPEGs or embedded
@@ -301,54 +304,29 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
             }
             visualPages = (batchGeminiResult.visualResult.pages || [{ pageNumber: 1 }]).map(({ pageNumber }) => ({ pageNumber }));
           } else if (format.key === "pdf") {
-            // Single-document fallback remains available for retries and old imports.
-            const totalPages = Math.max(1, Number(pageCount) || 1);
-            const allPageNumbers = Array.from({ length: totalPages }, (_, index) => index + 1);
-            const transcripts = [];
-            const batchResults = [];
-            for (let offset = 0; offset < allPageNumbers.length; offset += 8) {
-              const pageNumbers = allPageNumbers.slice(offset, offset + 8);
-              const batchPages = await renderPdfPagesForGemini(
-                resource.blob,
-                fileBytes,
-                pageNumbers,
-                { signal, onProgress },
-              );
-              if (!batchPages.length) throw new Error(`RxCT could not render PDF pages ${pageNumbers[0]}–${pageNumbers.at(-1)} for visual analysis.`);
-              const result = await requestGeminiEvidence({
-                accountId,
-                contentHash: `${resource.contentHash}:visual-pages:${pageNumbers[0]}-${pageNumbers.at(-1)}`,
-                filename: resource.name,
-                pages: batchPages,
-                existingText: text,
-                profile: { level: profileLevel, semester: profileSemester },
-                signal,
-                onProgress: (progress) => onProgress?.({
-                  ...progress,
-                  stage: "visual-analysis",
-                  completed: Math.min(totalPages, offset + (progress.completed || pageNumbers.length)),
-                  total: totalPages,
-                }),
-              });
-              if (!String(result.text || "").trim()) {
-                throw new Error(`Visual analysis returned no readable text for PDF pages ${pageNumbers[0]}–${pageNumbers.at(-1)}.`);
-              }
-              transcripts.push(result.text);
-              batchResults.push(result);
-              visualPages.push(...batchPages.map(({ pageNumber }) => ({ pageNumber })));
-            }
-            geminiResult = {
-              status: batchResults.every((result) => result.status === "cached") ? "cached" : "completed",
-              text: transcripts.join("\n\n"),
-              pages: visualPages,
-              confidence: Math.round(batchResults.reduce((sum, result) => sum + (Number(result.confidence) || 0), 0) / batchResults.length),
-              evidence: batchResults.reduce((combined, result) => ({
-                courseCodes: [...new Set([...(combined.courseCodes || []), ...(result.evidence?.courseCodes || [])])],
-                titles: [...new Set([...(combined.titles || []), ...(result.evidence?.titles || [])])],
-                topics: [...new Set([...(combined.topics || []), ...(result.evidence?.topics || [])])],
-                isQuestionHeavy: Boolean(combined.isQuestionHeavy || result.evidence?.isQuestionHeavy),
-              }), {}),
-            };
+            // Retry path uses the same bounded first/middle/last sample as
+            // batch imports. Never scan an entire long PDF for classification.
+            const pageNumbers = ocrSelection.pages.length
+              ? ocrSelection.pages
+              : [...new Set([1, Math.ceil(Math.max(1, pageCount) / 2), Math.max(1, pageCount)])];
+            const batchPages = await renderPdfPagesForGemini(
+              resource.blob,
+              fileBytes,
+              pageNumbers.slice(0, 3),
+              { signal, onProgress },
+            );
+            if (!batchPages.length) throw new Error("RxCT could not render representative PDF pages for visual analysis.");
+            geminiResult = await requestGeminiEvidence({
+              accountId,
+              contentHash: `${resource.contentHash}:visual-pages:${pageNumbers.join("-")}`,
+              filename: resource.name,
+              pages: batchPages.slice(0, 3),
+              existingText: text,
+              profile: { level: profileLevel, semester: profileSemester },
+              signal,
+              onProgress,
+            });
+            visualPages.push(...batchPages.map(({ pageNumber }) => ({ pageNumber }));
           } else {
             if (imageFormat) {
               visualPages = [await prepareImageForGemini(resource.blob, { pageNumber: 1 })];
