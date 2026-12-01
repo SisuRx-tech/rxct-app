@@ -103,7 +103,10 @@ export async function importDocuments({
       const entries = unique.map((entry, index) => ({
         item: entry.item,
         resource: staged[index],
+        // Read PDF bytes lazily inside the bounded preflight worker pool.
+        // This avoids holding twenty large ArrayBuffers at once.
         bytes: null,
+        getBytes: () => validateDocumentFile(entry.item.file),
       }));
       batchUnderstanding = await understandBatch(entries, signal) || new Map();
     } catch (error) {
@@ -138,9 +141,12 @@ export async function importDocuments({
       const batchResult = batchUnderstanding instanceof Map
         ? batchUnderstanding.get(stagedResource.id) || null
         : batchUnderstanding?.[stagedResource.id] || null;
-      // PDF preflight already parsed this Blob and carries extracted context
-      // forward, so avoid reading and validating the complete PDF a second time.
-      const bytes = batchResult?.localExtracted ? null : await validateDocumentFile(entry.item.file);
+      const preflightComplete = Boolean(
+        batchResult?.localExtracted || batchResult?.visualResult || batchResult?.batchError,
+      );
+      // PDF/image preflight already consumed the file bytes. Do not read the
+      // same large file again just to pass an unused buffer into recognition.
+      const bytes = preflightComplete ? null : await validateDocumentFile(entry.item.file);
       onProgress?.({
         stage: "analysing",
         completed: completedCount,
