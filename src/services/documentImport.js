@@ -96,6 +96,7 @@ export async function importDocuments({
   const published = [];
   const processed = [];
   let batchUnderstanding = new Map();
+  const preprocessedResources = new Map();
   if (typeof understandBatch === "function" && unique.length) {
     try {
       // PDF extraction and rendering read from the Blob directly; do not
@@ -108,7 +109,42 @@ export async function importDocuments({
         bytes: null,
         getBytes: () => validateDocumentFile(entry.item.file),
       }));
-      batchUnderstanding = await understandBatch(entries, signal) || new Map();
+      batchUnderstanding = await understandBatch(entries, signal, {
+        onLocalReady: async (entry, context) => {
+          // Publish text-extractable files while scanned files are still
+          // being prepared for the single shared visual-analysis request.
+          try {
+            const result = await understand(
+              entry.resource,
+              null,
+              entry.item,
+              (progress) => onProgress?.({ ...progress, name: entry.item.name }),
+              signal,
+              context,
+            );
+            preprocessedResources.set(entry.resource.id, result);
+            await saveResources([result]);
+            onProgress?.({
+              stage: "local-ready",
+              completed: preprocessedResources.size,
+              total: unique.length,
+              name: entry.item.name,
+            });
+            await onCheckpoint?.({
+              stage: result.courseId || result.documentType === "past-question" ? "published" : "awaiting-classification",
+              resourceIds: [result.id],
+              processed: preprocessedResources.size,
+              total: unique.length,
+            });
+          } catch (error) {
+            if (error?.name === "AbortError") throw error;
+            console.warn("Local document recognition failed during preflight.", {
+              name: entry.item.name,
+              message: error?.message || "Recognition failed.",
+            });
+          }
+        },
+      }) || new Map();
     } catch (error) {
       if (error?.name === "AbortError") throw error;
       // A failed shared batch must not fan out into one provider request per
@@ -138,6 +174,7 @@ export async function importDocuments({
     const stagedResource = staged[index];
     let processedResource = null;
     try {
+      const preprocessed = preprocessedResources.get(stagedResource.id) || null;
       const batchResult = batchUnderstanding instanceof Map
         ? batchUnderstanding.get(stagedResource.id) || null
         : batchUnderstanding?.[stagedResource.id] || null;
@@ -153,7 +190,7 @@ export async function importDocuments({
         total: unique.length,
         name: entry.item.name,
       });
-      const resource = await understand(
+      const resource = preprocessed || await understand(
         stagedResource,
         bytes,
         entry.item,
