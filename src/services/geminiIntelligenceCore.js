@@ -20,7 +20,7 @@ export function buildGeminiRequest({ filename, contentHash, pages, existingText 
     pages: (pages || []).map((page) => ({
       page_number: page.pageNumber,
       image_data: asDataUrl(page),
-    })).filter((page) => page.image_data).slice(0, 8),
+    })).filter((page) => page.image_data).slice(0, 3),
   };
 }
 
