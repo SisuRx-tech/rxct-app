@@ -60,7 +60,7 @@ async function getWorker(onProgress, signal) {
 function createPageCanvas(page) {
   if (typeof document === "undefined") throw new Error("OCR requires a browser canvas.");
   const initialViewport = page.getViewport({ scale: 1.5 });
-  const maxPixels = 1_500_000;
+  const maxPixels = 900_000;
   const scale = Math.min(1.5, Math.sqrt(maxPixels / (initialViewport.width * initialViewport.height)));
   const viewport = page.getViewport({ scale: Math.max(0.8, scale) });
   const canvas = document.createElement("canvas");
@@ -130,7 +130,7 @@ async function imageBlobToGeminiPage(blob, pageNumber) {
     context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
     return {
       pageNumber,
-      imageData: canvas.toDataURL("image/jpeg", 0.78),
+      imageData: canvas.toDataURL("image/jpeg", 0.68),
     };
   } finally {
     bitmap.close?.();
@@ -161,7 +161,7 @@ export async function renderPdfPagesForGemini(file, existingBytes, pageNumbers, 
       let canvas;
       try {
         const base = page.getViewport({ scale: 1 });
-        const scale = Math.min(1.5, Math.sqrt(1_500_000 / (base.width * base.height)));
+        const scale = Math.min(1.5, Math.sqrt(900_000 / (base.width * base.height)));
         const viewport = page.getViewport({ scale });
         canvas = document.createElement("canvas");
         canvas.width = Math.max(1, Math.ceil(viewport.width));
