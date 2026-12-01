@@ -62,9 +62,22 @@ async function understand(body: any) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { temperature: 0, responseMimeType: "application/json" } }),
   });
-  if (response.status === 429 || response.status === 503) throw new Error("Gemini is temporarily busy. The document remains saved locally and can be retried.");
-  if (!response.ok) throw new Error("Gemini visual analysis could not process these pages.");
-  const payload = await response.json();
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const providerError = payload?.error || {};
+    const providerMessage = String(providerError.message || "No provider message returned.").replace(/(?:key|token|authorization)[^,;]*/gi, "[redacted]").slice(0, 360);
+    console.error("Gemini generateContent rejected request", {
+      httpStatus: response.status,
+      model,
+      providerStatus: String(providerError.status || ""),
+      providerCode: Number(providerError.code) || response.status,
+      message: providerMessage,
+    });
+    if (response.status === 429 || response.status === 503) {
+      throw new Error("Gemini is temporarily busy. The document remains saved locally and can be retried.");
+    }
+    throw new Error(`Gemini API error ${response.status}: ${providerMessage}`);
+  }
   const raw = payload?.candidates?.[0]?.content?.parts?.map((part: any) => part.text || "").join(" ") || "";
   const parsed = parseModelJson(raw);
   if (!parsed || typeof parsed !== "object") throw new Error("Gemini returned an unreadable evidence response.");
