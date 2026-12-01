@@ -101,7 +101,7 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
     const page = doc.pages[0];
     const encodedLength = String(page?.imageData || "").length;
     const estimatedBytes = Math.ceil(encodedLength * 0.75);
-    if (encodedBytes + estimatedBytes > 22 * 1024 * 1024) continue;
+    if (encodedBytes + estimatedBytes > 19 * 1024 * 1024) continue;
     encodedBytes += estimatedBytes;
     bounded.push(doc);
   }
