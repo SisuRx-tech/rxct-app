@@ -51,3 +51,13 @@ test("subject recognition does not depend on the active semester or course code"
   assert.equal(first.best?.subjectId, "pharmacokinetics");
   assert.equal(second.best?.subjectId, "pharmacokinetics");
 });
+
+test("keeps an unlisted academic subject as an external reference instead of forcing a curriculum match", () => {
+  const result = recognizeSubject({
+    filename: "Molecular Biology lecture notes.pdf",
+    text: "MOLECULAR BIOLOGY\nDNA sequencing, gene expression, molecular cloning and recombinant techniques.",
+  }, { level: 200, semester: "harmattan" });
+  assert.equal(result.best?.subjectId, "external-molecular-biology");
+  assert.equal(result.best?.curriculumStatus, "external-reference");
+  assert.equal(result.highConfidence, true);
+});
