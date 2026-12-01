@@ -102,8 +102,8 @@ function progressLabel(progress, mode = "import") {
     : `Saving documents · ${count} complete`;
   if (stage === "scanning") return progress.message || "Scanning Drive folder…";
   if (stage === "connecting") return "Connecting to Google Drive…";
-  if (stage === "visual-preparing") return `Preparing visual pages for Gemini · ${count}`;
-  if (stage === "visual-analysis") return `Gemini is reading document pages · ${count}`;
+  if (stage === "visual-preparing") return `Preparing visual pages · ${count}`;
+  if (stage === "visual-analysis") return `Reading document pages · ${count}`;
   if (stage === "ocr" || stage === "ocr-loading") return "Preparing document…";
   if (stage === "resolving") return "Checking the shared library link…";
   if (stage === "manifest") return "Reading the shared library list…";
@@ -212,9 +212,9 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
   let documentFingerprint = resource.fingerprint;
   try {
     const format = getDocumentFormat(resource.name);
-    let extracted = format.key === "pdf"
+    let extracted = batchGeminiResult?.localExtracted || (format.key === "pdf"
       ? await extractPdfText(resource.blob, fileBytes, { maxPages: 6, maxChars: 30_000 })
-      : await extractDocumentContent(resource.blob, fileBytes);
+      : await extractDocumentContent(resource.blob, fileBytes));
     let {
       text, pageCount, sampledPages, pageTextLengths, truncated, extractionStatus, embeddedImages,
     } = extracted;
@@ -234,7 +234,7 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
     // Only spend the larger extraction budget when the bounded first pass
     // cannot safely identify the subject. This catches textbooks whose useful
     // headings occur later without making every import pay the full cost.
-    if (format.key === "pdf" && !recognition.highConfidence && pageCount > (sampledPages?.length || 0)) {
+    if (format.key === "pdf" && !batchGeminiResult?.localExtracted && !recognition.highConfidence && pageCount > (sampledPages?.length || 0)) {
       const expanded = await extractPdfText(resource.blob, fileBytes, { maxPages: 10, maxChars: 80_000 });
       text = expanded.text;
       pageCount = expanded.pageCount;
@@ -268,12 +268,12 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
     let hasStructuredVisualEvidence = false;
     if (requiresVisualReading) {
       if (!hasGeminiConsent(accountId)) {
-        throw new Error("Gemini visual analysis is required for scanned documents. Enable “Allow Gemini visual analysis” in Settings, then retry this document.");
+        throw new Error("Visual document analysis is required for scanned documents. Enable “Allow visual document analysis” in Settings, then retry this document.");
       } else {
         try {
           let visualPages = [];
-          if (batchGeminiResult) {
-            geminiResult = { ...batchGeminiResult };
+          if (batchGeminiResult?.visualResult) {
+            geminiResult = { ...batchGeminiResult.visualResult };
             // Some useful classifier responses contain structured evidence but
             // no verbatim transcript. Turn only the returned evidence into a
             // compact recognition hint; do not discard the classification.
@@ -289,7 +289,7 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
               geminiResult.text = hints.join("\n");
               geminiResult.evidenceOnly = Boolean(hints.length);
             }
-            visualPages = (batchGeminiResult.pages || [{ pageNumber: 1 }]).map(({ pageNumber }) => ({ pageNumber }));
+            visualPages = (batchGeminiResult.visualResult.pages || [{ pageNumber: 1 }]).map(({ pageNumber }) => ({ pageNumber }));
           } else if (format.key === "pdf") {
             // Single-document fallback remains available for retries and old imports.
             const totalPages = Math.max(1, Number(pageCount) || 1);
@@ -304,7 +304,7 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
                 pageNumbers,
                 { signal, onProgress },
               );
-              if (!batchPages.length) throw new Error(`RxCT could not render PDF pages ${pageNumbers[0]}–${pageNumbers.at(-1)} for Gemini.`);
+              if (!batchPages.length) throw new Error(`RxCT could not render PDF pages ${pageNumbers[0]}–${pageNumbers.at(-1)} for visual analysis.`);
               const result = await requestGeminiEvidence({
                 accountId,
                 contentHash: `${resource.contentHash}:visual-pages:${pageNumbers[0]}-${pageNumbers.at(-1)}`,
@@ -321,7 +321,7 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
                 }),
               });
               if (!String(result.text || "").trim()) {
-                throw new Error(`Gemini returned no readable text for PDF pages ${pageNumbers[0]}–${pageNumbers.at(-1)}.`);
+                throw new Error(`Visual analysis returned no readable text for PDF pages ${pageNumbers[0]}–${pageNumbers.at(-1)}.`);
               }
               transcripts.push(result.text);
               batchResults.push(result);
@@ -377,7 +377,7 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
           if (visualPages.length) {
             if (geminiResult.text) {
               text = mergeReliableOcrText(text, geminiResult.text);
-              extractionStatus = `${extractionStatus}+gemini-visual`;
+              extractionStatus = `${extractionStatus}+visual-analysis`;
               recognition = recognizeCourse(text, OAU_PHARMD_COURSES, getAdaptivePatterns(accountId), recognitionOptions);
             }
             ocrResult = {
@@ -388,17 +388,17 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
               pages: visualPages.map(({ pageNumber }) => ({ pageNumber })),
             };
           } else {
-            throw new Error("RxCT could not render any pages from this scanned document for Gemini. The original file is saved; retry after updating the app.");
+            throw new Error("RxCT could not render any pages from this scanned document for visual analysis. The original file is saved; retry after updating the app.");
           }
           if (!String(geminiResult.text || "").trim() && !hasStructuredVisualEvidence) {
-            throw new Error("Gemini received the document but returned neither readable text nor usable classification evidence. The original file is saved; retry the analysis.");
+            throw new Error("Visual analysis returned neither readable text nor usable classification evidence. The original file is saved; retry the analysis.");
           }
         } catch (visualError) {
           if (visualError?.name === "AbortError") throw visualError;
           geminiResult = {
             ...geminiResult,
             status: "failed",
-            error: visualError.message || "Gemini could not process these visual pages.",
+            error: visualError.message || "Visual analysis could not process these pages.",
           };
           ocrResult.status = "gemini-failed";
           ocrResult.error = geminiResult.error;
@@ -448,7 +448,7 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
       || geminiResult.evidence?.isQuestionHeavy === true
     );
     documentType = geminiQuestionSignal
-      ? { type: "past-question", confidence: geminiResult.confidence, evidence: { reason: "gemini-visual-question-signal" } }
+      ? { type: "past-question", confidence: geminiResult.confidence, evidence: { reason: "visual-question-signal" } }
       : assignedCourse
         ? { type: "course", confidence: recognition.confidence, evidence: { reason: "confident-course-recognition" } }
         : detectedDocumentType;
@@ -736,7 +736,7 @@ function Resources() {
       completed: 0,
       total: 1,
       activeFiles: [resource.name],
-      message: `Re-analysing ${resource.name} with Gemini…`,
+      message: `Re-analysing ${resource.name} …`,
     });
     let succeeded = false;
     try {
@@ -753,7 +753,7 @@ function Resources() {
           total: progress.total || 1,
           activeFiles: [resource.name],
           message: progress.stage === "visual-analysis"
-            ? `Gemini is reading ${resource.name}…`
+            ? `Reading ${resource.name}…`
             : `Preparing ${resource.name}…`,
         }),
       );
@@ -1039,23 +1039,26 @@ function Resources() {
         understandBatch: async (entries, signal) => {
           if (!hasGeminiConsent(accountId)) return new Map();
           const visualCandidates = [];
-          for (const entry of entries) {
+          const localContexts = new Map();
+          const prepareEntry = async (entry) => {
             const format = getDocumentFormat(entry.item.name);
             const mime = String(entry.resource.mimeType || format.mimeType || "").toLowerCase();
             const isImage = ["png", "jpg", "jpeg", "webp"].includes(format.key) || mime.startsWith("image/");
             if (isImage) {
               const page = await prepareImageForGemini(entry.resource.blob, { pageNumber: 1 });
               visualCandidates.push({ id: entry.resource.id, filename: entry.item.name, contentHash: entry.resource.contentHash, pages: [page] });
-              continue;
+              return;
             }
             if (format.key === "pdf") {
-              const extracted = await extractPdfText(entry.resource.blob, entry.bytes, { maxPages: 3, maxChars: 6000 });
+              const extracted = await extractPdfText(entry.resource.blob, entry.bytes, { maxPages: 6, maxChars: 18000 });
+              localContexts.set(entry.resource.id, { localExtracted: extracted });
               const selection = selectOcrPages({ text: extracted.text, sampledPages: extracted.sampledPages, pageTextLengths: extracted.pageTextLengths });
               if (selection.needsFallback) {
-                // Sample beginning, middle and end: page one alone often contains
-                // only a cover and misses the course/title or question content.
+                // One cover/title page plus one representative content page is
+                // usually enough for triage; avoid rendering three large images.
                 const pageCount = Math.max(1, Number(extracted.pageCount) || 1);
-                const pageNumbers = [...new Set([1, Math.ceil(pageCount / 2), pageCount])].slice(0, 3);
+                const contentPage = Math.max(1, Math.ceil(pageCount / 2));
+                const pageNumbers = [...new Set([1, contentPage])];
                 const pages = await renderPdfPagesForGemini(entry.resource.blob, entry.bytes, pageNumbers, { signal });
                 if (pages.length) visualCandidates.push({
                   id: entry.resource.id,
@@ -1066,14 +1069,47 @@ function Resources() {
                 });
               }
             }
+          };
+          // A small worker pool overlaps independent PDF parsing without
+          // flooding a mobile browser with twenty simultaneous render jobs.
+          let preparationIndex = 0;
+          const preparationWorkers = Array.from(
+            { length: Math.min(3, entries.length) },
+            async () => {
+              while (preparationIndex < entries.length) {
+                const index = preparationIndex++;
+                const entry = entries[index];
+                try {
+                  await prepareEntry(entry);
+                } catch (error) {
+                  if (error?.name === "AbortError") throw error;
+                  console.warn("Document preflight skipped; per-file analysis will handle it.", {
+                    name: entry.item.name,
+                    message: error?.message || "Preparation failed.",
+                  });
+                }
+                onProgress?.({ stage: "visual-preparing", completed: index + 1, total: entries.length, name: entry.item.name });
+              }
+            },
+          );
+          await Promise.all(preparationWorkers);
+          const visualResults = visualCandidates.length
+            ? await requestGeminiBatchEvidence({
+                accountId,
+                documents: visualCandidates,
+                signal,
+                onProgress: (progress) => onProgress?.({ ...progress, total: entries.length }),
+              })
+            : new Map();
+          const contexts = new Map();
+          for (const entry of entries) {
+            const local = localContexts.get(entry.resource.id) || {};
+            const visualResult = visualResults.get(entry.resource.id) || null;
+            if (local.localExtracted || visualResult) {
+              contexts.set(entry.resource.id, { ...local, ...(visualResult ? { visualResult } : {}) });
+            }
           }
-          if (!visualCandidates.length) return new Map();
-          return requestGeminiBatchEvidence({
-            accountId,
-            documents: visualCandidates,
-            signal,
-            onProgress: (progress) => onProgress?.({ ...progress, total: entries.length }),
-          });
+          return contexts;
         },
         understand: (resource, pdfBytes, item, onDocumentProgress, signal, batchResult) =>
           understandImportedResource(resource, pdfBytes, accountId, user, onDocumentProgress, signal, batchResult),

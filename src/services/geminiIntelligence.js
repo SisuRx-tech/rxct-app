@@ -66,7 +66,7 @@ export async function requestGeminiEvidence({
         detail = String(payload?.error || payload?.message || "");
       }
     } catch { /* keep the SDK message when the response isn't JSON */ }
-    throw new Error(detail || error.message || "Visual document analysis is unavailable.");
+    throw new Error(detail || error.message || "Document analysis is unavailable.");
   }
   if (data?.error) throw new Error(data.error);
   const result = {
@@ -83,7 +83,7 @@ export async function requestGeminiEvidence({
 }
 
 export async function requestGeminiBatchEvidence({ accountId, documents, signal, onProgress }) {
-  if (!hasGeminiConsent(accountId)) throw new Error("Gemini visual analysis consent is required.");
+  if (!hasGeminiConsent(accountId)) throw new Error("Visual document analysis consent is required.");
   const pending = (documents || []).filter((doc) => doc?.id && Array.isArray(doc.pages) && doc.pages.length);
   const results = new Map();
   const uncached = [];
@@ -98,7 +98,7 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
   let encodedBytes = 0;
   const bounded = [];
   for (const doc of uncached) {
-    const pages = doc.pages.slice(0, 3);
+    const pages = doc.pages.slice(0, 2);
     const estimatedBytes = pages.reduce((sum, page) =>
       sum + Math.ceil(String(page?.imageData || "").length * 0.75), 0);
     if (encodedBytes + estimatedBytes > 19 * 1024 * 1024) continue;
@@ -113,7 +113,7 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
       filename: String(doc.filename || "document").slice(0, 255),
       content_hash: String(doc.contentHash || ""),
       existing_text: String(doc.existingText || "").slice(0, 2500),
-      pages: doc.pages.slice(0, 3).map((page) => ({
+      pages: doc.pages.slice(0, 2).map((page) => ({
         page_number: page.pageNumber || 1,
         image_data: page.imageData || (page.data ? `data:${page.mimeType || "image/jpeg"};base64,${btoa(Array.from(page.data, (byte) => String.fromCharCode(byte)).join(""))}` : null),
       })).filter((page) => page.image_data),
@@ -126,7 +126,7 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
     try {
       if (error.context?.clone) detail = String((await error.context.clone().json())?.error || "");
     } catch {}
-    throw new Error(detail || error.message || "Batch visual analysis is unavailable.");
+    throw new Error(detail || error.message || "Batch document analysis is unavailable.");
   }
   if (data?.error) throw new Error(data.error);
   for (const item of data?.results || []) {
