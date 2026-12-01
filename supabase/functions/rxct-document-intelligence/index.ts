@@ -179,7 +179,7 @@ async function understandBatch(body: any) {
     console.error("Document analysis provider rejected the batch", { status: response.status, model, message });
     if (response.status === 429) throw new Error("Document analysis is temporarily rate-limited. The batch is saved locally; retry after the quota window.");
     if ([500, 502, 503, 504].includes(response.status)) throw new Error("Document analysis is temporarily busy. The batch is saved locally; retry shortly.");
-    throw new Error(`Document analysis service error ${response.status}: ${message}`);
+    throw new Error(`Document analysis service error ${response.status}. Please retry shortly; your original remains saved locally.`);
   }
   const raw = payload?.candidates?.[0]?.content?.parts?.map((part: any) => part.text || "").join(" ") || "";
   const parsed = parseModelJson(raw);
