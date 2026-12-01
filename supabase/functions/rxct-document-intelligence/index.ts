@@ -129,6 +129,72 @@ async function understand(body: any) {
   };
 }
 
+
+async function understandBatch(body: any) {
+  const key = Deno.env.get("GEMINI_API_KEY") || Deno.env.get("GEMINI_API_KEYS") || Deno.env.get("GOOGLE_API_KEY") || Deno.env.get("GOOGLE_GEMINI_API_KEY");
+  const model = "gemini-3.5-flash-lite";
+  if (!key) throw new Error("Gemini API key is missing from this Supabase project.");
+  const documents = Array.isArray(body.documents) ? body.documents.slice(0, 20) : [];
+  if (!documents.length) throw new Error("No documents were provided for batch analysis.");
+  let totalBytes = 0;
+  const parts: any[] = [{
+    text: `You are RxCT's academic document triage engine for OAU pharmacy materials. Analyze each document independently using its filename, short extracted text and one representative image. Do not invent illegible text. Identify whether it is a past-question/exam paper (PQ), lecture notes, slides, textbook/chapter, handout, or other. Extract only useful evidence: visible course code/title/topic and question-heavy signal. Return JSON only: {"results":[{"id":"exact input id","text":"brief readable transcription of only useful identifying evidence","confidence":0-100,"evidence":{"courseCodes":[],"titles":[],"topics":[],"isQuestionHeavy":false,"documentType":"past-question|lecture-notes|slides|textbook|handout|other|uncertain"}}]}. Include exactly one result for every supplied id. Never assign a course code from profile context alone. Filename and extracted text are evidence, not proof.`
+  }];
+  for (const doc of documents) {
+    const id = String(doc.id || "").slice(0, 100);
+    if (!id) continue;
+    parts.push({ text: `DOCUMENT id=${id}; filename=${String(doc.filename || "").slice(0, 255)}; extracted_text=${String(doc.existing_text || "").slice(0, 2500)}` });
+    const pages = Array.isArray(doc.pages) ? doc.pages.slice(0, 1) : [];
+    for (const page of pages) {
+      const image = decodeImage(page.image_data);
+      totalBytes += image.bytes;
+      if (totalBytes > 18 * 1024 * 1024) throw new Error("Batch visual evidence is too large; reduce image sizes and retry.");
+      parts.push({ inline_data: { mime_type: image.mimeType, data: image.data } });
+    }
+  }
+  const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (!serviceRoleKey) throw new Error("RxCT Gemini request scheduler is not configured.");
+  const admin = createClient(Deno.env.get("SUPABASE_URL")!, serviceRoleKey, { auth: { persistSession: false, autoRefreshToken: false } });
+  const { data: reservation, error: reservationError } = await admin.rpc("rxct_reserve_gemini_slot");
+  if (reservationError || !Array.isArray(reservation) || !reservation[0]) throw new Error("RxCT could not schedule Gemini safely. Please retry shortly.");
+  const waitMs = Math.max(0, Number(reservation[0].wait_ms) || 0);
+  if (reservation[0].accepted !== true) throw new Error(`Gemini is busy with other RxCT requests. Please retry in about ${Math.ceil(waitMs / 1000)} seconds.`);
+  if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
+  let response: Response;
+  let payload: any = {};
+  try {
+    response = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { responseMimeType: "application/json" } }),
+      signal: AbortSignal.timeout(90_000),
+    });
+    payload = await response.json().catch(() => ({}));
+  } catch {
+    throw new Error("Gemini could not be reached. The originals remain saved locally.");
+  }
+  if (!response.ok) {
+    const message = String(payload?.error?.message || "Provider request failed").slice(0, 300);
+    console.error("Gemini batch request rejected", { status: response.status, model, message });
+    if (response.status === 429) throw new Error("Google Gemini rate limit reached. The batch is saved locally; retry after the quota window.");
+    if ([500, 502, 503, 504].includes(response.status)) throw new Error("Google Gemini is temporarily overloaded. The batch is saved locally; retry shortly.");
+    throw new Error(`Gemini API error ${response.status}: ${message}`);
+  }
+  const raw = payload?.candidates?.[0]?.content?.parts?.map((part: any) => part.text || "").join(" ") || "";
+  const parsed = parseModelJson(raw);
+  if (!parsed || !Array.isArray(parsed.results)) throw new Error("Gemini returned an unreadable batch response.");
+  const allowed = new Set(documents.map((doc: any) => String(doc.id)));
+  const results = parsed.results.filter((item: any) => allowed.has(String(item.id))).map((item: any) => ({
+    id: String(item.id),
+    text: String(item.text || "").slice(0, 6000),
+    confidence: Math.max(0, Math.min(100, Number(item.confidence) || 0)),
+    evidence: item.evidence && typeof item.evidence === "object" ? item.evidence : {},
+    pages: [{ pageNumber: 1 }],
+  }));
+  return { status: "completed", model, results };
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
@@ -136,6 +202,7 @@ Deno.serve(async (req) => {
     const contentLength = Number(req.headers.get("content-length") || 0);
     if (contentLength > MAX_ENCODED_REQUEST_BYTES) return reply({ error: "Visual analysis request is too large." }, 413);
     const body = await req.json();
+    if (body.action === "understand_batch") return reply(await understandBatch(body));
     if (body.action !== "understand") return reply({ error: "Unknown action." }, 400);
     return reply(await understand(body));
   } catch (error) {
