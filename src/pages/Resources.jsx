@@ -4,6 +4,8 @@ import { useAuth } from "../context/useAuth";
 import { getSelectedCourses } from "../services/courseSelection";
 import { readAccountStorage, writeAccountStorage } from "../services/accountStorage";
 import { getCoursesForProfile, OAU_PHARMD_COURSES } from "../data/oauPharmdCourses";
+import { RXCT_SUBJECTS, getSubjectById, getSubjectForCourseId } from "../data/rxctSubjects";
+import { recognizeSubject } from "../services/subjectRecognition";
 import {
   extractPdfText,
   fingerprint,
@@ -147,14 +149,20 @@ function cloudItemToResource(item, accountId, local = null) {
 
 function getCurriculumPlacement(resource, currentCourseIds) {
   if (resource.curriculumOverride === "include") return "explicitly-included";
+  if (resource.subjectId) {
+    const subject = getSubjectById(resource.subjectId);
+    return subject?.curriculumStatus === "curriculum-aligned"
+      ? "eligible"
+      : "outside-current-curriculum";
+  }
   if (!resource.courseId) return "curriculum-mapping-unavailable";
   return currentCourseIds.has(resource.courseId)
     ? "eligible"
     : "outside-current-curriculum";
 }
 
-function getDocumentUnderstandingStatus(recognition, assignedCourse) {
-  if (assignedCourse) return "classified";
+function getDocumentUnderstandingStatus(recognition, assignedCourse, assignedSubject = null) {
+  if (assignedSubject || assignedCourse) return "classified";
   if (!recognition || recognition.noMatch || recognition.ambiguous) return "recognition-uncertain";
   return "recognized";
 }
@@ -409,6 +417,13 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
     const normalizedContentHash = hasMeaningfulDocumentText(text)
       ? await hashNormalizedContent(text)
       : "";
+    const subjectRecognition = recognizeSubject(
+      { text, filename: resource.name },
+      { level: profileLevel, semester: profileSemester },
+    );
+    const assignedSubject = subjectRecognition.highConfidence && canClassify
+      ? subjectRecognition.best
+      : null;
     if (!recognition.highConfidence) {
       recordRecognitionObservation(accountId, {
         fingerprint: documentFingerprint,
@@ -447,16 +462,32 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
       contentSignature: buildContentSignature(text),
       text,
       pageCount,
+      // Subject is the primary library identity. Legacy course identity stays
+      // as optional curriculum metadata for older features and migration.
+      subjectId: assignedSubject?.subjectId || null,
+      subjectName: assignedSubject?.name || null,
+      subjectCurriculumStatus: assignedSubject?.curriculumStatus || "unresolved",
+      subjectConfidence: assignedSubject?.score ? Math.round(assignedSubject.score * 100) : subjectRecognition.confidence,
+      subjectSuggestions: subjectRecognition.suggestions.map((candidate) => ({
+        subjectId: candidate.subjectId,
+        name: candidate.name,
+        score: candidate.score,
+        curriculumStatus: candidate.curriculumStatus,
+        evidence: candidate.evidence,
+      })),
       courseId: assignedCourse?.id || null,
       course: assignedCourse || null,
-      assignmentStatus: learnedCourse ? "learned" : assignedCourse ? "auto" : "unassigned",
-      recognitionStatus: getDocumentUnderstandingStatus(recognition, assignedCourse),
+      assignmentStatus: learnedCourse ? "learned" : assignedSubject || assignedCourse ? "auto" : "unassigned",
+      recognitionStatus: getDocumentUnderstandingStatus(recognition, assignedCourse, assignedSubject),
       documentType: documentType.type === "unsupported" ? null : documentType.type,
       documentTypeVersion: documentType.type === "unsupported" ? null : 3,
       documentTypeConfidence: documentType.confidence,
       documentTypeEvidence: documentType.evidence,
-      publicationStatus: assignedCourse ? "published" : "staged",
-      confidence: learned ? Math.round(learned.confidence * 100) : recognition.confidence,
+      publicationStatus: assignedSubject || assignedCourse ? "published" : "staged",
+      curriculumStatus: assignedSubject?.curriculumStatus === "curriculum-aligned"
+        ? "eligible"
+        : assignedSubject ? "outside-current-curriculum" : "curriculum-mapping-unavailable",
+      confidence: assignedSubject ? Math.round(assignedSubject.score * 100) : learned ? Math.round(learned.confidence * 100) : recognition.confidence,
       extraction: {
         sampledPages,
         pageTextLengths,
@@ -674,6 +705,7 @@ function Resources() {
     // are deliberately excluded so Skip keeps its established meaning.
     const recoverableAssignments = currentLocalItems
       .filter((item) =>
+        !item.subjectId &&
         !item.courseId &&
         item.documentType !== "past-question" &&
         item.documentType !== "uncertain" &&
@@ -682,7 +714,7 @@ function Resources() {
       )
       .map((resource) => ({
         resource,
-        suggestedCourseId: resource.suggestions?.[0]?.courseId || "",
+        suggestedSubjectId: resource.subjectSuggestions?.[0]?.subjectId || "",
       }));
     setPendingResources((current) => current.length ? current : recoverableAssignments);
     if (recoverableAssignments.length) {
@@ -911,17 +943,19 @@ function Resources() {
   }), [query, resources]);
 
   const organizedResources = filteredResources.filter((item) =>
-    item.documentType !== "past-question" &&
-    item.courseId && ["eligible", "explicitly-included"].includes(item.curriculumStatus),
+    item.documentType !== "past-question" && Boolean(item.subjectId || item.courseId),
   );
   const unorganizedResources = filteredResources.filter((item) =>
-    item.documentType !== "past-question" &&
-    (!item.courseId || item.curriculumStatus === "curriculum-mapping-unavailable"),
+    item.documentType !== "past-question" && !item.subjectId && !item.courseId,
   );
   const pastQuestionResources = filteredResources.filter((item) => item.documentType === "past-question");
-  const activeCourse = offeredCourses.find((course) => course.id === activeCourseId);
-  const courseResources = activeCourse
-    ? organizedResources.filter((item) => item.courseId === activeCourse.id)
+  const activeSubject = RXCT_SUBJECTS.find((subject) => subject.id === activeCourseId)
+    || (resources.find((item) => item.subjectId === activeCourseId)?.subjectId
+      ? getSubjectById(activeCourseId)
+      : null);
+  const courseResources = activeSubject
+    ? organizedResources.filter((item) => item.subjectId === activeSubject.id
+      || (!item.subjectId && getSubjectForCourseId(item.courseId)?.id === activeSubject.id))
     : [];
 
   const lastResource = useMemo(() => resources
@@ -1219,51 +1253,36 @@ function Resources() {
     }
   };
    
-  const assignResource = async (resource, courseId) => {
-    const course = OAU_PHARMD_COURSES.find((item) => item.id === courseId);
-    if (!course || !accountId || assigningCourse) return;
+  const assignResource = async (resource, subjectId) => {
+    const subject = getSubjectById(subjectId);
+    if (!subject || !accountId || assigningCourse) return;
 
     setAssigningCourse(true);
-
     try {
       const updatedResource = {
         ...resource,
-        courseId,
-        course,
+        subjectId: subject.id,
+        subjectName: subject.name,
+        subjectCurriculumStatus: subject.curriculumStatus,
+        subjectConfidence: 100,
+        // Clear the old course as a primary assignment. The subject may still
+        // be related to one or more curriculum courses in taxonomy metadata.
+        courseId: null,
+        course: null,
         assignmentStatus: "manual",
         recognitionStatus: "classified",
         publicationStatus: "published",
+        curriculumStatus: subject.curriculumStatus === "curriculum-aligned"
+          ? "eligible" : "outside-current-curriculum",
         updatedAt: new Date().toISOString(),
       };
       await saveResource(updatedResource);
-      if (resource.cloudItemId) {
-        await updateCloudResource(resource.cloudItemId, {
-          course_id: courseId,
-          assignment_status: "manual",
-        });
-      }
-
-      rememberCorrection(
-        accountId,
-        resource.fingerprint,
-        courseId,
-        resource.text || "",
-        {
-          previousCourseId: resource.courseId || null,
-          previousConfidence: resource.confidence || null,
-          evidenceLevel:
-            resource.assignmentStatus === "auto" || resource.assignmentStatus === "learned"
-              ? "strong"
-              : "weak",
-        },
-      );
-
       await refresh();
       setPendingResources((current) => current.slice(1));
-      setPendingCourseId(pendingResources[1]?.suggestedCourseId || "");
-      notify("success", `Assigned to ${course.code}. RxCT will use this correction for similar documents.`);
+      setPendingCourseId(pendingResources[1]?.suggestedSubjectId || "");
+      notify("success", `Organized under ${subject.name}.`);
     } catch (saveError) {
-      notify("error", saveError.message || "Could not save that course assignment.");
+      notify("error", saveError.message || "Could not save that subject assignment.");
     } finally {
       setAssigningCourse(false);
     }
@@ -1285,7 +1304,7 @@ function Resources() {
       return;
     }
     setPendingResources((current) => current.slice(1));
-    setPendingCourseId(pendingResources[1]?.suggestedCourseId || "");
+    setPendingCourseId(pendingResources[1]?.suggestedSubjectId || "");
     notify("success", `${skippedName} remains in Unorganized. You can assign it later.`);
   };
 
