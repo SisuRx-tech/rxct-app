@@ -326,7 +326,7 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
               signal,
               onProgress,
             });
-            visualPages.push(...batchPages.map(({ pageNumber }) => ({ pageNumber }));
+            visualPages.push(...batchPages.map(({ pageNumber }) => ({ pageNumber })));
           } else {
             if (imageFormat) {
               visualPages = [await prepareImageForGemini(resource.blob, { pageNumber: 1 })];
@@ -1048,18 +1048,47 @@ function Resources() {
               const bytes = entry.bytes || await entry.getBytes?.();
               const extracted = await extractPdfText(entry.resource.blob, bytes, { maxPages: 4, maxChars: 12000 });
               localContexts.set(entry.resource.id, { localExtracted: extracted });
-              const selection = selectOcrPages({ text: extracted.text, sampledPages: extracted.sampledPages, pageTextLengths: extracted.pageTextLengths });
+              const selection = selectOcrPages({
+                text: extracted.text,
+                sampledPages: extracted.sampledPages,
+                pageTextLengths: extracted.pageTextLengths,
+                pageCount: extracted.pageCount,
+              });
               if (selection.needsFallback) {
                 const cached = readGeminiCache(accountId, entry.resource.contentHash);
                 if (cached) {
                   localContexts.set(entry.resource.id, { localExtracted: extracted, visualResult: { ...cached, status: "cached" } });
                   return;
                 }
-                // One cover/title page plus the first content page is enough for
-                // fast triage in most course packs and past-question papers.
-                const pageCount = Math.max(1, Number(extracted.pageCount) || 1);
-                const pageNumbers = [...new Set([1, Math.min(2, pageCount)])];
+                // Representative first, middle and last pages avoid assuming
+                // the opening pages contain the useful course evidence.
+                const pageNumbers = selection.pages.slice(0, 3);
                 const pages = await renderPdfPagesForGemini(entry.resource.blob, bytes, pageNumbers, { signal });
+                if (pages.length) visualCandidates.push({
+                  id: entry.resource.id,
+                  filename: entry.item.name,
+                  contentHash: entry.resource.contentHash,
+                  existingText: extracted.text,
+                  pages,
+                });
+              }
+            } else if (format.key !== "pdf") {
+              const bytes = entry.bytes || await entry.getBytes?.();
+              const extracted = await extractDocumentContent(entry.resource.blob, bytes);
+              localContexts.set(entry.resource.id, { localExtracted: extracted });
+              if (extracted.embeddedImages?.length && String(extracted.text || "").trim().length < 180) {
+                const cached = readGeminiCache(accountId, entry.resource.contentHash);
+                if (cached) {
+                  localContexts.set(entry.resource.id, { localExtracted: extracted, visualResult: { ...cached, status: "cached" } });
+                  return;
+                }
+                const pages = [];
+                for (const image of extracted.embeddedImages.slice(0, 3)) {
+                  pages.push(await prepareImageForGemini(
+                    new Blob([image.data], { type: image.mimeType || "image/png" }),
+                    { pageNumber: image.name },
+                  ));
+                }
                 if (pages.length) visualCandidates.push({
                   id: entry.resource.id,
                   filename: entry.item.name,
