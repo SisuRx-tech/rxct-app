@@ -693,10 +693,19 @@ function Resources() {
     }
     // IndexedDB is the source of truth for ordinary resources. Show it before
     // attempting the optional legacy-cloud reconciliation.
-    const applyCurriculumPlacement = (itemsToPlace) => itemsToPlace.map((resource) => ({
-      ...resource,
-      curriculumStatus: getCurriculumPlacement(resource, currentCurriculumIds),
-    }));
+    const applyCurriculumPlacement = (itemsToPlace) => itemsToPlace.map((resource) => {
+      const legacySubject = resource.subjectId ? getSubjectById(resource.subjectId) : getSubjectForCourseId(resource.courseId);
+      return {
+        ...resource,
+        subjectId: resource.subjectId || legacySubject?.id || null,
+        subjectName: resource.subjectName || legacySubject?.name || null,
+        subjectCurriculumStatus: resource.subjectCurriculumStatus || legacySubject?.curriculumStatus || "unresolved",
+        curriculumStatus: getCurriculumPlacement({
+          ...resource,
+          subjectId: resource.subjectId || legacySubject?.id || null,
+        }, currentCurriculumIds),
+      };
+    });
     const placedLocalItems = applyCurriculumPlacement(currentLocalItems);
     let items = placedLocalItems;
     setResources(items);
@@ -718,10 +727,12 @@ function Resources() {
       }));
     setPendingResources((current) => current.length ? current : recoverableAssignments);
     if (recoverableAssignments.length) {
-      setPendingCourseId((current) => current || recoverableAssignments[0].suggestedCourseId);
+      setPendingCourseId((current) => current || recoverableAssignments[0].suggestedSubjectId);
     }
     await Promise.all(placedLocalItems
-      .filter((item, index) => item.curriculumStatus !== currentLocalItems[index].curriculumStatus)
+      .filter((item, index) => item.curriculumStatus !== currentLocalItems[index].curriculumStatus
+        || item.subjectId !== currentLocalItems[index].subjectId
+        || item.subjectName !== currentLocalItems[index].subjectName)
       .map((item) => saveResource(item).catch(() => {})));
     try {
       const cloud = await listCloudResources();
@@ -1195,11 +1206,11 @@ function Resources() {
       });
 
       const newlyCoursePending = batch.resources
-        .filter((resource) => !resource.courseId && resource.documentType !== "past-question" && resource.assignmentStatus !== "skipped")
-        .map((resource) => ({ resource, suggestedCourseId: resource.suggestions?.[0]?.courseId || "" }));
+        .filter((resource) => !resource.subjectId && !resource.courseId && resource.documentType !== "past-question" && resource.assignmentStatus !== "skipped")
+        .map((resource) => ({ resource, suggestedSubjectId: resource.suggestions?.[0]?.courseId || "" }));
       if (newlyCoursePending.length) {
         setPendingResources((current) => [...current, ...newlyCoursePending]);
-        setPendingCourseId((current) => current || newlyCoursePending[0].suggestedCourseId);
+        setPendingCourseId((current) => current || newlyCoursePending[0].suggestedSubjectId);
       }
 
       await refresh();
@@ -1858,8 +1869,8 @@ if (controller.signal.aborted) return;
         importedCount = batch.imported;
         failedFiles.push(...batch.failures.map(({ item, error }) => `${item.name}: ${error.message || "could not be imported"}`));
         unassignedResources.push(...batch.resources
-          .filter((resource) => !resource.courseId && resource.documentType !== "past-question" && resource.documentType !== "uncertain")
-          .map((resource) => ({ resource, suggestedCourseId: resource.suggestions?.[0]?.courseId || "" })));
+          .filter((resource) => !resource.subjectId && !resource.courseId && resource.documentType !== "past-question" && resource.documentType !== "uncertain")
+          .map((resource) => ({ resource, suggestedSubjectId: resource.suggestions?.[0]?.courseId || "" })));
 
         await completeBackgroundJob(accountId, job.id, {
           processedItems: importedCount,
@@ -1929,15 +1940,15 @@ if (controller.signal.aborted) return;
       importedCount = batch.imported;
       failedFiles.push(...batch.failures.map(({ item, error }) => `${item.name}: ${error.message || "could not be imported"}`));
       unassignedResources.push(...batch.resources
-        .filter((resource) => !resource.courseId && resource.documentType !== "past-question" && resource.documentType !== "uncertain")
-        .map((resource) => ({ resource, suggestedCourseId: resource.suggestions?.[0]?.courseId || "" })));
+        .filter((resource) => !resource.subjectId && !resource.courseId && resource.documentType !== "past-question" && resource.documentType !== "uncertain")
+        .map((resource) => ({ resource, suggestedSubjectId: resource.suggestions?.[0]?.courseId || "" })));
 
       await refresh();
 
       if (unassignedResources.length) {
         setPendingResources((current) => {
           if (!current.length) {
-            setPendingCourseId(unassignedResources[0].suggestedCourseId);
+            setPendingCourseId(unassignedResources[0].suggestedSubjectId);
           }
           return [...current, ...unassignedResources];
         });
@@ -2162,47 +2173,39 @@ if (controller.signal.aborted) return;
               onDelete={deleteResource}
             />
           ) : activeTab === "Organized" ? (
-            offeredCourses.length ? (
+            organizedResources.length ? (
               <div className="resourceCourseGrid">
-                {[...offeredCourses].sort((a, b) =>
-                  String(a.code || "").localeCompare(String(b.code || ""), undefined, {
-                    numeric: true,
-                    sensitivity: "base",
-                  })
-                ).map((course) => {
-                  const count = organizedResources.filter(
-                    (resource) => resource.courseId === course.id,
-                  ).length;
-
-                  return (
-                    <button
-                      type="button"
-                      className="resourceCourseTile"
-                      key={course.id}
-                      onClick={() => setActiveCourseId(course.id)}
-                    >
-                      <span className="resourceFolderIcon"><i className="fa-regular fa-folder" /></span>
-                      <span className="resourceCourseText">
-                        <strong>{course.code}</strong>
-                        <span>{course.title}</span>
-                        {courseDescriptions[course.id] && (
-                          <small>{courseDescriptions[course.id]}</small>
-                        )}
-                      </span>
-                      <span className="resourceCourseCount">
-                        {count} {count === 1 ? "resource" : "resources"}
-                      </span>
-                      <i className="fa-solid fa-chevron-right resourceCourseArrow" />
-                    </button>
-                  );
-                })}
+                {RXCT_SUBJECTS
+                  .filter((subject) => organizedResources.some((resource) =>
+                    resource.subjectId === subject.id
+                    || (!resource.subjectId && getSubjectForCourseId(resource.courseId)?.id === subject.id),
+                  ))
+                  .sort((a, b) => a.name.localeCompare(b.name))
+                  .map((subject) => {
+                    const count = organizedResources.filter((resource) =>
+                      resource.subjectId === subject.id
+                      || (!resource.subjectId && getSubjectForCourseId(resource.courseId)?.id === subject.id),
+                    ).length;
+                    return (
+                      <button type="button" className="resourceCourseTile" key={subject.id} onClick={() => setActiveCourseId(subject.id)}>
+                        <span className="resourceFolderIcon"><i className="fa-regular fa-folder" /></span>
+                        <span className="resourceCourseText">
+                          <strong>{subject.name}</strong>
+                          <span>{subject.curriculumStatus === "curriculum-aligned" ? "OAU PharmD curriculum" : "Additional academic reference"}</span>
+                          {courseDescriptions[subject.id] && <small>{courseDescriptions[subject.id]}</small>}
+                        </span>
+                        <span className="resourceCourseCount">{count} {count === 1 ? "document" : "documents"}</span>
+                        <i className="fa-solid fa-chevron-right resourceCourseArrow" />
+                      </button>
+                    );
+                  })}
               </div>
             ) : (
               <div className={styles.empty}>
                 <div className={styles.emptyIcon}><i className="fa-regular fa-folder-open" /></div>
                 <div>
-                  <h3>No courses selected yet</h3>
-                  <p>Choose your courses in your academic profile to create your course folders.</p>
+                  <h3>Your subject library is ready</h3>
+                  <p>Upload a document and RxCT will organize it by what it teaches—not by a course code.</p>
                 </div>
               </div>
             )
@@ -2337,7 +2340,7 @@ if (controller.signal.aborted) return;
           resource={pendingResource}
           selectedCourseId={pendingCourseId}
           setSelectedCourseId={setPendingCourseId}
-          suggestions={pendingResource.suggestions || []}
+          suggestions={pendingResource.subjectSuggestions || []}
           queueCount={pendingResources.length}
           assigningCourse={assigningCourse}
           onAssign={() => assignResource(pendingResource, pendingCourseId)}
@@ -2639,7 +2642,7 @@ function CourseFolder({ accountId, course, resources, description, onBack, onSav
       </button>
       <div className="resourceFolderHeading">
         <span className="resourceFolderIcon"><i className="fa-regular fa-folder-open" /></span>
-        <div><strong>{course.code}</strong><h3>{course.title}</h3></div>
+        <div><strong>{course.curriculumStatus === "curriculum-aligned" ? "OAU PHARMD" : "REFERENCE SUBJECT"}</strong><h3>{course.name}</h3></div>
         <span>{resources.length} {resources.length === 1 ? "resource" : "resources"}</span>
       </div>
       <section className="resourceUsefulPanel">
@@ -2664,7 +2667,7 @@ function CourseFolder({ accountId, course, resources, description, onBack, onSav
           id={`course-description-${course.id}`}
           value={draft}
           onChange={(event) => setDraft(event.target.value.slice(0, 160))}
-          placeholder="Add a short reminder about this course"
+          placeholder="Add a short reminder about this subject"
           maxLength={160}
         />
         <button type="submit">Save</button>
