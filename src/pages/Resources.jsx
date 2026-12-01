@@ -1078,6 +1078,19 @@ function Resources() {
           const visualCandidates = [];
           const localContexts = new Map();
           const pendingVisual = [];
+          const visualWaiters = [];
+          let visualQueueClosed = false;
+          const enqueueVisual = (task) => {
+            pendingVisual.push(task);
+            visualWaiters.splice(0).forEach((wake) => wake());
+          };
+          const takeVisual = async () => {
+            while (!pendingVisual.length) {
+              if (visualQueueClosed) return null;
+              await new Promise((resolve) => visualWaiters.push(resolve));
+            }
+            return pendingVisual.shift();
+          };
           const prepareEntry = async (entry) => {
             const format = getDocumentFormat(entry.item.name);
             const mime = String(entry.resource.mimeType || format.mimeType || "").toLowerCase();
@@ -1088,7 +1101,7 @@ function Resources() {
                 localContexts.set(entry.resource.id, { visualResult: { ...cached, status: "cached" } });
                 return;
               }
-              if (visualConsent) pendingVisual.push({ kind: "image", entry });
+              if (visualConsent) enqueueVisual({ kind: "image", entry });
               return;
             }
             if (format.key === "pdf") {
@@ -1104,7 +1117,7 @@ function Resources() {
                 pageTextLengths: extracted.pageTextLengths,
                 pageCount: extracted.pageCount,
               });
-              if (selection.needsFallback && visualConsent) pendingVisual.push({ kind: "pdf", entry, bytes, extracted, selection });
+              if (selection.needsFallback && visualConsent) enqueueVisual({ kind: "pdf", entry, bytes, extracted, selection });
               return;
             }
             const bytes = entry.bytes || await entry.getBytes?.();
@@ -1116,76 +1129,36 @@ function Resources() {
                 localContexts.set(entry.resource.id, { localExtracted: extracted, visualResult: { ...cached, status: "cached" } });
                 return;
               }
-              pendingVisual.push({ kind: "embedded-images", entry, extracted });
+              enqueueVisual({ kind: "embedded-images", entry, extracted });
             }
           };
 
-          // Phase one is deliberately text-first: bounded extraction for the
-          // entire batch, with no page rendering or network request competing
-          // for the same workers.
+          // Extraction and visual preparation run as a bounded pipeline.
+          // Text-rich documents are published as soon as extraction finishes;
+          // image-heavy documents move to the visual queue without blocking
+          // the extraction workers.
           let extractionIndex = 0;
-          const extractionWorkers = Array.from(
-            { length: Math.min(3, entries.length) },
-            async () => {
-              while (extractionIndex < entries.length) {
-                const index = extractionIndex++;
-                const entry = entries[index];
-                try {
-                  await prepareEntry(entry);
-                } catch (error) {
-                  if (error?.name === "AbortError") throw error;
-                  localContexts.set(entry.resource.id, { batchError: error?.message || "Local document extraction failed." });
-                  console.warn("Document text extraction failed.", {
-                    name: entry.item.name,
-                    message: error?.message || "Extraction failed.",
-                  });
-                }
-                onProgress?.({ stage: "local-extraction", completed: index + 1, total: entries.length, name: entry.item.name });
-              }
-            },
-          );
-          await Promise.all(extractionWorkers);
-
-          // Publish local results before visual work starts. Even a scan with
-          // sparse text can be safely staged now and refined when OCR returns.
-          const visualPendingIds = new Set(pendingVisual.map(({ entry }) => entry.resource.id));
-          const locallyReady = entries.filter((entry) => {
-            const local = localContexts.get(entry.resource.id) || {};
-            // Do not finalize a document before its queued visual evidence is
-            // available; otherwise the early local result would mask the
-            // later scan classification in the import finalizer.
-            return !visualPendingIds.has(entry.resource.id) && (local.localExtracted || local.visualResult);
-          });
-          let localPublishIndex = 0;
-          await Promise.all(Array.from(
-            { length: Math.min(2, locallyReady.length) },
-            async () => {
-              while (localPublishIndex < locallyReady.length) {
-                const entry = locallyReady[localPublishIndex++];
-                await onLocalReady?.(entry, localContexts.get(entry.resource.id) || {});
-              }
-            },
-          ));
-
-          // Phase two renders only documents that actually need visual evidence.
-          // Rendering has its own small pool and cannot delay text extraction.
-          let visualIndex = 0;
+          let extractedCount = 0;
           const visualWorkers = Array.from(
-            { length: Math.min(2, pendingVisual.length) },
+            { length: Math.min(2, entries.length) },
             async () => {
-              while (visualIndex < pendingVisual.length) {
-                const index = visualIndex++;
-                const pending = pendingVisual[index];
+              while (true) {
+                const pending = await takeVisual();
+                if (!pending) return;
                 const { entry } = pending;
                 try {
                   let pages = [];
                   if (pending.kind === "image") {
                     pages = [await prepareImageForGemini(entry.resource.blob, { pageNumber: 1 })];
                   } else if (pending.kind === "pdf") {
-                    const pageNumbers = pending.selection.pages.slice(0, 3);
-                    pages = await renderPdfPagesForGemini(entry.resource.blob, pending.bytes, pageNumbers, { signal });
+                    pages = await renderPdfPagesForGemini(
+                      entry.resource.blob,
+                      pending.bytes,
+                      pending.selection.pages.slice(0, 2),
+                      { signal },
+                    );
                   } else {
-                    for (const image of (pending.extracted.embeddedImages || []).slice(0, 3)) {
+                    for (const image of (pending.extracted.embeddedImages || []).slice(0, 2)) {
                       pages.push(await prepareImageForGemini(
                         new Blob([image.data], { type: image.mimeType || "image/png" }),
                         { pageNumber: image.name },
@@ -1210,10 +1183,44 @@ function Resources() {
                     message: error?.message || "Preparation failed.",
                   });
                 }
-                onProgress?.({ stage: "visual-preparing", completed: index + 1, total: pendingVisual.length, name: entry.item.name });
+                onProgress?.({ stage: "visual-preparing", completed: visualCandidates.length, total: entries.length, name: entry.item.name });
               }
             },
           );
+
+          const extractionWorkers = Array.from(
+            { length: Math.min(3, entries.length) },
+            async () => {
+              while (extractionIndex < entries.length) {
+                const index = extractionIndex++;
+                const entry = entries[index];
+                try {
+                  await prepareEntry(entry);
+                  const local = localContexts.get(entry.resource.id) || {};
+                  const queuedForVisual = pendingVisual.some((task) => task.entry.resource.id === entry.resource.id);
+                  if (!queuedForVisual && (local.localExtracted || local.visualResult)) {
+                    await onLocalReady?.(entry, local);
+                  }
+                } catch (error) {
+                  if (error?.name === "AbortError") throw error;
+                  localContexts.set(entry.resource.id, { batchError: error?.message || "Local document extraction failed." });
+                  console.warn("Document text extraction failed.", {
+                    name: entry.item.name,
+                    message: error?.message || "Extraction failed.",
+                  });
+                }
+                extractedCount += 1;
+                onProgress?.({ stage: "local-extraction", completed: extractedCount, total: entries.length, name: entry.item.name });
+              }
+            },
+          );
+
+          try {
+            await Promise.all(extractionWorkers);
+          } finally {
+            visualQueueClosed = true;
+            visualWaiters.splice(0).forEach((wake) => wake());
+          }
           await Promise.all(visualWorkers);
           const visualCandidateIds = new Set(visualCandidates.map((candidate) => candidate.id));
           const visualResults = visualCandidates.length
