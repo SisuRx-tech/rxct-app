@@ -2822,7 +2822,7 @@ function SubjectPrompt({ resource, selectedSubjectId, setSelectedSubjectId, sugg
   );
 }
 
-function SubjectCoverage({ courses, resources, onOpen }) {
+function SubjectCoverage({ resources, onOpen }) {
   const [expanded, setExpanded] = useState(null);
   const subjects = [...new Map(resources.filter((resource) => resource.subjectId).map((resource) => {
     const subject = getSubjectById(resource.subjectId) || {
