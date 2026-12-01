@@ -1,0 +1,53 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { recognizeSubject } from "./subjectRecognition.js";
+
+test("recognizes Anatomy as a subject without requiring an ANA course code", () => {
+  const result = recognizeSubject({
+    filename: "anatomy lecture notes.pdf",
+    text: "ANATOMY\nGross anatomy, body planes, musculoskeletal system, respiratory system and anatomical terminology.",
+  }, { level: 200, semester: "harmattan" });
+  assert.equal(result.best?.subjectId, "anatomy");
+  assert.equal(result.highConfidence, true);
+  assert.equal(result.best?.curriculumStatus, "curriculum-aligned");
+});
+
+test("recognizes Pharmacokinetics as its own subject, not a course code", () => {
+  const result = recognizeSubject({
+    filename: "pharmacokinetics.pdf",
+    text: "PHARMACOKINETICS\nDrug absorption, distribution, metabolism, elimination, bioavailability, clearance and compartment models.",
+  }, { level: 200, semester: "harmattan" });
+  assert.equal(result.best?.subjectId, "pharmacokinetics");
+  assert.equal(result.highConfidence, true);
+  assert.equal(result.best?.curriculumStatus, "curriculum-aligned");
+});
+
+test("recognizes Pharmacology even though it is not a standalone PharmD subject folder", () => {
+  const result = recognizeSubject({
+    filename: "pharmacology textbook.pdf",
+    text: "PHARMACOLOGY\nPharmacodynamics, drug receptors, agonists, antagonists, dose response, autonomic pharmacology and signal transduction.",
+  }, { level: 200, semester: "harmattan" });
+  assert.equal(result.best?.subjectId, "pharmacology");
+  assert.equal(result.highConfidence, true);
+  assert.equal(result.best?.curriculumStatus, "external-reference");
+});
+
+test("does not force an unrelated document into the curriculum", () => {
+  const result = recognizeSubject({
+    filename: "student accommodation receipt.pdf",
+    text: "Payment receipt for hostel accommodation, transport and utilities.",
+  }, { level: 200, semester: "harmattan" });
+  assert.equal(result.best, null);
+  assert.equal(result.highConfidence, false);
+});
+
+test("subject recognition does not depend on the active semester or course code", () => {
+  const document = {
+    filename: "pharmacokinetics lecture.pdf",
+    text: "Pharmacokinetics. Drug absorption, distribution, metabolism, elimination, clearance and bioavailability.",
+  };
+  const first = recognizeSubject(document, { level: 200, semester: "harmattan" });
+  const second = recognizeSubject(document, { level: 600, semester: "rain" });
+  assert.equal(first.best?.subjectId, "pharmacokinetics");
+  assert.equal(second.best?.subjectId, "pharmacokinetics");
+});
