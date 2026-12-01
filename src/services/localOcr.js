@@ -114,6 +114,74 @@ async function prepareImageForOcr(image) {
   }
 }
 
+async function imageBlobToGeminiPage(blob, pageNumber) {
+  if (typeof createImageBitmap !== "function" || typeof document === "undefined") {
+    throw new Error("This browser cannot prepare images for Gemini visual analysis.");
+  }
+  const bitmap = await createImageBitmap(blob);
+  try {
+    const maxPixels = 1_500_000;
+    const scale = Math.min(1, Math.sqrt(maxPixels / (bitmap.width * bitmap.height)));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const context = canvas.getContext("2d", { willReadFrequently: false });
+    if (!context) throw new Error("Image preparation failed.");
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    return {
+      pageNumber,
+      imageData: canvas.toDataURL("image/jpeg", 0.78),
+    };
+  } finally {
+    bitmap.close?.();
+  }
+}
+
+// Visual documents go directly to Gemini. This renderer only prepares page
+// images; it deliberately does not run Tesseract or any other local OCR.
+export async function prepareImageForGemini(image, { pageNumber = 1 } = {}) {
+  const blob = image instanceof Blob
+    ? image
+    : new Blob([image?.data || image], { type: image?.mimeType || "image/jpeg" });
+  return imageBlobToGeminiPage(blob, pageNumber);
+}
+
+export async function renderPdfPagesForGemini(file, existingBytes, pageNumbers, { signal, onProgress } = {}) {
+  if (!pageNumbers?.length) return [];
+  throwIfAborted(signal);
+  const bytes = existingBytes ? existingBytes.slice() : new Uint8Array(await file.arrayBuffer());
+  const loadingTask = pdfjsLib.getDocument({ data: bytes });
+  const pdf = await loadingTask.promise;
+  const pages = [];
+  try {
+    for (let index = 0; index < pageNumbers.length; index += 1) {
+      throwIfAborted(signal);
+      const pageNumber = pageNumbers[index];
+      const page = await pdf.getPage(pageNumber);
+      let canvas;
+      try {
+        const base = page.getViewport({ scale: 1 });
+        const scale = Math.min(1.5, Math.sqrt(1_500_000 / (base.width * base.height)));
+        const viewport = page.getViewport({ scale });
+        canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.ceil(viewport.width));
+        canvas.height = Math.max(1, Math.ceil(viewport.height));
+        const context = canvas.getContext("2d", { willReadFrequently: false });
+        if (!context) throw new Error("PDF page rendering failed.");
+        await page.render({ canvasContext: context, viewport }).promise;
+        pages.push({ pageNumber, imageData: canvas.toDataURL("image/jpeg", 0.78) });
+        onProgress?.({ stage: "visual-preparing", completed: index + 1, total: pageNumbers.length, pageNumber });
+      } finally {
+        page.cleanup?.();
+        if (canvas) { canvas.width = 1; canvas.height = 1; }
+      }
+    }
+  } finally {
+    await loadingTask.destroy?.();
+  }
+  return pages;
+}
+
 export async function ocrPdfPages(file, existingBytes, pageNumbers, { signal, onProgress, shouldStop, includeImages = false } = {}) {
   if (!pageNumbers?.length) return { pages: [], text: "", uncertainText: "", status: "not-needed" };
   // Keep the caller's validation/extraction buffer reusable for later stages.
