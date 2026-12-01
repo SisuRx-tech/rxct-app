@@ -60,7 +60,7 @@ async function getWorker(onProgress, signal) {
 function createPageCanvas(page) {
   if (typeof document === "undefined") throw new Error("OCR requires a browser canvas.");
   const initialViewport = page.getViewport({ scale: 1.5 });
-  const maxPixels = 900_000;
+  const maxPixels = 1_500_000;
   const scale = Math.min(1.5, Math.sqrt(maxPixels / (initialViewport.width * initialViewport.height)));
   const viewport = page.getViewport({ scale: Math.max(0.8, scale) });
   const canvas = document.createElement("canvas");
@@ -120,7 +120,7 @@ async function imageBlobToGeminiPage(blob, pageNumber) {
   }
   const bitmap = await createImageBitmap(blob);
   try {
-    const maxPixels = 1_500_000;
+    const maxPixels = 900_000;
     const scale = Math.min(1, Math.sqrt(maxPixels / (bitmap.width * bitmap.height)));
     const canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.round(bitmap.width * scale));
