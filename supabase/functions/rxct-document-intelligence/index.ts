@@ -167,7 +167,7 @@ async function understandBatch(body: any) {
     response = await fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { responseMimeType: "application/json" } }),
+      body: JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { responseMimeType: "application/json", maxOutputTokens: 4096, temperature: 0.1 } }),
       signal: AbortSignal.timeout(90_000),
     });
     payload = await response.json().catch(() => ({}));
