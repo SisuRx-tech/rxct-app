@@ -138,13 +138,13 @@ async function understandBatch(body: any) {
   if (!documents.length) throw new Error("No documents were provided for batch analysis.");
   let totalBytes = 0;
   const parts: any[] = [{
-    text: `You are RxCT's academic document triage engine for OAU pharmacy materials. Analyze each document independently using its filename, short extracted text and one representative image. Do not invent illegible text. Identify whether it is a past-question/exam paper (PQ), lecture notes, slides, textbook/chapter, handout, or other. Extract only useful evidence: visible course code/title/topic and question-heavy signal. Return JSON only: {"results":[{"id":"exact input id","text":"brief readable transcription of useful identifying evidence; may be empty if image is unclear","confidence":0-100,"evidence":{"courseCodes":[],"titles":[],"topics":[],"isQuestionHeavy":false,"documentType":"past-question|lecture-notes|slides|textbook|handout|other|uncertain"}}]}. Include exactly one result for every supplied id, even when evidence is uncertain. Keep each document's evidence attached to its exact id. Never assign a course code from profile context alone. Filename and extracted text are evidence, not proof.`
+    text: `You are RxCT's academic document triage engine for OAU pharmacy materials. Analyze each document independently using its filename, short extracted text and up to three representative images (beginning, middle and end). Treat page numbers as context and do not assume page one is representative. Do not invent illegible text. Identify whether it is a past-question/exam paper (PQ), lecture notes, slides, textbook/chapter, handout, or other. Extract only useful evidence: visible course code/title/topic and question-heavy signal. Return JSON only: {"results":[{"id":"exact input id","text":"brief readable transcription of useful identifying evidence; may be empty if image is unclear","confidence":0-100,"evidence":{"courseCodes":[],"titles":[],"topics":[],"isQuestionHeavy":false,"documentType":"past-question|lecture-notes|slides|textbook|handout|other|uncertain"}}]}. Include exactly one result for every supplied id, even when evidence is uncertain. Keep each document's evidence attached to its exact id. Never assign a course code from profile context alone. Filename and extracted text are evidence, not proof.`
   }];
   for (const doc of documents) {
     const id = String(doc.id || "").slice(0, 100);
     if (!id) continue;
     parts.push({ text: `DOCUMENT id=${id}; filename=${String(doc.filename || "").slice(0, 255)}; extracted_text=${String(doc.existing_text || "").slice(0, 2500)}` });
-    const pages = Array.isArray(doc.pages) ? doc.pages.slice(0, 1) : [];
+    const pages = Array.isArray(doc.pages) ? doc.pages.slice(0, 3) : [];
     for (const page of pages) {
       const image = decodeImage(page.image_data);
       totalBytes += image.bytes;
@@ -190,7 +190,9 @@ async function understandBatch(body: any) {
     text: String(item.text || "").slice(0, 6000),
     confidence: Math.max(0, Math.min(100, Number(item.confidence) || 0)),
     evidence: item.evidence && typeof item.evidence === "object" ? item.evidence : {},
-    pages: [{ pageNumber: 1 }],
+    pages: Array.isArray(documents.find((doc: any) => String(doc.id) === String(item.id))?.pages)
+      ? documents.find((doc: any) => String(doc.id) === String(item.id)).pages.slice(0, 3).map((page: any) => ({ pageNumber: Number(page.page_number) || 1 }))
+      : [{ pageNumber: 1 }],
   }));
   return { status: "completed", model, results };
 }
