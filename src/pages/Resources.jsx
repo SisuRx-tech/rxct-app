@@ -377,6 +377,8 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
           };
           ocrResult.status = "gemini-failed";
           ocrResult.error = geminiResult.error;
+          // Preserve the failure instead of silently treating a failed scan as analysed.
+          throw visualError;
         }
       }
     }
