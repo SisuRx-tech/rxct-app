@@ -712,7 +712,7 @@ function Resources() {
     setCourseDescriptions(descriptions);
     // Rehydrate the existing assignment queue after a refresh. Skipped items
     // are deliberately excluded so Skip keeps its established meaning.
-    const recoverableAssignments = currentLocalItems
+    const recoverableAssignments = placedLocalItems
       .filter((item) =>
         !item.subjectId &&
         !item.courseId &&
