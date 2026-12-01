@@ -103,7 +103,8 @@ function progressLabel(progress, mode = "import") {
   if (stage === "scanning") return progress.message || "Scanning Drive folder…";
   if (stage === "connecting") return "Connecting to Google Drive…";
   if (stage === "visual-preparing") return `Preparing visual pages for Gemini · ${count}`;
-  if (stage === "visual-analysis") return `Gemini is reading document pages · ${count}`;\n  if (stage === "ocr" || stage === "ocr-loading") return "Preparing document…";
+  if (stage === "visual-analysis") return `Gemini is reading document pages · ${count}`;
+  if (stage === "ocr" || stage === "ocr-loading") return "Preparing document…";
   if (stage === "resolving") return "Checking the shared library link…";
   if (stage === "manifest") return "Reading the shared library list…";
   if (stage === "complete") return "Transfer complete.";
