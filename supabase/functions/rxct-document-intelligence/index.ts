@@ -77,6 +77,7 @@ async function understand(body: any) {
   if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
 
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
+  const requestBody = JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { responseMimeType: "application/json", thinkingConfig: { thinkingLevel: "LOW" } } });
   let response: Response;
   let payload: any = {};
   try {
