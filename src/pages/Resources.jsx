@@ -537,7 +537,7 @@ function Resources() {
   const [reanalyzingIds, setReanalyzingIds] = useState([]);
   const [pendingResources, setPendingResources] = useState([]);
   const [pendingSubjectId, setPendingSubjectId] = useState("");
-  const [assigningSubject, setAssigningCourse] = useState(false);
+  const [assigningSubject, setAssigningSubject] = useState(false);
   const [removeTarget, setRemoveTarget] = useState(null);
   const [clearAllOpen, setClearAllOpen] = useState(false);
   const [clearCountdown, setClearCountdown] = useState(3);
@@ -1263,7 +1263,7 @@ function Resources() {
     const subject = getSubjectById(subjectId);
     if (!subject || !accountId || assigningSubject) return;
 
-    setAssigningCourse(true);
+    setAssigningSubject(true);
     try {
       const updatedResource = {
         ...resource,
@@ -1290,7 +1290,7 @@ function Resources() {
     } catch (saveError) {
       notify("error", saveError.message || "Could not save that subject assignment.");
     } finally {
-      setAssigningCourse(false);
+      setAssigningSubject(false);
     }
   };
 
@@ -2329,8 +2329,8 @@ if (controller.signal.aborted) return;
       {pendingResource && (
         <SubjectPrompt
           resource={pendingResource}
-          selectedCourseId={pendingSubjectId}
-          setSelectedCourseId={setPendingSubjectId}
+          selectedSubjectId={pendingSubjectId}
+          setSelectedSubjectId={setPendingSubjectId}
           suggestions={pendingResource.subjectSuggestions || []}
           queueCount={pendingResources.length}
           assigningSubject={assigningSubject}
@@ -2770,7 +2770,7 @@ function SubjectFolder({ accountId, subject, resources, description, onBack, onS
   );
 }
 
-function SubjectPrompt({ resource, selectedCourseId, setSelectedCourseId, suggestions, queueCount, assigningSubject, onAssign, onSkip, onSkipAll }) {
+function SubjectPrompt({ resource, selectedSubjectId, setSelectedSubjectId, suggestions, queueCount, assigningSubject, onAssign, onSkip, onSkipAll }) {
   const suggested = suggestions
     .map((item) => getSubjectById(item.subjectId))
     .filter(Boolean);
@@ -2793,7 +2793,7 @@ function SubjectPrompt({ resource, selectedCourseId, setSelectedCourseId, sugges
             {suggested.slice(0, 4).map((subject) => {
               const score = suggestions.find((item) => item.subjectId === subject.id)?.score || 0;
               return (
-                <button type="button" key={subject.id} className={selectedCourseId === subject.id ? "selected" : ""} onClick={() => setSelectedCourseId(subject.id)}>
+                <button type="button" key={subject.id} className={selectedSubjectId === subject.id ? "selected" : ""} onClick={() => setSelectedSubjectId(subject.id)}>
                   <span><strong>{subject.name}</strong><small>{subject.curriculumStatus === "curriculum-aligned" ? "OAU PharmD curriculum area" : "Additional academic reference"}</small></span>
                   <em>{Math.round(score * 100)}%</em>
                 </button>
@@ -2802,14 +2802,14 @@ function SubjectPrompt({ resource, selectedCourseId, setSelectedCourseId, sugges
           </div>
         )}
         <label className="resourceCourseSelectLabel" htmlFor="resource-subject-select">Choose subject</label>
-        <select id="resource-subject-select" value={selectedCourseId} disabled={assigningSubject} onChange={(event) => setSelectedCourseId(event.target.value)}>
+        <select id="resource-subject-select" value={selectedSubjectId} disabled={assigningSubject} onChange={(event) => setSelectedSubjectId(event.target.value)}>
           <option value="">Select a subject…</option>
           {RXCT_SUBJECTS.map((subject) => <option value={subject.id} key={subject.id}>{subject.name}{subject.curriculumStatus === "external-reference" ? " · Reference" : ""}</option>)}
         </select>
         <div className={styles.modalActions}>
           <button type="button" className={styles.secondaryButton} onClick={onSkip}>Not now</button>
           <button type="button" className={styles.secondaryButton} onClick={onSkipAll}>Skip remaining</button>
-          <button type="button" className={styles.primaryAction} disabled={!selectedCourseId || assigningSubject} aria-busy={assigningSubject} onClick={onAssign}>
+          <button type="button" className={styles.primaryAction} disabled={!selectedSubjectId || assigningSubject} aria-busy={assigningSubject} onClick={onAssign}>
             {assigningSubject && <i className="fa-solid fa-spinner fa-spin" aria-hidden="true" />}
             {assigningSubject ? " Saving…" : "Organize"}
           </button>
