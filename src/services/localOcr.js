@@ -114,7 +114,7 @@ async function prepareImageForOcr(image) {
   }
 }
 
-export async function ocrPdfPages(file, existingBytes, pageNumbers, { signal, onProgress, shouldStop } = {}) {
+export async function ocrPdfPages(file, existingBytes, pageNumbers, { signal, onProgress, shouldStop, includeImages = false } = {}) {
   if (!pageNumbers?.length) return { pages: [], text: "", uncertainText: "", status: "not-needed" };
   // Keep the caller's validation/extraction buffer reusable for later stages.
   const bytes = existingBytes
@@ -136,7 +136,12 @@ export async function ocrPdfPages(file, existingBytes, pageNumbers, { signal, on
         const context = canvas.getContext("2d", { willReadFrequently: false });
         await page.render({ canvasContext: context, viewport: page.getViewport({ scale: canvas.width / page.getViewport({ scale: 1 }).width }) }).promise;
         const result = await recognizeImage(worker, canvas, signal);
-        const entry = { pageNumber, text: result.text, confidence: result.confidence };
+        const entry = {
+          pageNumber,
+          text: result.text,
+          confidence: result.confidence,
+          ...(includeImages ? { imageData: canvas.toDataURL("image/jpeg", 0.72) } : {}),
+        };
         pages.push(entry);
         if (isReliable(result)) uncertain.push(null);
         else uncertain.push(entry);
@@ -173,7 +178,11 @@ export async function ocrEmbeddedImages(images, { signal, onProgress } = {}) {
     const source = new Blob([image.data], { type: image.mimeType || "image/png" });
     const prepared = await prepareImageForOcr(source);
     const result = await recognizeImage(worker, prepared, signal);
-    pages.push({ pageNumber: image.name, ...result });
+    pages.push({
+      pageNumber: image.name,
+      ...result,
+      ...(typeof prepared?.toDataURL === "function" ? { imageData: prepared.toDataURL("image/jpeg", 0.72) } : {}),
+    });
     onProgress?.({ stage: "ocr", completed: index + 1, total: candidates.length, pageNumber: image.name, confidence: result.confidence });
   }
   const reliable = pages.filter((page) => isReliable(page));

@@ -82,6 +82,7 @@ import {
   downloadPortableDocument,
   resolvePortableExport,
 } from "../services/portableLibrary";
+import { hasGeminiConsent, requestGeminiEvidence } from "../services/geminiIntelligence";
 import styles from "./Resources.module.css";
 import "./ResourcesOverrides.css";
 
@@ -250,6 +251,7 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
       uncertainText: "",
       handwriting: HANDWRITING_SUPPORT,
     };
+    let geminiResult = { status: "not-needed", text: "", pages: [], confidence: 0, evidence: {} };
     const imageFormat = ["png", "jpg", "jpeg", "webp"].includes(format.key);
     const ocrSelection = format.key === "pdf"
       ? selectOcrPages({ text, sampledPages, pageTextLengths })
@@ -260,6 +262,7 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
           ? await ocrPdfPages(resource.blob, fileBytes, ocrSelection.pages, {
             signal,
             onProgress,
+            includeImages: hasGeminiConsent(accountId),
             shouldStop: ({ text: pageText }) => {
               const candidateText = mergeReliableOcrText(text, `[OCR_PAGE]\n${pageText}`);
               return recognizeCourse(
@@ -293,11 +296,43 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
         };
       }
     }
+    const shouldUseGemini = hasGeminiConsent(accountId) && !recognition.highConfidence && (
+      format.key === "pdf" && ocrSelection.needsFallback ||
+      imageFormat ||
+      embeddedImages?.length > 0
+    );
+    if (shouldUseGemini) {
+      try {
+        geminiResult = await requestGeminiEvidence({
+          accountId,
+          contentHash: resource.contentHash,
+          filename: resource.name,
+          pages: ocrResult.pages,
+          existingText: text,
+          profile: { level: profileLevel, semester: profileSemester },
+          signal,
+          onProgress,
+        });
+        if (geminiResult.text) {
+          text = mergeReliableOcrText(text, geminiResult.text);
+          extractionStatus = `${extractionStatus}+visual`;
+          recognition = recognizeCourse(text, OAU_PHARMD_COURSES, getAdaptivePatterns(accountId), recognitionOptions);
+        }
+      } catch (visualError) {
+        if (visualError?.name === "AbortError") throw visualError;
+        geminiResult = {
+          ...geminiResult,
+          status: "failed",
+          error: visualError.message || "Visual analysis could not process these pages.",
+        };
+      }
+    }
     const ocrEvidence = getOcrEvidencePolicy({
       existingText: extractedTextBeforeOcr,
       ocrPages: ocrResult.pages,
       ocrText: ocrResult.text,
     });
+    const visualEvidenceReliable = Boolean(geminiResult.text && geminiResult.confidence >= 70);
     documentFingerprint = await fingerprint(resource.blob, text);
     // Structural page markers are useful to recognition, but are not content
     // identity. Do not call sparse/image-only scans duplicates just because
@@ -314,9 +349,10 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
       });
     }
     const learned = getRememberedCorrection(accountId, documentFingerprint, text);
+    const canClassify = ocrEvidence.canAutoClassify || visualEvidenceReliable;
     const learnedCourse = learned ? OAU_PHARMD_COURSES.find((course) => course.id === learned.courseId) : null;
     const assignedCourse = learnedCourse || (
-      recognition.highConfidence && ocrEvidence.canAutoClassify
+      recognition.highConfidence && canClassify
         ? recognition.best?.course
         : null
     );
@@ -324,7 +360,7 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
     // for documents the academic organizer could not confidently identify.
     documentType = assignedCourse
       ? { type: "course", confidence: recognition.confidence, evidence: { reason: "confident-course-recognition" } }
-      : ocrEvidence.canAutoClassify
+      : canClassify
         ? detectDocumentType({ text, filename: resource.name })
         : { type: "uncertain", confidence: ocrEvidence.confidence, evidence: { reason: "low-confidence-ocr" } };
     return {
@@ -352,6 +388,7 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
         textLength: text.length,
         ocr: ocrResult,
         ocrEvidence,
+        gemini: geminiResult,
       },
       suggestions: recognition.suggestions.map(({ course, score, suggestionStrength, evidence }) => ({
         courseId: course.id,

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useAuth } from "../context/useAuth";
+import { hasGeminiConsent, setGeminiConsent } from "../services/geminiIntelligence";
 import "./Settings.css";
 
 function Settings() {
@@ -7,6 +8,8 @@ function Settings() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [confirming, setConfirming] = useState(false);
+  const [, setGeminiRefresh] = useState(0);
+  const geminiEnabled = hasGeminiConsent(user?.id);
 
   const provider =
     user?.app_metadata?.provider ||
@@ -26,6 +29,12 @@ function Settings() {
     }
 
     setConfirming(false);
+  };
+
+  const handleGeminiChange = (event) => {
+    const enabled = event.target.checked;
+    setGeminiConsent(user?.id, enabled);
+    setGeminiRefresh((version) => version + 1);
   };
 
   return (
@@ -54,6 +63,26 @@ function Settings() {
 
           <span className="settings-status">Active</span>
         </div>
+      </section>
+
+      <section className="settings-section">
+        <div className="settings-section-heading">
+          <h2>Document understanding</h2>
+          <p>RxCT uses local extraction and OCR first. Optional visual analysis can help with scans and handwriting.</p>
+        </div>
+
+        <label className="settings-account-card" htmlFor="gemini-document-consent">
+          <div className="settings-account-details">
+            <strong>Allow Gemini visual analysis</strong>
+            <span>When enabled, selected page images may be sent to Google for harder-to-read documents. Original files stay in RxCT local storage, and ordinary readable documents are not sent.</span>
+          </div>
+          <input
+            id="gemini-document-consent"
+            type="checkbox"
+            checked={geminiEnabled}
+            onChange={handleGeminiChange}
+          />
+        </label>
       </section>
 
       <section className="settings-section settings-security">

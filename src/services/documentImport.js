@@ -166,11 +166,21 @@ export async function importDocuments({
       processed.push(disposition);
       processedResource = disposition;
     } catch (error) {
-      // A staged record is only a temporary safety checkpoint. If extraction
-      // or recognition fails, remove it so “failed” truly means not stored.
-      await removeResource(accountId, stagedResource.id).catch(() => {});
-      failures.push({ item: entry.item, error });
-      await onCheckpoint?.({ stage: "failed", resourceIds: [], processed: completedCount });
+      // The original document is already durable. Analysis/OCR/Gemini failure
+      // must not turn a valid local import into a lost file.
+      const retained = {
+        ...stagedResource,
+        assignmentStatus: "unassigned",
+        recognitionStatus: "awaiting-classification",
+        publicationStatus: "staged",
+        processingError: error?.message || "Document analysis failed; the file was saved for manual review.",
+        updatedAt: new Date().toISOString(),
+      };
+      await saveResources([retained]);
+      published.push(retained);
+      processed.push(retained);
+      successfulImports += 1;
+      await onCheckpoint?.({ stage: "awaiting-classification", resourceIds: [retained.id], processed: successfulImports });
     }
     completedCount += 1;
     await onCheckpoint?.({
