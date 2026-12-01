@@ -365,6 +365,14 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
               });
             }
           }
+          const visualEvidence = geminiResult.evidence || {};
+          const hasStructuredVisualEvidence = Boolean(
+            (visualEvidence.courseCodes || []).length
+            || (visualEvidence.titles || []).length
+            || (visualEvidence.topics || []).length
+            || (visualEvidence.documentType && visualEvidence.documentType !== "uncertain")
+            || visualEvidence.isQuestionHeavy === true
+          );
           if (visualPages.length) {
             if (geminiResult.text) {
               text = mergeReliableOcrText(text, geminiResult.text);
@@ -403,14 +411,6 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
       ocrPages: ocrResult.pages,
       ocrText: ocrResult.text,
     });
-    const visualEvidence = geminiResult.evidence || {};
-    const hasStructuredVisualEvidence = Boolean(
-      (visualEvidence.courseCodes || []).length
-      || (visualEvidence.titles || []).length
-      || (visualEvidence.topics || []).length
-      || visualEvidence.documentType && visualEvidence.documentType !== "uncertain"
-      || visualEvidence.isQuestionHeavy === true
-    );
     const visualEvidenceReliable = Number(geminiResult.confidence) >= 70
       && (Boolean(String(geminiResult.text || "").trim()) || hasStructuredVisualEvidence);
     documentFingerprint = await fingerprint(resource.blob, text);
