@@ -1142,7 +1142,7 @@ function Resources() {
           let extractionIndex = 0;
           let extractedCount = 0;
           const visualWorkers = Array.from(
-            { length: Math.min(2, entries.length) },
+            { length: Math.min(1, entries.length) },
             async () => {
               while (true) {
                 const pending = await takeVisual();
@@ -1191,7 +1191,7 @@ function Resources() {
           );
 
           const extractionWorkers = Array.from(
-            { length: Math.min(3, entries.length) },
+            { length: Math.min(2, entries.length) },
             async () => {
               while (extractionIndex < entries.length) {
                 const index = extractionIndex++;
