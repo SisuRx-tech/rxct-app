@@ -36,6 +36,47 @@ function throwIfAborted(signal) {
   if (signal?.aborted) throw new DOMException("The document intelligence request was cancelled.", "AbortError");
 }
 
+function imageDataUrlToBlob(value) {
+  const match = String(value || "").match(/^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/);
+  if (!match) throw new Error("A visual page image is invalid.");
+  const binary = atob(match[2]);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return new Blob([bytes], { type: match[1] });
+}
+
+async function invokeBinaryBatch(payload, signal) {
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+  const token = sessionData?.session?.access_token;
+  if (sessionError || !token) throw new Error("Your session expired. Sign in again to analyze these documents.");
+
+  const form = new FormData();
+  const metadata = { action: "understand_batch", documents: [] };
+  payload.documents.forEach((doc, docIndex) => {
+    const pages = [];
+    doc.pages.forEach((page, pageIndex) => {
+      const key = `page_${docIndex}_${pageIndex}`;
+      form.append(key, imageDataUrlToBlob(page.image_data), `${key}.jpg`);
+      pages.push({ page_number: page.page_number, file_key: key });
+    });
+    metadata.documents.push({ ...doc, pages });
+  });
+  form.append("payload", JSON.stringify(metadata));
+
+  const response = await fetch(`${supabase.supabaseUrl}/functions/v1/${FUNCTION_NAME}`, {
+    method: "POST",
+    headers: {
+      apikey: supabase.supabaseKey,
+      Authorization: `Bearer ${token}`,
+    },
+    body: form,
+    signal,
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data?.error || `Batch document analysis failed (${response.status}).`);
+  return data;
+}
+
 export async function requestGeminiEvidence({
   accountId,
   contentHash,
@@ -98,7 +139,7 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
   let encodedBytes = 0;
   const bounded = [];
   for (const doc of uncached) {
-    const pages = doc.pages.slice(0, 2);
+    const pages = doc.pages.slice(0, 3);
     const estimatedBytes = pages.reduce((sum, page) =>
       sum + Math.ceil(String(page?.imageData || "").length * 0.75), 0);
     if (encodedBytes + estimatedBytes > 19 * 1024 * 1024) continue;
@@ -113,21 +154,16 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
       filename: String(doc.filename || "document").slice(0, 255),
       content_hash: String(doc.contentHash || ""),
       existing_text: String(doc.existingText || "").slice(0, 2500),
-      pages: doc.pages.slice(0, 2).map((page) => ({
+      pages: doc.pages.slice(0, 3).map((page) => ({
         page_number: page.pageNumber || 1,
         image_data: page.imageData || (page.data ? `data:${page.mimeType || "image/jpeg"};base64,${btoa(Array.from(page.data, (byte) => String.fromCharCode(byte)).join(""))}` : null),
       })).filter((page) => page.image_data),
     })),
   };
-  const { data, error } = await supabase.functions.invoke(FUNCTION_NAME, { body: payload });
+  // Page images travel as binary multipart parts instead of base64 JSON.
+  // This avoids the ~33% payload expansion on mobile connections.
+  const data = await invokeBinaryBatch(payload, signal);
   throwIfAborted(signal);
-  if (error) {
-    let detail = "";
-    try {
-      if (error.context?.clone) detail = String((await error.context.clone().json())?.error || "");
-    } catch {}
-    throw new Error(detail || error.message || "Batch document analysis is unavailable.");
-  }
   if (data?.error) throw new Error(data.error);
   for (const item of data?.results || []) {
     const result = {

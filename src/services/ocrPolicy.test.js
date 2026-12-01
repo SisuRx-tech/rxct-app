@@ -39,14 +39,15 @@ test("falls back to sampled pages when OCR is needed but no page is individually
   assert.deepEqual(result.pages, [1, 2]);
 });
 
-test("bounds scanned-PDF OCR to representative pages", () => {
+test("bounds scanned-PDF visual analysis to first, middle and last pages", () => {
   const result = selectOcrPages({
     text: "",
     sampledPages: [1, 2, 3, 4, 5, 8, 12],
     pageTextLengths: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 8: 0, 12: 0 },
+    pageCount: 12,
   });
 
-  assert.deepEqual(result.pages, [1, 2, 3]);
+  assert.deepEqual(result.pages, [1, 6, 12]);
 });
 
 test("merges reliable OCR without duplicating existing content", () => {

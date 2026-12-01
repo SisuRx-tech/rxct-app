@@ -1,6 +1,5 @@
-// Visual analysis is delegated to Gemini, so include a broader page sample
-// while keeping each request within the edge function's bounded payload.
-const OCR_PAGE_LIMIT = 8;
+// Visual analysis uses at most three representative pages per document.
+const OCR_PAGE_LIMIT = 3;
 
 function normalizeForComparison(value) {
   return String(value || "")
@@ -19,10 +18,13 @@ export function selectOcrPages(extraction) {
   const sparsePages = sampledPages.filter((pageNumber) => Number(lengths[pageNumber] || 0) < 80);
   const sparseRatio = sampledPages.length ? sparsePages.length / sampledPages.length : 1;
   const needsFallback = textLength < 180 || sparseRatio >= 0.4;
-  const pagesNeedingOcr = sparsePages.length ? sparsePages : sampledPages;
+  const pageCount = Math.max(0, Number(extraction?.pageCount) || 0);
+  const representativePages = pageCount > 0
+    ? [...new Set([1, Math.ceil(pageCount / 2), pageCount])]
+    : (sparsePages.length ? sparsePages : sampledPages);
   return {
     needsFallback,
-    pages: (needsFallback ? pagesNeedingOcr : []).slice(0, OCR_PAGE_LIMIT),
+    pages: (needsFallback ? representativePages : []).slice(0, OCR_PAGE_LIMIT),
     reason: textLength < 180 ? "little-extractable-text" : sparseRatio >= 0.4 ? "incomplete-page-coverage" : "sufficient-text",
   };
 }

@@ -146,10 +146,7 @@ export async function prepareImageForGemini(image, { pageNumber = 1 } = {}) {
   return imageBlobToGeminiPage(blob, pageNumber);
 }
 
-export async function renderPdfPagesForGemini(file, existingBytes, pageNumbers, { signal, onProgress } = {}) {
-  if (!pageNumbers?.length) return [];
-  throwIfAborted(signal);
-  const bytes = existingBytes ? existingBytes.slice() : new Uint8Array(await file.arrayBuffer());
+async function renderPdfPagesOnMainThread(bytes, pageNumbers, { signal, onProgress } = {}) {
   const loadingTask = pdfjsLib.getDocument({ data: bytes });
   const pdf = await loadingTask.promise;
   const pages = [];
@@ -180,6 +177,52 @@ export async function renderPdfPagesForGemini(file, existingBytes, pageNumbers, 
     await loadingTask.destroy?.();
   }
   return pages;
+}
+
+async function renderPdfPagesInWorker(bytes, pageNumbers, { signal, onProgress } = {}) {
+  if (typeof Worker === "undefined" || typeof OffscreenCanvas === "undefined") return null;
+  const worker = new Worker(new URL("./pdfPageRender.worker.js", import.meta.url), { type: "module" });
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (callback, value) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener("abort", abort);
+      worker.terminate();
+      callback(value);
+    };
+    const abort = () => finish(reject, new DOMException("The PDF render was cancelled.", "AbortError"));
+    signal?.addEventListener("abort", abort, { once: true });
+    worker.onmessage = (event) => {
+      const message = event.data || {};
+      if (message.type === "progress") {
+        onProgress?.({ stage: "visual-preparing", completed: message.completed, total: message.total, pageNumber: message.pageNumber });
+      } else if (message.type === "done") {
+        finish(resolve, message.pages.map((page) => ({ pageNumber: page.pageNumber, imageData: page.imageData })));
+      } else if (message.type === "error") {
+        finish(reject, new Error(message.message || "PDF page rendering failed in the background."));
+      }
+    };
+    worker.onerror = (event) => finish(reject, new Error(event.message || "PDF page rendering worker failed."));
+    const transferable = bytes.slice();
+    worker.postMessage({ bytes: transferable.buffer, pageNumbers }, [transferable.buffer]);
+  });
+}
+
+export async function renderPdfPagesForGemini(file, existingBytes, pageNumbers, { signal, onProgress } = {}) {
+  if (!pageNumbers?.length) return [];
+  throwIfAborted(signal);
+  const bytes = existingBytes ? existingBytes.slice() : new Uint8Array(await file.arrayBuffer());
+  try {
+    const workerPages = await renderPdfPagesInWorker(bytes, pageNumbers, { signal, onProgress });
+    if (workerPages) return workerPages;
+  } catch (error) {
+    if (error?.name === "AbortError") throw error;
+    // Some Android/WebView PDF.js combinations cannot initialize a module
+    // worker. Preserve the existing reliable main-thread fallback.
+  }
+  throwIfAborted(signal);
+  return renderPdfPagesOnMainThread(bytes, pageNumbers, { signal, onProgress });
 }
 
 export async function ocrPdfPages(file, existingBytes, pageNumbers, { signal, onProgress, shouldStop, includeImages = false } = {}) {

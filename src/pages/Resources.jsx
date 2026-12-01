@@ -264,10 +264,13 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
     const mimeType = String(resource.mimeType || format.mimeType || "").toLowerCase();
     const imageFormat = ["png", "jpg", "jpeg", "webp"].includes(format.key)
       || mimeType.startsWith("image/");
+    const officeVisualFallback = Boolean(
+      embeddedImages?.length && String(text || "").trim().length < 180
+    );
     const ocrSelection = format.key === "pdf"
-      ? selectOcrPages({ text, sampledPages, pageTextLengths })
-      : { needsFallback: imageFormat || embeddedImages?.length > 0, pages: [] };
-    const requiresVisualReading = imageFormat || embeddedImages?.length > 0
+      ? selectOcrPages({ text, sampledPages, pageTextLengths, pageCount })
+      : { needsFallback: imageFormat || officeVisualFallback, pages: [] };
+    const requiresVisualReading = imageFormat || officeVisualFallback
       || (format.key === "pdf" && ocrSelection.needsFallback);
 
     // No local OCR pass for scans, photos, screenshots, JPEGs or embedded
@@ -301,59 +304,34 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
             }
             visualPages = (batchGeminiResult.visualResult.pages || [{ pageNumber: 1 }]).map(({ pageNumber }) => ({ pageNumber }));
           } else if (format.key === "pdf") {
-            // Single-document fallback remains available for retries and old imports.
-            const totalPages = Math.max(1, Number(pageCount) || 1);
-            const allPageNumbers = Array.from({ length: totalPages }, (_, index) => index + 1);
-            const transcripts = [];
-            const batchResults = [];
-            for (let offset = 0; offset < allPageNumbers.length; offset += 8) {
-              const pageNumbers = allPageNumbers.slice(offset, offset + 8);
-              const batchPages = await renderPdfPagesForGemini(
-                resource.blob,
-                fileBytes,
-                pageNumbers,
-                { signal, onProgress },
-              );
-              if (!batchPages.length) throw new Error(`RxCT could not render PDF pages ${pageNumbers[0]}–${pageNumbers.at(-1)} for visual analysis.`);
-              const result = await requestGeminiEvidence({
-                accountId,
-                contentHash: `${resource.contentHash}:visual-pages:${pageNumbers[0]}-${pageNumbers.at(-1)}`,
-                filename: resource.name,
-                pages: batchPages,
-                existingText: text,
-                profile: { level: profileLevel, semester: profileSemester },
-                signal,
-                onProgress: (progress) => onProgress?.({
-                  ...progress,
-                  stage: "visual-analysis",
-                  completed: Math.min(totalPages, offset + (progress.completed || pageNumbers.length)),
-                  total: totalPages,
-                }),
-              });
-              if (!String(result.text || "").trim()) {
-                throw new Error(`Visual analysis returned no readable text for PDF pages ${pageNumbers[0]}–${pageNumbers.at(-1)}.`);
-              }
-              transcripts.push(result.text);
-              batchResults.push(result);
-              visualPages.push(...batchPages.map(({ pageNumber }) => ({ pageNumber })));
-            }
-            geminiResult = {
-              status: batchResults.every((result) => result.status === "cached") ? "cached" : "completed",
-              text: transcripts.join("\n\n"),
-              pages: visualPages,
-              confidence: Math.round(batchResults.reduce((sum, result) => sum + (Number(result.confidence) || 0), 0) / batchResults.length),
-              evidence: batchResults.reduce((combined, result) => ({
-                courseCodes: [...new Set([...(combined.courseCodes || []), ...(result.evidence?.courseCodes || [])])],
-                titles: [...new Set([...(combined.titles || []), ...(result.evidence?.titles || [])])],
-                topics: [...new Set([...(combined.topics || []), ...(result.evidence?.topics || [])])],
-                isQuestionHeavy: Boolean(combined.isQuestionHeavy || result.evidence?.isQuestionHeavy),
-              }), {}),
-            };
+            // Retry path uses the same bounded first/middle/last sample as
+            // batch imports. Never scan an entire long PDF for classification.
+            const pageNumbers = ocrSelection.pages.length
+              ? ocrSelection.pages
+              : [...new Set([1, Math.ceil(Math.max(1, pageCount) / 2), Math.max(1, pageCount)])];
+            const batchPages = await renderPdfPagesForGemini(
+              resource.blob,
+              fileBytes,
+              pageNumbers.slice(0, 3),
+              { signal, onProgress },
+            );
+            if (!batchPages.length) throw new Error("RxCT could not render representative PDF pages for visual analysis.");
+            geminiResult = await requestGeminiEvidence({
+              accountId,
+              contentHash: `${resource.contentHash}:visual-pages:${pageNumbers.join("-")}`,
+              filename: resource.name,
+              pages: batchPages.slice(0, 3),
+              existingText: text,
+              profile: { level: profileLevel, semester: profileSemester },
+              signal,
+              onProgress,
+            });
+            visualPages.push(...batchPages.map(({ pageNumber }) => ({ pageNumber })));
           } else {
             if (imageFormat) {
               visualPages = [await prepareImageForGemini(resource.blob, { pageNumber: 1 })];
             } else {
-              const candidates = embeddedImages || [];
+              const candidates = (embeddedImages || []).slice(0, 3);
               for (let index = 0; index < candidates.length; index += 1) {
                 const image = candidates[index];
                 visualPages.push(await prepareImageForGemini(
@@ -1037,7 +1015,7 @@ function Resources() {
           // Staging is already durable. Paint the saved files immediately
           // without calling the full refresh path, which intentionally treats
           // active jobs as recoverable interruptions.
-          if (checkpoint.stage === "persisted") {
+          if (["persisted", "published", "awaiting-classification"].includes(checkpoint.stage)) {
             getResources(accountId).then(setResources).catch(() => {});
           }
         },
@@ -1046,7 +1024,7 @@ function Resources() {
           await renameDuplicateResource(accountId, duplicate, item.name);
         },
         buildResource: (item, contentHash, status) => buildImportedResource(item, contentHash, accountId, status, "local"),
-        understandBatch: async (entries, signal) => {
+        understandBatch: async (entries, signal, { onLocalReady } = {}) => {
           if (!hasGeminiConsent(accountId)) return new Map();
           const visualCandidates = [];
           const localContexts = new Map();
@@ -1070,18 +1048,47 @@ function Resources() {
               const bytes = entry.bytes || await entry.getBytes?.();
               const extracted = await extractPdfText(entry.resource.blob, bytes, { maxPages: 4, maxChars: 12000 });
               localContexts.set(entry.resource.id, { localExtracted: extracted });
-              const selection = selectOcrPages({ text: extracted.text, sampledPages: extracted.sampledPages, pageTextLengths: extracted.pageTextLengths });
+              const selection = selectOcrPages({
+                text: extracted.text,
+                sampledPages: extracted.sampledPages,
+                pageTextLengths: extracted.pageTextLengths,
+                pageCount: extracted.pageCount,
+              });
               if (selection.needsFallback) {
                 const cached = readGeminiCache(accountId, entry.resource.contentHash);
                 if (cached) {
                   localContexts.set(entry.resource.id, { localExtracted: extracted, visualResult: { ...cached, status: "cached" } });
                   return;
                 }
-                // One cover/title page plus the first content page is enough for
-                // fast triage in most course packs and past-question papers.
-                const pageCount = Math.max(1, Number(extracted.pageCount) || 1);
-                const pageNumbers = [...new Set([1, Math.min(2, pageCount)])];
+                // Representative first, middle and last pages avoid assuming
+                // the opening pages contain the useful course evidence.
+                const pageNumbers = selection.pages.slice(0, 3);
                 const pages = await renderPdfPagesForGemini(entry.resource.blob, bytes, pageNumbers, { signal });
+                if (pages.length) visualCandidates.push({
+                  id: entry.resource.id,
+                  filename: entry.item.name,
+                  contentHash: entry.resource.contentHash,
+                  existingText: extracted.text,
+                  pages,
+                });
+              }
+            } else if (format.key !== "pdf") {
+              const bytes = entry.bytes || await entry.getBytes?.();
+              const extracted = await extractDocumentContent(entry.resource.blob, bytes);
+              localContexts.set(entry.resource.id, { localExtracted: extracted });
+              if (extracted.embeddedImages?.length && String(extracted.text || "").trim().length < 180) {
+                const cached = readGeminiCache(accountId, entry.resource.contentHash);
+                if (cached) {
+                  localContexts.set(entry.resource.id, { localExtracted: extracted, visualResult: { ...cached, status: "cached" } });
+                  return;
+                }
+                const pages = [];
+                for (const image of extracted.embeddedImages.slice(0, 3)) {
+                  pages.push(await prepareImageForGemini(
+                    new Blob([image.data], { type: image.mimeType || "image/png" }),
+                    { pageNumber: image.name },
+                  ));
+                }
                 if (pages.length) visualCandidates.push({
                   id: entry.resource.id,
                   filename: entry.item.name,
@@ -1095,6 +1102,7 @@ function Resources() {
           // A small worker pool overlaps independent PDF parsing without
           // flooding a mobile browser with twenty simultaneous render jobs.
           let preparationIndex = 0;
+          const localReadyTasks = [];
           const preparationWorkers = Array.from(
             { length: Math.min(3, entries.length) },
             async () => {
@@ -1103,6 +1111,13 @@ function Resources() {
                 const entry = entries[index];
                 try {
                   await prepareEntry(entry);
+                  const local = localContexts.get(entry.resource.id) || {};
+                  const isVisualCandidate = visualCandidates.some((candidate) => candidate.id === entry.resource.id);
+                  if (!isVisualCandidate && (local.localExtracted || local.visualResult) && !local.batchError) {
+                    // Start local recognition as soon as this document's local
+                    // extraction completes; do not wait for other PDFs to render.
+                    localReadyTasks.push(Promise.resolve().then(() => onLocalReady?.(entry, local)));
+                  }
                 } catch (error) {
                   if (error?.name === "AbortError") throw error;
                   localContexts.set(entry.resource.id, { batchError: error?.message || "Visual preparation failed." });
@@ -1116,6 +1131,8 @@ function Resources() {
             },
           );
           await Promise.all(preparationWorkers);
+          await Promise.all(localReadyTasks);
+          const visualCandidateIds = new Set(visualCandidates.map((candidate) => candidate.id));
           const visualResults = visualCandidates.length
             ? await requestGeminiBatchEvidence({
                 accountId,
@@ -1125,7 +1142,6 @@ function Resources() {
               })
             : new Map();
           const contexts = new Map();
-          const visualCandidateIds = new Set(visualCandidates.map((candidate) => candidate.id));
           for (const entry of entries) {
             const local = localContexts.get(entry.resource.id) || {};
             const visualResult = visualResults.get(entry.resource.id) || null;

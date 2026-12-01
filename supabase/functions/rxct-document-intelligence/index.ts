@@ -5,7 +5,7 @@ const cors = {
   "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info, x-supabase-api-version",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
-const MAX_PAGES = 8;
+const MAX_PAGES = 3;
 const MAX_IMAGE_BYTES = 3 * 1024 * 1024;
 const MAX_REQUEST_BYTES = 20 * 1024 * 1024;
 const MAX_ENCODED_REQUEST_BYTES = 28 * 1024 * 1024;
@@ -115,7 +115,18 @@ async function understand(body: any) {
     }
     throw new Error(`Document analysis service error ${response.status}: ${providerMessage}`);
   }
-  const raw = payload?.candidates?.[0]?.content?.parts?.map((part: any) => part.text || "").join(" ") || "";
+  const candidate = payload?.candidates?.[0] || {};
+  const finishReason = String(candidate.finishReason || "");
+  if (finishReason === "MAX_TOKENS") {
+    console.error("Document analysis response was truncated", {
+      model,
+      finishReason,
+      requestedPages: pages.length,
+      outputTokenLimit: 4096,
+    });
+    throw new Error("The document analysis response was truncated. Your files are saved locally; retry with a smaller batch.");
+  }
+  const raw = candidate?.content?.parts?.map((part: any) => part.text || "").join(" ") || "";
   const parsed = parseModelJson(raw);
   if (!parsed || typeof parsed !== "object") throw new Error("The document analysis service returned an unreadable result.");
   const confidence = Math.max(0, Math.min(100, Number(parsed.confidence) || 0));
@@ -138,13 +149,13 @@ async function understandBatch(body: any) {
   if (!documents.length) throw new Error("No documents were provided for batch analysis.");
   let totalBytes = 0;
   const parts: any[] = [{
-    text: `You are RxCT's academic document triage engine for OAU pharmacy materials. Analyze each document independently using its filename, short extracted text and up to two representative images (opening and early content). Treat page numbers as context and do not assume page one is representative. Do not invent illegible text. Identify whether it is a past-question/exam paper (PQ), lecture notes, slides, textbook/chapter, handout, or other. Extract only useful evidence: visible course code/title/topic and question-heavy signal. Return JSON only: {"results":[{"id":"exact input id","text":"brief readable transcription of useful identifying evidence; may be empty if image is unclear","confidence":0-100,"evidence":{"courseCodes":[],"titles":[],"topics":[],"isQuestionHeavy":false,"documentType":"past-question|lecture-notes|slides|textbook|handout|other|uncertain"}}]}. Include exactly one result for every supplied id, even when evidence is uncertain. Keep each document's evidence attached to its exact id. Never assign a course code from profile context alone. Filename and extracted text are evidence, not proof.`
+    text: `You are RxCT's academic document triage engine for OAU pharmacy materials. Analyze each document independently using its filename, short extracted text and up to three representative images (first, middle and last pages). Review images in order: use the first page alone when it contains enough reliable identifying evidence; consult the middle and last pages only when the first page is insufficient or ambiguous. Treat page numbers as context and do not assume page one is representative. Do not invent illegible text. Identify whether it is a past-question/exam paper (PQ), lecture notes, slides, textbook/chapter, handout, or other. Extract only useful evidence: visible course code/title/topic and question-heavy signal. Return JSON only: {"results":[{"id":"exact input id","text":"brief readable transcription of useful identifying evidence; may be empty if image is unclear","confidence":0-100,"evidence":{"courseCodes":[],"titles":[],"topics":[],"isQuestionHeavy":false,"documentType":"past-question|lecture-notes|slides|textbook|handout|other|uncertain"}}]}. Include exactly one result for every supplied id, even when evidence is uncertain. Keep each document's evidence attached to its exact id. Never assign a course code from profile context alone. Filename and extracted text are evidence, not proof.`
   }];
   for (const doc of documents) {
     const id = String(doc.id || "").slice(0, 100);
     if (!id) continue;
     parts.push({ text: `DOCUMENT id=${id}; filename=${String(doc.filename || "").slice(0, 255)}; extracted_text=${String(doc.existing_text || "").slice(0, 2500)}` });
-    const pages = Array.isArray(doc.pages) ? doc.pages.slice(0, 2) : [];
+    const pages = Array.isArray(doc.pages) ? doc.pages.slice(0, 3) : [];
     for (const page of pages) {
       const image = decodeImage(page.image_data);
       totalBytes += image.bytes;
@@ -181,7 +192,18 @@ async function understandBatch(body: any) {
     if ([500, 502, 503, 504].includes(response.status)) throw new Error("Document analysis is temporarily busy. The batch is saved locally; retry shortly.");
     throw new Error(`Document analysis service error ${response.status}. Please retry shortly; your original remains saved locally.`);
   }
-  const raw = payload?.candidates?.[0]?.content?.parts?.map((part: any) => part.text || "").join(" ") || "";
+  const candidate = payload?.candidates?.[0] || {};
+  const finishReason = String(candidate.finishReason || "");
+  if (finishReason === "MAX_TOKENS") {
+    console.error("Document analysis batch response was truncated", {
+      model,
+      finishReason,
+      requestedDocuments: documents.length,
+      outputTokenLimit: 4096,
+    });
+    throw new Error("The document analysis batch response was truncated. Your files are saved locally; retry with a smaller batch.");
+  }
+  const raw = candidate?.content?.parts?.map((part: any) => part.text || "").join(" ") || "";
   const parsed = parseModelJson(raw);
   if (!parsed || !Array.isArray(parsed.results)) throw new Error("The document analysis service returned an unreadable batch result.");
   const allowed = new Set(documents.map((doc: any) => String(doc.id)));
@@ -191,10 +213,38 @@ async function understandBatch(body: any) {
     confidence: Math.max(0, Math.min(100, Number(item.confidence) || 0)),
     evidence: item.evidence && typeof item.evidence === "object" ? item.evidence : {},
     pages: Array.isArray(documents.find((doc: any) => String(doc.id) === String(item.id))?.pages)
-      ? documents.find((doc: any) => String(doc.id) === String(item.id)).pages.slice(0, 2).map((page: any) => ({ pageNumber: Number(page.page_number) || 1 }))
+      ? documents.find((doc: any) => String(doc.id) === String(item.id)).pages.slice(0, 3).map((page: any) => ({ pageNumber: Number(page.page_number) || 1 }))
       : [{ pageNumber: 1 }],
   }));
   return { status: "completed", model, results };
+}
+
+async function readRequestBody(req: Request) {
+  const contentType = req.headers.get("content-type") || "";
+  if (!contentType.toLowerCase().includes("multipart/form-data")) return await req.json();
+
+  const form = await req.formData();
+  const payloadText = form.get("payload");
+  if (typeof payloadText !== "string") throw new Error("The visual analysis payload is missing.");
+  const body = JSON.parse(payloadText);
+  const documents = Array.isArray(body.documents) ? body.documents : [];
+  for (const doc of documents) {
+    const pages = Array.isArray(doc.pages) ? doc.pages : [];
+    for (const page of pages) {
+      const key = String(page.file_key || "");
+      const file = form.get(key);
+      if (!(file instanceof File)) throw new Error("A visual page image is missing from the upload.");
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      let binary = "";
+      const chunkSize = 0x8000;
+      for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+        binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
+      }
+      page.image_data = `data:${file.type || "image/jpeg"};base64,${btoa(binary)}`;
+      delete page.file_key;
+    }
+  }
+  return body;
 }
 
 Deno.serve(async (req) => {
@@ -203,7 +253,7 @@ Deno.serve(async (req) => {
     await requireUser(req);
     const contentLength = Number(req.headers.get("content-length") || 0);
     if (contentLength > MAX_ENCODED_REQUEST_BYTES) return reply({ error: "The document analysis request is too large." }, 413);
-    const body = await req.json();
+    const body = await readRequestBody(req);
     if (body.action === "understand_batch") return reply(await understandBatch(body));
     if (body.action !== "understand") return reply({ error: "Unknown action." }, 400);
     return reply(await understand(body));
