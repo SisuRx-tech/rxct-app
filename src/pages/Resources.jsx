@@ -33,13 +33,11 @@ import {
 } from "../services/documentExtraction";
 import {
   HANDWRITING_SUPPORT,
-  getOcrConfidence,
   getOcrEvidencePolicy,
   mergeReliableOcrText,
-  ocrEmbeddedImages,
-  ocrImage,
-  ocrPdfPages,
   selectOcrPages,
+  prepareImageForGemini,
+  renderPdfPagesForGemini,
 } from "../services/localOcr";
 import {
   completeBackgroundJob,
