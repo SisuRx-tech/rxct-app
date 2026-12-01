@@ -98,12 +98,12 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
   let encodedBytes = 0;
   const bounded = [];
   for (const doc of uncached) {
-    const page = doc.pages[0];
-    const encodedLength = String(page?.imageData || "").length;
-    const estimatedBytes = Math.ceil(encodedLength * 0.75);
+    const pages = doc.pages.slice(0, 3);
+    const estimatedBytes = pages.reduce((sum, page) =>
+      sum + Math.ceil(String(page?.imageData || "").length * 0.75), 0);
     if (encodedBytes + estimatedBytes > 19 * 1024 * 1024) continue;
     encodedBytes += estimatedBytes;
-    bounded.push(doc);
+    bounded.push({ ...doc, pages });
   }
   if (!bounded.length) return results;
   const payload = {
@@ -113,7 +113,7 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
       filename: String(doc.filename || "document").slice(0, 255),
       content_hash: String(doc.contentHash || ""),
       existing_text: String(doc.existingText || "").slice(0, 2500),
-      pages: doc.pages.slice(0, 1).map((page) => ({
+      pages: doc.pages.slice(0, 3).map((page) => ({
         page_number: page.pageNumber || 1,
         image_data: page.imageData || (page.data ? `data:${page.mimeType || "image/jpeg"};base64,${btoa(Array.from(page.data, (byte) => String.fromCharCode(byte)).join(""))}` : null),
       })).filter((page) => page.image_data),
@@ -139,7 +139,9 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
       model: data.model || null,
     };
     const source = bounded.find((doc) => doc.id === item.id);
-    if (source && result.text) {
+    // Structured classification is useful even when transcription is empty.
+    // Never discard a valid evidence-only response and trigger per-file fallback.
+    if (source && (result.text || Object.keys(result.evidence).length || result.confidence > 0)) {
       results.set(source.id, result);
       writeGeminiCache(accountId, source.contentHash, result);
     }
