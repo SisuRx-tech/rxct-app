@@ -462,7 +462,7 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
       pageCount,
       // Subject is the primary library identity. Legacy course identity stays
       // as optional curriculum metadata for older features and migration.
-      subjectId: assignedSubject?.subjectId || null,
+      subjectId: assignedSubject?.subjectId || assignedSubject?.id || null,
       subjectName: assignedSubject?.name || null,
       subjectCurriculumStatus: assignedSubject?.curriculumStatus || "unresolved",
       subjectConfidence: assignedSubject?.score ? Math.round(assignedSubject.score * 100) : subjectRecognition.confidence,
