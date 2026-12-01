@@ -312,7 +312,7 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
             }
             geminiResult = {
               status: batchResults.every((result) => result.status === "cached") ? "cached" : "completed",
-              text: transcripts.join("\\n\\n"),
+              text: transcripts.join("\n\n"),
               pages: visualPages,
               confidence: Math.round(batchResults.reduce((sum, result) => sum + (Number(result.confidence) || 0), 0) / batchResults.length),
               evidence: batchResults.reduce((combined, result) => ({
