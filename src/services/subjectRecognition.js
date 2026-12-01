@@ -48,7 +48,6 @@ function scoreSubject(subject, document, profile) {
   const matchedPhrases = topicPhrases.filter((phrase) => includesPhrase(text, phrase));
   const matchedHeadings = topicPhrases.filter((phrase) => includesPhrase(headings, phrase));
   const matchedFilenameTerms = uniqueTerms(topicPhrases).filter((term) => includesPhrase(filename, term));
-  const topicCoverage = topicPhrases.length ? matchedPhrases.length / topicPhrases.length : 0;
   const matchedDistinctive = [...new Set(matchedPhrases.flatMap((phrase) => uniqueTerms([phrase])))];
 
   let score = 0;
