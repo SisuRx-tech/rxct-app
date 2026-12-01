@@ -63,3 +63,9 @@ export const RXCT_SUBJECT_BY_ID = Object.freeze(
 export function getSubjectById(id) {
   return RXCT_SUBJECT_BY_ID[id] || null;
 }
+
+export function getSubjectForCourseId(courseId) {
+  return RXCT_SUBJECTS.find((subject) =>
+    subject.curriculumCourses.some((course) => course.id === courseId),
+  ) || null;
+}
