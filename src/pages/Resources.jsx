@@ -602,7 +602,7 @@ function Resources() {
     [offeredCourses],
   );
 
-  const suggestedCourses = offeredCourses.slice(0, 2);
+  const suggestedSubjects = RXCT_SUBJECTS.filter((subject) => subject.curriculumStatus === "curriculum-aligned").slice(0, 4);
 
   const notify = useCallback((type, message) => {
     const bell = document.querySelector('button[aria-label="Notifications"]');
@@ -714,8 +714,7 @@ function Resources() {
     // are deliberately excluded so Skip keeps its established meaning.
     const recoverableAssignments = placedLocalItems
       .filter((item) =>
-        !item.subjectId &&
-        !item.courseId &&
+        !item.subjectId && 
         item.documentType !== "past-question" &&
         item.documentType !== "uncertain" &&
         item.assignmentStatus !== "skipped" &&
@@ -837,12 +836,8 @@ function Resources() {
 
     notified[outside.id] = new Date().toISOString();
     writeAccountStorage(key, notified, accountId);
-    const levelLabel = outside.course.level ? ` ${outside.course.level} Level` : " another level";
     const timer = window.setTimeout(() => {
-      notify(
-        "progress",
-        `Recognized as ${outside.course.code}${levelLabel}. Outside your current curriculum; found in All Documents.`,
-      );
+      notify("progress", `Recognized as ${outside.subjectName}. Kept as an additional academic reference outside the OAU PharmD subject structure.`);
     }, 0);
     return () => window.clearTimeout(timer);
   }, [accountId, notify, resources]);
@@ -954,10 +949,10 @@ function Resources() {
   }), [query, resources]);
 
   const organizedResources = filteredResources.filter((item) =>
-    item.documentType !== "past-question" && Boolean(item.subjectId || item.courseId),
+    item.documentType !== "past-question" && Boolean(item.subjectId),
   );
   const unorganizedResources = filteredResources.filter((item) =>
-    item.documentType !== "past-question" && !item.subjectId && !item.courseId,
+    item.documentType !== "past-question" && !item.subjectId,
   );
   const pastQuestionResources = filteredResources.filter((item) => item.documentType === "past-question");
   const activeSubject = RXCT_SUBJECTS.find((subject) => subject.id === activeCourseId)
@@ -1206,7 +1201,7 @@ function Resources() {
       });
 
       const newlyCoursePending = batch.resources
-        .filter((resource) => !resource.subjectId && !resource.courseId && resource.documentType !== "past-question" && resource.assignmentStatus !== "skipped")
+        .filter((resource) => !resource.subjectId &&  resource.documentType !== "past-question" && resource.assignmentStatus !== "skipped")
         .map((resource) => ({ resource, suggestedSubjectId: resource.subjectSuggestions?.[0]?.subjectId || "" }));
       if (newlyCoursePending.length) {
         setPendingResources((current) => [...current, ...newlyCoursePending]);
@@ -1869,7 +1864,7 @@ if (controller.signal.aborted) return;
         importedCount = batch.imported;
         failedFiles.push(...batch.failures.map(({ item, error }) => `${item.name}: ${error.message || "could not be imported"}`));
         unassignedResources.push(...batch.resources
-          .filter((resource) => !resource.subjectId && !resource.courseId && resource.documentType !== "past-question" && resource.documentType !== "uncertain")
+          .filter((resource) => !resource.subjectId &&  resource.documentType !== "past-question" && resource.documentType !== "uncertain")
           .map((resource) => ({ resource, suggestedSubjectId: resource.subjectSuggestions?.[0]?.subjectId || "" })));
 
         await completeBackgroundJob(accountId, job.id, {
@@ -1940,7 +1935,7 @@ if (controller.signal.aborted) return;
       importedCount = batch.imported;
       failedFiles.push(...batch.failures.map(({ item, error }) => `${item.name}: ${error.message || "could not be imported"}`));
       unassignedResources.push(...batch.resources
-        .filter((resource) => !resource.subjectId && !resource.courseId && resource.documentType !== "past-question" && resource.documentType !== "uncertain")
+        .filter((resource) => !resource.subjectId &&  resource.documentType !== "past-question" && resource.documentType !== "uncertain")
         .map((resource) => ({ resource, suggestedSubjectId: resource.subjectSuggestions?.[0]?.subjectId || "" })));
 
       await refresh();
@@ -2082,16 +2077,12 @@ if (controller.signal.aborted) return;
           <span className={styles.heroLabel}>
             <i className="fa-solid fa-book-open" /> SUGGESTIONS
           </span>
-          {suggestedCourses.length ? suggestedCourses.map((course) => (
-            <div className={styles.courseSuggestion} key={course.id}>
-              <strong>{course.code}</strong>
-              <small>{course.title}</small>
+          {suggestedSubjects.map((subject) => (
+            <div className={styles.courseSuggestion} key={subject.id}>
+              <strong>{subject.name}</strong>
+              <small>OAU PharmD curriculum</small>
             </div>
-          )) : (
-            <p className={styles.noSuggestions}>
-              Course suggestions will appear here.
-            </p>
-          )}
+          ))}
         </div>
       </section>
 
@@ -3030,8 +3021,8 @@ function ShareDialog({ resources, selection, setSelection, link, error, busy, pr
       Number(selection.includes(a.id))
   );
   const groups = [...new Map(resources.map((resource) => [
-    resource.courseId || "unorganized",
-    resource.course?.code || "Unorganized",
+    resource.subjectId || "unorganized",
+    resource.subjectName || "Unorganized",
   ]))];
 
   const sameSelection = (ids) =>
@@ -3041,7 +3032,7 @@ function ShareDialog({ resources, selection, setSelection, link, error, busy, pr
     ? "all"
     : groups.find(([id]) =>
         sameSelection(resources
-          .filter((resource) => (resource.courseId || "unorganized") === id)
+          .filter((resource) => (resource.subjectId || "unorganized") === id)
           .map((resource) => resource.id))
       )?.[0] || "custom";
 
@@ -3085,7 +3076,7 @@ function ShareDialog({ resources, selection, setSelection, link, error, busy, pr
           }}
         >
           <option value="all">Whole library</option>
-          {groups.map(([id, label]) => <option value={id} key={id}>Course library · {label}</option>)}
+          {groups.map(([id, label]) => <option value={id} key={id}>Subject library · {label}</option>)}
           <option value="custom">Custom selection</option>
         </select>
         <div className={styles.modalList}>
@@ -3093,7 +3084,7 @@ function ShareDialog({ resources, selection, setSelection, link, error, busy, pr
             <label key={resource.id}>
               <input type="checkbox" checked={selection.includes(resource.id)} onChange={() => toggle(resource.id)} />
               <span>{resource.name}</span>
-              <small>{resource.course?.code || "Unorganized"}</small>
+              <small>{resource.subjectName || "Unorganized"}</small>
             </label>
           ))}
         </div>
