@@ -120,17 +120,20 @@ async function imageBlobToGeminiPage(blob, pageNumber) {
   }
   const bitmap = await createImageBitmap(blob);
   try {
-    const maxPixels = 900_000;
-    const scale = Math.min(1, Math.sqrt(maxPixels / (bitmap.width * bitmap.height)));
+    // Send a compact identifying crop, not the entire scan/photo.
+    // The upper section carries titles, headings, course labels and opening lines.
+    const sourceHeight = Math.max(1, Math.round(bitmap.height * 0.48));
+    const maxPixels = 420_000;
+    const scale = Math.min(1, Math.sqrt(maxPixels / (bitmap.width * sourceHeight)));
     const canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    canvas.height = Math.max(1, Math.round(sourceHeight * scale));
     const context = canvas.getContext("2d", { willReadFrequently: false });
     if (!context) throw new Error("Image preparation failed.");
-    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    context.drawImage(bitmap, 0, 0, bitmap.width, sourceHeight, 0, 0, canvas.width, canvas.height);
     return {
       pageNumber,
-      imageData: canvas.toDataURL("image/jpeg", 0.68),
+      imageData: canvas.toDataURL("image/jpeg", 0.58),
     };
   } finally {
     bitmap.close?.();
@@ -166,7 +169,16 @@ async function renderPdfPagesOnMainThread(bytes, pageNumbers, { signal, onProgre
         const context = canvas.getContext("2d", { willReadFrequently: false });
         if (!context) throw new Error("PDF page rendering failed.");
         await page.render({ canvasContext: context, viewport }).promise;
-        pages.push({ pageNumber, imageData: canvas.toDataURL("image/jpeg", 0.78) });
+        const cropHeight = Math.max(1, Math.ceil(canvas.height * 0.48));
+        const crop = document.createElement("canvas");
+        crop.width = canvas.width;
+        crop.height = cropHeight;
+        const cropContext = crop.getContext("2d", { willReadFrequently: false });
+        if (!cropContext) throw new Error("PDF crop canvas is unavailable.");
+        cropContext.drawImage(canvas, 0, 0, canvas.width, cropHeight, 0, 0, crop.width, crop.height);
+        pages.push({ pageNumber, imageData: crop.toDataURL("image/jpeg", 0.58) });
+        crop.width = 1;
+        crop.height = 1;
         onProgress?.({ stage: "visual-preparing", completed: index + 1, total: pageNumbers.length, pageNumber });
       } finally {
         page.cleanup?.();

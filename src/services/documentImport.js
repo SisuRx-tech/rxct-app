@@ -241,7 +241,7 @@ export async function importDocuments({
       // `understand` may return an unresolved resource. It is intentionally
       // saved as awaiting-classification below; only assigned resources are
       // considered published by the organised-library UI.
-      const disposition = resource.documentType === "past-question" || resource.courseId
+      const disposition = resource.documentType === "past-question" || resource.subjectId || resource.courseId
         ? { ...resource, recognitionStatus: "classified", publicationStatus: "published" }
         : {
           ...resource,
@@ -255,7 +255,7 @@ export async function importDocuments({
       successfulImports += 1;
       onProgress?.({ stage: "saving", completed: successfulImports, total: unique.length, name: entry.item.name });
       await onCheckpoint?.({
-        stage: disposition.courseId ? "published" : "awaiting-classification",
+        stage: disposition.subjectId || disposition.courseId ? "published" : "awaiting-classification",
         resourceIds: [disposition.id],
         processed: successfulImports,
       });

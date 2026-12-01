@@ -26,7 +26,13 @@ self.onmessage = async (event) => {
         const context = canvas.getContext("2d");
         if (!context) throw new Error("Background PDF canvas is unavailable.");
         await page.render({ canvasContext: context, viewport }).promise;
-        const blob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.78 });
+        // Transmit a compact upper-page crop rather than a full-page scan.
+        const cropHeight = Math.max(1, Math.ceil(canvas.height * 0.48));
+        const crop = new OffscreenCanvas(canvas.width, cropHeight);
+        const cropContext = crop.getContext("2d");
+        if (!cropContext) throw new Error("Background PDF crop canvas is unavailable.");
+        cropContext.drawImage(canvas, 0, 0, canvas.width, cropHeight, 0, 0, canvas.width, cropHeight);
+        const blob = await crop.convertToBlob({ type: "image/jpeg", quality: 0.58 });
         const bytes = new Uint8Array(await blob.arrayBuffer());
         let binary = "";
         const chunkSize = 0x8000;
