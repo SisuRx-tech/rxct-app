@@ -118,10 +118,10 @@ async function understand(body: any) {
   const candidate = payload?.candidates?.[0] || {};
   const finishReason = String(candidate.finishReason || "");
   if (finishReason === "MAX_TOKENS") {
-    console.error("Document analysis batch response was truncated", {
+    console.error("Document analysis response was truncated", {
       model,
       finishReason,
-      requestedDocuments: documents.length,
+      requestedPages: pages.length,
       outputTokenLimit: 4096,
     });
     throw new Error("The document analysis response was truncated. Your files are saved locally; retry with a smaller batch.");
@@ -192,7 +192,18 @@ async function understandBatch(body: any) {
     if ([500, 502, 503, 504].includes(response.status)) throw new Error("Document analysis is temporarily busy. The batch is saved locally; retry shortly.");
     throw new Error(`Document analysis service error ${response.status}. Please retry shortly; your original remains saved locally.`);
   }
-  const raw = payload?.candidates?.[0]?.content?.parts?.map((part: any) => part.text || "").join(" ") || "";
+  const candidate = payload?.candidates?.[0] || {};
+  const finishReason = String(candidate.finishReason || "");
+  if (finishReason === "MAX_TOKENS") {
+    console.error("Document analysis batch response was truncated", {
+      model,
+      finishReason,
+      requestedDocuments: documents.length,
+      outputTokenLimit: 4096,
+    });
+    throw new Error("The document analysis batch response was truncated. Your files are saved locally; retry with a smaller batch.");
+  }
+  const raw = candidate?.content?.parts?.map((part: any) => part.text || "").join(" ") || "";
   const parsed = parseModelJson(raw);
   if (!parsed || !Array.isArray(parsed.results)) throw new Error("The document analysis service returned an unreadable batch result.");
   const allowed = new Set(documents.map((doc: any) => String(doc.id)));
