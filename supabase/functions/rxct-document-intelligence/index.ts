@@ -31,9 +31,9 @@ async function requireUser(req: Request) {
 function decodeImage(value: unknown) {
   const text = String(value || "");
   const match = text.match(/^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/);
-  if (!match) throw new Error("Visual analysis received an invalid page image.");
+  if (!match) throw new Error("A document page image is invalid.");
   const bytes = Uint8Array.from(atob(match[2]), (character) => character.charCodeAt(0));
-  if (bytes.byteLength > MAX_IMAGE_BYTES) throw new Error("Visual analysis page image is too large.");
+  if (bytes.byteLength > MAX_IMAGE_BYTES) throw new Error("A document page image is too large.");
   return { mimeType: match[1], data: match[2], bytes: bytes.byteLength };
 }
 
@@ -46,7 +46,7 @@ async function understand(body: any) {
   const key = Deno.env.get("GEMINI_API_KEY") || Deno.env.get("GEMINI_API_KEYS") || Deno.env.get("GOOGLE_API_KEY") || Deno.env.get("GOOGLE_GEMINI_API_KEY");
   // Use the lighter stable model by default: Gemini 3.8 Flash has been returning provider-side 503 capacity errors on the free tier.
   const model = "gemini-3.5-flash-lite";
-  if (!key) throw new Error("Gemini API key is missing from this Supabase project. Add GEMINI_API_KEY (or GOOGLE_API_KEY) under Edge Function Secrets.");
+  if (!key) throw new Error("Document analysis credentials are not configured.");
   const pages = Array.isArray(body.pages) ? body.pages.slice(0, MAX_PAGES) : [];
   if (!pages.length) throw new Error("No visual pages were provided.");
   let requestBytes = 0;
@@ -54,7 +54,7 @@ async function understand(body: any) {
   for (const page of pages) {
     const image = decodeImage(page.image_data);
     requestBytes += image.bytes;
-    if (requestBytes > MAX_REQUEST_BYTES) throw new Error("Visual analysis request is too large.");
+    if (requestBytes > MAX_REQUEST_BYTES) throw new Error("The document analysis request is too large.");
     parts.push({ text: `Page ${page.page_number}:` });
     parts.push({ inline_data: { mime_type: image.mimeType, data: image.data } });
   }
@@ -62,23 +62,23 @@ async function understand(body: any) {
   // student requests against the shared free-tier RPM instead of letting
   // simultaneous uploads and retries create bursts.
   const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-  if (!serviceRoleKey) throw new Error("RxCT Gemini request scheduler is not configured.");
+  if (!serviceRoleKey) throw new Error("RxCT document analysis scheduler is not configured.");
   const admin = createClient(Deno.env.get("SUPABASE_URL")!, serviceRoleKey, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
   const { data: reservation, error: reservationError } = await admin.rpc("rxct_reserve_gemini_slot");
   if (reservationError || !Array.isArray(reservation) || !reservation[0]) {
-    console.error("Gemini slot reservation failed", { message: reservationError?.message || "No reservation returned." });
-    throw new Error("RxCT could not schedule Gemini safely. Please retry shortly.");
+    console.error("Document analysis slot reservation failed", { message: reservationError?.message || "No reservation returned." });
+    throw new Error("RxCT could not schedule document analysis safely. Please retry shortly.");
   }
   const waitMs = Math.max(0, Number(reservation[0].wait_ms) || 0);
   if (reservation[0].accepted !== true) {
-    throw new Error(`Gemini is busy with other RxCT requests. Please retry in about ${Math.ceil(waitMs / 1000)} seconds. Your original remains saved locally.`);
+    throw new Error(`Document analysis is busy with other RxCT requests. Please retry in about ${Math.ceil(waitMs / 1000)} seconds. Your original remains saved locally.`);
   }
   if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
 
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
-  const requestBody = JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { responseMimeType: "application/json" } });
+  const requestBody = JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { responseMimeType: "application/json", maxOutputTokens: 4096, temperature: 0.1 } });
   let response: Response;
   let payload: any = {};
   try {
@@ -90,7 +90,7 @@ async function understand(body: any) {
     });
     payload = await response.json().catch(() => ({}));
   } catch {
-    throw new Error("Gemini could not be reached. Your original remains saved locally; retry analysis shortly.");
+    throw new Error("The document analysis service could not be reached. Your original remains saved locally; retry analysis shortly.");
   }
 
   const providerError = payload?.error || {};
@@ -99,7 +99,7 @@ async function understand(body: any) {
     .slice(0, 360);
 
   if (!response.ok) {
-    console.error("Gemini generateContent rejected request", {
+    console.error("Document analysis provider rejected request", {
       httpStatus: response.status,
       model,
       providerStatus: String(providerError.status || ""),
@@ -108,16 +108,16 @@ async function understand(body: any) {
     });
     if (response.status === 429) {
       const retryAfter = Math.max(30, Number(response.headers.get("retry-after")) || 60);
-      throw new Error(`Google Gemini rate limit reached. RxCT has paused automatic retries to protect the shared quota. Try again in about ${retryAfter} seconds; your original remains saved locally.`);
+      throw new Error(`Document analysis is temporarily rate-limited. RxCT has paused automatic retries to protect the shared quota. Try again in about ${retryAfter} seconds; your original remains saved locally.`);
     }
     if (response.status === 503 || response.status === 500 || response.status === 502 || response.status === 504) {
-      throw new Error("Google Gemini is temporarily overloaded. RxCT has not repeated the request; retry analysis in a little while. Your original remains saved locally.");
+      throw new Error("Document analysis is temporarily busy. RxCT has not repeated the request; retry analysis in a little while. Your original remains saved locally.");
     }
-    throw new Error(`Gemini API error ${response.status}: ${providerMessage}`);
+    throw new Error(`Document analysis service error ${response.status}: ${providerMessage}`);
   }
   const raw = payload?.candidates?.[0]?.content?.parts?.map((part: any) => part.text || "").join(" ") || "";
   const parsed = parseModelJson(raw);
-  if (!parsed || typeof parsed !== "object") throw new Error("Gemini returned an unreadable evidence response.");
+  if (!parsed || typeof parsed !== "object") throw new Error("The document analysis service returned an unreadable result.");
   const confidence = Math.max(0, Math.min(100, Number(parsed.confidence) || 0));
   return {
     status: "completed",
@@ -133,7 +133,7 @@ async function understand(body: any) {
 async function understandBatch(body: any) {
   const key = Deno.env.get("GEMINI_API_KEY") || Deno.env.get("GEMINI_API_KEYS") || Deno.env.get("GOOGLE_API_KEY") || Deno.env.get("GOOGLE_GEMINI_API_KEY");
   const model = "gemini-3.5-flash-lite";
-  if (!key) throw new Error("Gemini API key is missing from this Supabase project.");
+  if (!key) throw new Error("Document analysis credentials are not configured.");
   const documents = Array.isArray(body.documents) ? body.documents.slice(0, 20) : [];
   if (!documents.length) throw new Error("No documents were provided for batch analysis.");
   let totalBytes = 0;
@@ -144,7 +144,7 @@ async function understandBatch(body: any) {
     const id = String(doc.id || "").slice(0, 100);
     if (!id) continue;
     parts.push({ text: `DOCUMENT id=${id}; filename=${String(doc.filename || "").slice(0, 255)}; extracted_text=${String(doc.existing_text || "").slice(0, 2500)}` });
-    const pages = Array.isArray(doc.pages) ? doc.pages.slice(0, 3) : [];
+    const pages = Array.isArray(doc.pages) ? doc.pages.slice(0, 2) : [];
     for (const page of pages) {
       const image = decodeImage(page.image_data);
       totalBytes += image.bytes;
@@ -153,12 +153,12 @@ async function understandBatch(body: any) {
     }
   }
   const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-  if (!serviceRoleKey) throw new Error("RxCT Gemini request scheduler is not configured.");
+  if (!serviceRoleKey) throw new Error("RxCT document analysis scheduler is not configured.");
   const admin = createClient(Deno.env.get("SUPABASE_URL")!, serviceRoleKey, { auth: { persistSession: false, autoRefreshToken: false } });
   const { data: reservation, error: reservationError } = await admin.rpc("rxct_reserve_gemini_slot");
-  if (reservationError || !Array.isArray(reservation) || !reservation[0]) throw new Error("RxCT could not schedule Gemini safely. Please retry shortly.");
+  if (reservationError || !Array.isArray(reservation) || !reservation[0]) throw new Error("RxCT could not schedule document analysis safely. Please retry shortly.");
   const waitMs = Math.max(0, Number(reservation[0].wait_ms) || 0);
-  if (reservation[0].accepted !== true) throw new Error(`Gemini is busy with other RxCT requests. Please retry in about ${Math.ceil(waitMs / 1000)} seconds.`);
+  if (reservation[0].accepted !== true) throw new Error(`Document analysis is busy with other RxCT requests. Please retry in about ${Math.ceil(waitMs / 1000)} seconds.`);
   if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
   let response: Response;
@@ -172,18 +172,18 @@ async function understandBatch(body: any) {
     });
     payload = await response.json().catch(() => ({}));
   } catch {
-    throw new Error("Gemini could not be reached. The originals remain saved locally.");
+    throw new Error("The document analysis service could not be reached. The originals remain saved locally.");
   }
   if (!response.ok) {
     const message = String(payload?.error?.message || "Provider request failed").slice(0, 300);
-    console.error("Gemini batch request rejected", { status: response.status, model, message });
-    if (response.status === 429) throw new Error("Google Gemini rate limit reached. The batch is saved locally; retry after the quota window.");
-    if ([500, 502, 503, 504].includes(response.status)) throw new Error("Google Gemini is temporarily overloaded. The batch is saved locally; retry shortly.");
-    throw new Error(`Gemini API error ${response.status}: ${message}`);
+    console.error("Document analysis provider rejected the batch", { status: response.status, model, message });
+    if (response.status === 429) throw new Error("Document analysis is temporarily rate-limited. The batch is saved locally; retry after the quota window.");
+    if ([500, 502, 503, 504].includes(response.status)) throw new Error("Document analysis is temporarily busy. The batch is saved locally; retry shortly.");
+    throw new Error(`Document analysis service error ${response.status}: ${message}`);
   }
   const raw = payload?.candidates?.[0]?.content?.parts?.map((part: any) => part.text || "").join(" ") || "";
   const parsed = parseModelJson(raw);
-  if (!parsed || !Array.isArray(parsed.results)) throw new Error("Gemini returned an unreadable batch response.");
+  if (!parsed || !Array.isArray(parsed.results)) throw new Error("The document analysis service returned an unreadable batch result.");
   const allowed = new Set(documents.map((doc: any) => String(doc.id)));
   const results = parsed.results.filter((item: any) => allowed.has(String(item.id))).map((item: any) => ({
     id: String(item.id),
@@ -202,14 +202,14 @@ Deno.serve(async (req) => {
   try {
     await requireUser(req);
     const contentLength = Number(req.headers.get("content-length") || 0);
-    if (contentLength > MAX_ENCODED_REQUEST_BYTES) return reply({ error: "Visual analysis request is too large." }, 413);
+    if (contentLength > MAX_ENCODED_REQUEST_BYTES) return reply({ error: "The document analysis request is too large." }, 413);
     const body = await req.json();
     if (body.action === "understand_batch") return reply(await understandBatch(body));
     if (body.action !== "understand") return reply({ error: "Unknown action." }, 400);
     return reply(await understand(body));
   } catch (error) {
     const message = error instanceof Error ? error.message : "Visual document analysis failed.";
-    const isProviderFailure = message.startsWith("Gemini API error ") || message.startsWith("Google Gemini rate limit reached") || message.startsWith("Google Gemini is temporarily overloaded") || message.startsWith("Gemini could not be reached") || message.startsWith("RxCT could not schedule Gemini") || message.startsWith("Gemini is busy with other RxCT requests");
+    const isProviderFailure = message.startsWith("Document analysis service error ") || message.startsWith("Google Gemini rate limit reached") || message.startsWith("Google Gemini is temporarily overloaded") || message.startsWith("Gemini could not be reached") || message.startsWith("RxCT could not schedule Gemini") || message.startsWith("Gemini is busy with other RxCT requests");
     const isConfigurationFailure = message.startsWith("Gemini API key is missing");
     console.error("RxCT document intelligence failed", {
       stage: isProviderFailure ? "gemini-provider" : isConfigurationFailure ? "configuration" : "request-validation",
