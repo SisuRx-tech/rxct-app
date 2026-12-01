@@ -1024,7 +1024,7 @@ function Resources() {
           await renameDuplicateResource(accountId, duplicate, item.name);
         },
         buildResource: (item, contentHash, status) => buildImportedResource(item, contentHash, accountId, status, "local"),
-        understandBatch: async (entries, signal) => {
+        understandBatch: async (entries, signal, { onLocalReady } = {}) => {
           if (!hasGeminiConsent(accountId)) return new Map();
           const visualCandidates = [];
           const localContexts = new Map();
@@ -1123,6 +1123,17 @@ function Resources() {
             },
           );
           await Promise.all(preparationWorkers);
+          const visualCandidateIds = new Set(visualCandidates.map((candidate) => candidate.id));
+          // Finish locally extractable documents before waiting for the
+          // network-bound Gemini batch. Visual candidates remain staged.
+          for (const entry of entries) {
+            const local = localContexts.get(entry.resource.id) || {};
+            if (!visualCandidateIds.has(entry.resource.id)
+              && (local.localExtracted || local.visualResult)
+              && !local.batchError) {
+              await onLocalReady?.(entry, local);
+            }
+          }
           const visualResults = visualCandidates.length
             ? await requestGeminiBatchEvidence({
                 accountId,
@@ -1132,7 +1143,6 @@ function Resources() {
               })
             : new Map();
           const contexts = new Map();
-          const visualCandidateIds = new Set(visualCandidates.map((candidate) => candidate.id));
           for (const entry of entries) {
             const local = localContexts.get(entry.resource.id) || {};
             const visualResult = visualResults.get(entry.resource.id) || null;
