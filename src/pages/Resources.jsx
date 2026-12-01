@@ -80,7 +80,7 @@ import {
   downloadPortableDocument,
   resolvePortableExport,
 } from "../services/portableLibrary";
-import { hasGeminiConsent, requestGeminiEvidence, requestGeminiBatchEvidence } from "../services/geminiIntelligence";
+import { hasGeminiConsent, readGeminiCache, requestGeminiEvidence, requestGeminiBatchEvidence } from "../services/geminiIntelligence";
 import styles from "./Resources.module.css";
 import "./ResourcesOverrides.css";
 
@@ -212,9 +212,16 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
   let documentFingerprint = resource.fingerprint;
   try {
     const format = getDocumentFormat(resource.name);
-    let extracted = batchGeminiResult?.localExtracted || (format.key === "pdf"
-      ? await extractPdfText(resource.blob, fileBytes, { maxPages: 6, maxChars: 30_000 })
-      : await extractDocumentContent(resource.blob, fileBytes));
+    const earlyMime = String(resource.mimeType || format.mimeType || "").toLowerCase();
+    const isRasterImage = ["png", "jpg", "jpeg", "webp"].includes(format.key) || earlyMime.startsWith("image/");
+    // A cached visual classification means raster files need no second read
+    // or ZIP/PDF parsing pass during per-document finalization.
+    const cachedVisual = batchGeminiResult?.visualResult && isRasterImage;
+    let extracted = batchGeminiResult?.localExtracted || (cachedVisual
+      ? { text: "", pageCount: 1, sampledPages: [], pageTextLengths: {}, truncated: false, extractionStatus: "visual-cache", embeddedImages: [] }
+      : format.key === "pdf"
+        ? await extractPdfText(resource.blob, fileBytes, { maxPages: 6, maxChars: 30_000 })
+        : await extractDocumentContent(resource.blob, fileBytes));
     let {
       text, pageCount, sampledPages, pageTextLengths, truncated, extractionStatus, embeddedImages,
     } = extracted;
@@ -1048,6 +1055,11 @@ function Resources() {
             const mime = String(entry.resource.mimeType || format.mimeType || "").toLowerCase();
             const isImage = ["png", "jpg", "jpeg", "webp"].includes(format.key) || mime.startsWith("image/");
             if (isImage) {
+              const cached = readGeminiCache(accountId, entry.resource.contentHash);
+              if (cached) {
+                localContexts.set(entry.resource.id, { visualResult: { ...cached, status: "cached" } });
+                return;
+              }
               const page = await prepareImageForGemini(entry.resource.blob, { pageNumber: 1 });
               visualCandidates.push({ id: entry.resource.id, filename: entry.item.name, contentHash: entry.resource.contentHash, pages: [page] });
               return;
@@ -1060,6 +1072,11 @@ function Resources() {
               localContexts.set(entry.resource.id, { localExtracted: extracted });
               const selection = selectOcrPages({ text: extracted.text, sampledPages: extracted.sampledPages, pageTextLengths: extracted.pageTextLengths });
               if (selection.needsFallback) {
+                const cached = readGeminiCache(accountId, entry.resource.contentHash);
+                if (cached) {
+                  localContexts.set(entry.resource.id, { localExtracted: extracted, visualResult: { ...cached, status: "cached" } });
+                  return;
+                }
                 // One cover/title page plus the first content page is enough for
                 // fast triage in most course packs and past-question papers.
                 const pageCount = Math.max(1, Number(extracted.pageCount) || 1);
