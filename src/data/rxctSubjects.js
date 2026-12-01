@@ -61,7 +61,21 @@ export const RXCT_SUBJECT_BY_ID = Object.freeze(
 );
 
 export function getSubjectById(id) {
-  return RXCT_SUBJECT_BY_ID[id] || null;
+  if (RXCT_SUBJECT_BY_ID[id]) return RXCT_SUBJECT_BY_ID[id];
+  if (typeof id === "string" && id.startsWith("external-")) {
+    const name = id.slice("external-".length).split("-").filter(Boolean)
+      .map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join(" ");
+    return Object.freeze({
+      id,
+      name: name || "Additional Subject",
+      aliases: [],
+      keywords: [],
+      curriculumCourses: [],
+      curriculumTopics: [],
+      curriculumStatus: "external-reference",
+    });
+  }
+  return null;
 }
 
 export function getSubjectForCourseId(courseId) {
