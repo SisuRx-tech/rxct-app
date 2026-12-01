@@ -20,7 +20,6 @@ import {
   recoverProcessingResources,
   getCourseDescriptions,
   saveCourseDescription,
-  rememberCorrection,
   removeResource,
   saveResource,
 } from "../services/resourceLibrary";
