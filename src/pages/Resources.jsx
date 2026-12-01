@@ -1146,10 +1146,14 @@ function Resources() {
 
           // Publish local results before visual work starts. Even a scan with
           // sparse text can be safely staged now and refined when OCR returns.
+          const visualPendingIds = new Set(pendingVisual.map(({ entry }) => entry.resource.id));
           const localReadyTasks = [];
           for (const entry of entries) {
             const local = localContexts.get(entry.resource.id) || {};
-            if (local.localExtracted || local.visualResult) {
+            // Do not finalize a document before its queued visual evidence is
+            // available; otherwise the early local result would mask the
+            // later scan classification in the import finalizer.
+            if (!visualPendingIds.has(entry.resource.id) && (local.localExtracted || local.visualResult)) {
               localReadyTasks.push(Promise.resolve().then(() => onLocalReady?.(entry, local)));
             }
           }
