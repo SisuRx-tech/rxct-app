@@ -48,7 +48,6 @@ import {
   updateBackgroundJob,
 } from "../services/backgroundJobs";
 import {
-  formatConfidence,
   getRecognitionFailureSignals,
   recognizeCourse,
 } from "../services/courseRecognition";
@@ -1072,7 +1071,7 @@ function Resources() {
           await renameDuplicateResource(accountId, duplicate, item.name);
         },
         buildResource: (item, contentHash, status) => buildImportedResource(item, contentHash, accountId, status, "local"),
-        understandBatch: async (entries, signal, { onLocalReady } = {}) => {
+        understandBatch: async (entries, signal, { onLocalReady, onProgress } = {}) => {
           if (!hasGeminiConsent(accountId)) return new Map();
           const visualCandidates = [];
           const localContexts = new Map();
