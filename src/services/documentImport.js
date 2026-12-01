@@ -110,6 +110,7 @@ export async function importDocuments({
         getBytes: () => validateDocumentFile(entry.item.file),
       }));
       batchUnderstanding = await understandBatch(entries, signal, {
+        onProgress: (progress) => onProgress?.(progress),
         onLocalReady: async (entry, context) => {
           // Publish text-extractable files while scanned files are still
           // being prepared for the single shared visual-analysis request.
