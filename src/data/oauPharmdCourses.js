@@ -1,4 +1,4 @@
-import catalogue from "./oauPharmdCourses.json";
+import catalogue from "./oauPharmdCourses.json" with { type: "json" };
 
 export const OAU_PHARMD_COURSES = Object.freeze(catalogue.courses);
 export const OAU_PHARMD_CATALOGUE_META = Object.freeze({

@@ -110,6 +110,7 @@ export async function importDocuments({
         getBytes: () => validateDocumentFile(entry.item.file),
       }));
       batchUnderstanding = await understandBatch(entries, signal, {
+        onProgress: (progress) => onProgress?.(progress),
         onLocalReady: async (entry, context) => {
           // Publish text-extractable files while scanned files are still
           // being prepared for the single shared visual-analysis request.
@@ -123,7 +124,7 @@ export async function importDocuments({
               context,
             );
             preprocessedResources.set(entry.resource.id, result);
-            const locallyPublished = result.documentType === "past-question" || result.courseId
+            const locallyPublished = result.documentType === "past-question" || result.subjectId || result.courseId
               ? { ...result, recognitionStatus: "classified", publicationStatus: "published" }
               : {
                 ...result,
@@ -139,7 +140,7 @@ export async function importDocuments({
               name: entry.item.name,
             });
             await onCheckpoint?.({
-              stage: result.courseId || result.documentType === "past-question" ? "published" : "awaiting-classification",
+              stage: result.subjectId || result.courseId || result.documentType === "past-question" ? "published" : "awaiting-classification",
               resourceIds: [result.id],
               processed: preprocessedResources.size,
               total: unique.length,

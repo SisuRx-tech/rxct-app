@@ -4,6 +4,8 @@ import { useAuth } from "../context/useAuth";
 import { getSelectedCourses } from "../services/courseSelection";
 import { readAccountStorage, writeAccountStorage } from "../services/accountStorage";
 import { getCoursesForProfile, OAU_PHARMD_COURSES } from "../data/oauPharmdCourses";
+import { RXCT_SUBJECTS, getSubjectById, getSubjectForCourseId } from "../data/rxctSubjects";
+import { recognizeSubject } from "../services/subjectRecognition";
 import {
   extractPdfText,
   fingerprint,
@@ -18,7 +20,6 @@ import {
   recoverProcessingResources,
   getCourseDescriptions,
   saveCourseDescription,
-  rememberCorrection,
   removeResource,
   saveResource,
 } from "../services/resourceLibrary";
@@ -47,7 +48,6 @@ import {
   updateBackgroundJob,
 } from "../services/backgroundJobs";
 import {
-  formatConfidence,
   getRecognitionFailureSignals,
   recognizeCourse,
 } from "../services/courseRecognition";
@@ -147,14 +147,20 @@ function cloudItemToResource(item, accountId, local = null) {
 
 function getCurriculumPlacement(resource, currentCourseIds) {
   if (resource.curriculumOverride === "include") return "explicitly-included";
+  if (resource.subjectId) {
+    const subject = getSubjectById(resource.subjectId);
+    return subject?.curriculumStatus === "curriculum-aligned"
+      ? "eligible"
+      : "outside-current-curriculum";
+  }
   if (!resource.courseId) return "curriculum-mapping-unavailable";
   return currentCourseIds.has(resource.courseId)
     ? "eligible"
     : "outside-current-curriculum";
 }
 
-function getDocumentUnderstandingStatus(recognition, assignedCourse) {
-  if (assignedCourse) return "classified";
+function getDocumentUnderstandingStatus(recognition, assignedCourse, assignedSubject = null) {
+  if (assignedSubject || assignedCourse) return "classified";
   if (!recognition || recognition.noMatch || recognition.ambiguous) return "recognition-uncertain";
   return "recognized";
 }
@@ -409,6 +415,13 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
     const normalizedContentHash = hasMeaningfulDocumentText(text)
       ? await hashNormalizedContent(text)
       : "";
+    const subjectRecognition = recognizeSubject(
+      { text, filename: resource.name },
+      { level: profileLevel, semester: profileSemester },
+    );
+    const assignedSubject = subjectRecognition.highConfidence && canClassify
+      ? subjectRecognition.best
+      : (assignedCourse ? getSubjectForCourseId(assignedCourse.id) : null);
     if (!recognition.highConfidence) {
       recordRecognitionObservation(accountId, {
         fingerprint: documentFingerprint,
@@ -447,16 +460,32 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
       contentSignature: buildContentSignature(text),
       text,
       pageCount,
+      // Subject is the primary library identity. Legacy course identity stays
+      // as optional curriculum metadata for older features and migration.
+      subjectId: assignedSubject?.subjectId || assignedSubject?.id || null,
+      subjectName: assignedSubject?.name || null,
+      subjectCurriculumStatus: assignedSubject?.curriculumStatus || "unresolved",
+      subjectConfidence: assignedSubject?.score ? Math.round(assignedSubject.score * 100) : subjectRecognition.confidence,
+      subjectSuggestions: subjectRecognition.suggestions.map((candidate) => ({
+        subjectId: candidate.subjectId,
+        name: candidate.name,
+        score: candidate.score,
+        curriculumStatus: candidate.curriculumStatus,
+        evidence: candidate.evidence,
+      })),
       courseId: assignedCourse?.id || null,
       course: assignedCourse || null,
-      assignmentStatus: learnedCourse ? "learned" : assignedCourse ? "auto" : "unassigned",
-      recognitionStatus: getDocumentUnderstandingStatus(recognition, assignedCourse),
+      assignmentStatus: learnedCourse ? "learned" : assignedSubject || assignedCourse ? "auto" : "unassigned",
+      recognitionStatus: getDocumentUnderstandingStatus(recognition, assignedCourse, assignedSubject),
       documentType: documentType.type === "unsupported" ? null : documentType.type,
       documentTypeVersion: documentType.type === "unsupported" ? null : 3,
       documentTypeConfidence: documentType.confidence,
       documentTypeEvidence: documentType.evidence,
-      publicationStatus: assignedCourse ? "published" : "staged",
-      confidence: learned ? Math.round(learned.confidence * 100) : recognition.confidence,
+      publicationStatus: assignedSubject || assignedCourse ? "published" : "staged",
+      curriculumStatus: assignedSubject?.curriculumStatus === "curriculum-aligned"
+        ? "eligible"
+        : assignedSubject ? "outside-current-curriculum" : "curriculum-mapping-unavailable",
+      confidence: assignedSubject ? Math.round(assignedSubject.score * 100) : learned ? Math.round(learned.confidence * 100) : recognition.confidence,
       extraction: {
         sampledPages,
         pageTextLengths,
@@ -496,7 +525,7 @@ function Resources() {
   const [resources, setResources] = useState([]);
   const [activeTab, setActiveTab] = useState("Organized");
   const tabsRef = useRef(null);
-  const [activeCourseId, setActiveCourseId] = useState(null);
+  const [activeSubjectId, setActiveSubjectId] = useState(null);
   const [query, setQuery] = useState("");
   const [toast, setToast] = useState(null);
   const [toastClosing, setToastClosing] = useState(false);
@@ -505,8 +534,8 @@ function Resources() {
   const [uploading, setUploading] = useState(false);
   const [reanalyzingIds, setReanalyzingIds] = useState([]);
   const [pendingResources, setPendingResources] = useState([]);
-  const [pendingCourseId, setPendingCourseId] = useState("");
-  const [assigningCourse, setAssigningCourse] = useState(false);
+  const [pendingSubjectId, setPendingSubjectId] = useState("");
+  const [assigningSubject, setAssigningSubject] = useState(false);
   const [removeTarget, setRemoveTarget] = useState(null);
   const [clearAllOpen, setClearAllOpen] = useState(false);
   const [clearCountdown, setClearCountdown] = useState(3);
@@ -571,7 +600,7 @@ function Resources() {
     [offeredCourses],
   );
 
-  const suggestedCourses = offeredCourses.slice(0, 2);
+  const suggestedSubjects = RXCT_SUBJECTS.filter((subject) => subject.curriculumStatus === "curriculum-aligned").slice(0, 4);
 
   const notify = useCallback((type, message) => {
     const bell = document.querySelector('button[aria-label="Notifications"]');
@@ -662,19 +691,28 @@ function Resources() {
     }
     // IndexedDB is the source of truth for ordinary resources. Show it before
     // attempting the optional legacy-cloud reconciliation.
-    const applyCurriculumPlacement = (itemsToPlace) => itemsToPlace.map((resource) => ({
-      ...resource,
-      curriculumStatus: getCurriculumPlacement(resource, currentCurriculumIds),
-    }));
+    const applyCurriculumPlacement = (itemsToPlace) => itemsToPlace.map((resource) => {
+      const legacySubject = resource.subjectId ? getSubjectById(resource.subjectId) : getSubjectForCourseId(resource.courseId);
+      return {
+        ...resource,
+        subjectId: resource.subjectId || legacySubject?.id || null,
+        subjectName: resource.subjectName || legacySubject?.name || null,
+        subjectCurriculumStatus: resource.subjectCurriculumStatus || legacySubject?.curriculumStatus || "unresolved",
+        curriculumStatus: getCurriculumPlacement({
+          ...resource,
+          subjectId: resource.subjectId || legacySubject?.id || null,
+        }, currentCurriculumIds),
+      };
+    });
     const placedLocalItems = applyCurriculumPlacement(currentLocalItems);
     let items = placedLocalItems;
     setResources(items);
     setCourseDescriptions(descriptions);
     // Rehydrate the existing assignment queue after a refresh. Skipped items
     // are deliberately excluded so Skip keeps its established meaning.
-    const recoverableAssignments = currentLocalItems
+    const recoverableAssignments = placedLocalItems
       .filter((item) =>
-        !item.courseId &&
+        !item.subjectId && 
         item.documentType !== "past-question" &&
         item.documentType !== "uncertain" &&
         item.assignmentStatus !== "skipped" &&
@@ -682,14 +720,16 @@ function Resources() {
       )
       .map((resource) => ({
         resource,
-        suggestedCourseId: resource.suggestions?.[0]?.courseId || "",
+        suggestedSubjectId: resource.subjectSuggestions?.[0]?.subjectId || "",
       }));
     setPendingResources((current) => current.length ? current : recoverableAssignments);
     if (recoverableAssignments.length) {
-      setPendingCourseId((current) => current || recoverableAssignments[0].suggestedCourseId);
+      setPendingSubjectId((current) => current || recoverableAssignments[0].suggestedSubjectId);
     }
     await Promise.all(placedLocalItems
-      .filter((item, index) => item.curriculumStatus !== currentLocalItems[index].curriculumStatus)
+      .filter((item, index) => item.curriculumStatus !== currentLocalItems[index].curriculumStatus
+        || item.subjectId !== currentLocalItems[index].subjectId
+        || item.subjectName !== currentLocalItems[index].subjectName)
       .map((item) => saveResource(item).catch(() => {})));
     try {
       const cloud = await listCloudResources();
@@ -751,7 +791,7 @@ function Resources() {
       succeeded = true;
       notify(updated.courseId ? "success" : "info", updated.courseId
         ? `${resource.name} was analysed and organised into ${updated.course?.code || "its course"}.`
-        : `${resource.name} was re-analysed. It still needs a course assignment.`);
+        : `${resource.name} was re-analysed. It still needs a subject assignment.`);
     } catch (error) {
       notify("error", error.message || `Could not re-analyse ${resource.name}.`);
     } finally {
@@ -794,12 +834,8 @@ function Resources() {
 
     notified[outside.id] = new Date().toISOString();
     writeAccountStorage(key, notified, accountId);
-    const levelLabel = outside.course.level ? ` ${outside.course.level} Level` : " another level";
     const timer = window.setTimeout(() => {
-      notify(
-        "progress",
-        `Recognized as ${outside.course.code}${levelLabel}. Outside your current curriculum; found in All Documents.`,
-      );
+      notify("progress", `Recognized as ${outside.subjectName}. Kept as an additional academic reference outside the OAU PharmD subject structure.`);
     }, 0);
     return () => window.clearTimeout(timer);
   }, [accountId, notify, resources]);
@@ -903,25 +939,36 @@ function Resources() {
   const filteredResources = useMemo(() => resources.filter((resource) => {
     const searchable = [
       resource.name,
+      resource.subjectName,
       resource.course?.title,
-      resource.course?.code,
     ].join(" ").toLowerCase();
 
     return searchable.includes(query.toLowerCase());
   }), [query, resources]);
 
   const organizedResources = filteredResources.filter((item) =>
-    item.documentType !== "past-question" &&
-    item.courseId && ["eligible", "explicitly-included"].includes(item.curriculumStatus),
+    item.documentType !== "past-question" && Boolean(item.subjectId),
   );
   const unorganizedResources = filteredResources.filter((item) =>
-    item.documentType !== "past-question" &&
-    (!item.courseId || item.curriculumStatus === "curriculum-mapping-unavailable"),
+    item.documentType !== "past-question" && !item.subjectId,
   );
   const pastQuestionResources = filteredResources.filter((item) => item.documentType === "past-question");
-  const activeCourse = offeredCourses.find((course) => course.id === activeCourseId);
-  const courseResources = activeCourse
-    ? organizedResources.filter((item) => item.courseId === activeCourse.id)
+  const librarySubjects = [...new Map(organizedResources.map((resource) => {
+    const subject = getSubjectById(resource.subjectId) || {
+      id: resource.subjectId,
+      name: resource.subjectName || "Additional Subject",
+      curriculumStatus: resource.subjectCurriculumStatus || "external-reference",
+      aliases: [],
+    };
+    return [subject.id, subject];
+  }))].map(([, subject]) => subject).sort((a, b) => a.name.localeCompare(b.name));
+  const activeSubject = RXCT_SUBJECTS.find((subject) => subject.id === activeSubjectId)
+    || (resources.find((item) => item.subjectId === activeSubjectId)?.subjectId
+      ? getSubjectById(activeSubjectId)
+      : null);
+  const courseResources = activeSubject
+    ? organizedResources.filter((item) => item.subjectId === activeSubject.id
+      || (!item.subjectId && getSubjectForCourseId(item.courseId)?.id === activeSubject.id))
     : [];
 
   const lastResource = useMemo(() => resources
@@ -1024,7 +1071,7 @@ function Resources() {
           await renameDuplicateResource(accountId, duplicate, item.name);
         },
         buildResource: (item, contentHash, status) => buildImportedResource(item, contentHash, accountId, status, "local"),
-        understandBatch: async (entries, signal, { onLocalReady } = {}) => {
+        understandBatch: async (entries, signal, { onLocalReady, onProgress } = {}) => {
           if (!hasGeminiConsent(accountId)) return new Map();
           const visualCandidates = [];
           const localContexts = new Map();
@@ -1160,12 +1207,12 @@ function Resources() {
           understandImportedResource(resource, pdfBytes, accountId, user, onDocumentProgress, signal, batchResult),
       });
 
-      const newlyCoursePending = batch.resources
-        .filter((resource) => !resource.courseId && resource.documentType !== "past-question" && resource.assignmentStatus !== "skipped")
-        .map((resource) => ({ resource, suggestedCourseId: resource.suggestions?.[0]?.courseId || "" }));
-      if (newlyCoursePending.length) {
-        setPendingResources((current) => [...current, ...newlyCoursePending]);
-        setPendingCourseId((current) => current || newlyCoursePending[0].suggestedCourseId);
+      const newlySubjectPending = batch.resources
+        .filter((resource) => !resource.subjectId &&  resource.documentType !== "past-question" && resource.assignmentStatus !== "skipped")
+        .map((resource) => ({ resource, suggestedSubjectId: resource.subjectSuggestions?.[0]?.subjectId || "" }));
+      if (newlySubjectPending.length) {
+        setPendingResources((current) => [...current, ...newlySubjectPending]);
+        setPendingSubjectId((current) => current || newlySubjectPending[0].suggestedSubjectId);
       }
 
       await refresh();
@@ -1219,57 +1266,42 @@ function Resources() {
     }
   };
    
-  const assignResource = async (resource, courseId) => {
-    const course = OAU_PHARMD_COURSES.find((item) => item.id === courseId);
-    if (!course || !accountId || assigningCourse) return;
+  const assignResource = async (resource, subjectId) => {
+    const subject = getSubjectById(subjectId);
+    if (!subject || !accountId || assigningSubject) return;
 
-    setAssigningCourse(true);
-
+    setAssigningSubject(true);
     try {
       const updatedResource = {
         ...resource,
-        courseId,
-        course,
+        subjectId: subject.id,
+        subjectName: subject.name,
+        subjectCurriculumStatus: subject.curriculumStatus,
+        subjectConfidence: 100,
+        // Clear the old course as a primary assignment. The subject may still
+        // be related to one or more curriculum courses in taxonomy metadata.
+        courseId: null,
+        course: null,
         assignmentStatus: "manual",
         recognitionStatus: "classified",
         publicationStatus: "published",
+        curriculumStatus: subject.curriculumStatus === "curriculum-aligned"
+          ? "eligible" : "outside-current-curriculum",
         updatedAt: new Date().toISOString(),
       };
       await saveResource(updatedResource);
-      if (resource.cloudItemId) {
-        await updateCloudResource(resource.cloudItemId, {
-          course_id: courseId,
-          assignment_status: "manual",
-        });
-      }
-
-      rememberCorrection(
-        accountId,
-        resource.fingerprint,
-        courseId,
-        resource.text || "",
-        {
-          previousCourseId: resource.courseId || null,
-          previousConfidence: resource.confidence || null,
-          evidenceLevel:
-            resource.assignmentStatus === "auto" || resource.assignmentStatus === "learned"
-              ? "strong"
-              : "weak",
-        },
-      );
-
       await refresh();
       setPendingResources((current) => current.slice(1));
-      setPendingCourseId(pendingResources[1]?.suggestedCourseId || "");
-      notify("success", `Assigned to ${course.code}. RxCT will use this correction for similar documents.`);
+      setPendingSubjectId(pendingResources[1]?.suggestedSubjectId || "");
+      notify("success", `Organized under ${subject.name}.`);
     } catch (saveError) {
-      notify("error", saveError.message || "Could not save that course assignment.");
+      notify("error", saveError.message || "Could not save that subject assignment.");
     } finally {
-      setAssigningCourse(false);
+      setAssigningSubject(false);
     }
   };
 
-  const skipCourseAssignment = async () => {
+  const skipSubjectAssignment = async () => {
     if (!pendingResource) return;
     const skippedName = pendingResource.name;
     try {
@@ -1285,11 +1317,11 @@ function Resources() {
       return;
     }
     setPendingResources((current) => current.slice(1));
-    setPendingCourseId(pendingResources[1]?.suggestedCourseId || "");
+    setPendingSubjectId(pendingResources[1]?.suggestedSubjectId || "");
     notify("success", `${skippedName} remains in Unorganized. You can assign it later.`);
   };
 
-  const skipAllCourseAssignments = async () => {
+  const skipAllSubjectAssignments = async () => {
     const count = pendingResources.length;
     try {
       await Promise.all(pendingResources.map(({ resource }) => saveResource({
@@ -1304,7 +1336,7 @@ function Resources() {
       return;
     }
     setPendingResources([]);
-    setPendingCourseId("");
+    setPendingSubjectId("");
     notify("success", `${count} document${count === 1 ? "" : "s"} left in Unorganized. You can assign them later.`);
   };
 
@@ -1839,8 +1871,8 @@ if (controller.signal.aborted) return;
         importedCount = batch.imported;
         failedFiles.push(...batch.failures.map(({ item, error }) => `${item.name}: ${error.message || "could not be imported"}`));
         unassignedResources.push(...batch.resources
-          .filter((resource) => !resource.courseId && resource.documentType !== "past-question" && resource.documentType !== "uncertain")
-          .map((resource) => ({ resource, suggestedCourseId: resource.suggestions?.[0]?.courseId || "" })));
+          .filter((resource) => !resource.subjectId &&  resource.documentType !== "past-question" && resource.documentType !== "uncertain")
+          .map((resource) => ({ resource, suggestedSubjectId: resource.subjectSuggestions?.[0]?.subjectId || "" })));
 
         await completeBackgroundJob(accountId, job.id, {
           processedItems: importedCount,
@@ -1910,15 +1942,15 @@ if (controller.signal.aborted) return;
       importedCount = batch.imported;
       failedFiles.push(...batch.failures.map(({ item, error }) => `${item.name}: ${error.message || "could not be imported"}`));
       unassignedResources.push(...batch.resources
-        .filter((resource) => !resource.courseId && resource.documentType !== "past-question" && resource.documentType !== "uncertain")
-        .map((resource) => ({ resource, suggestedCourseId: resource.suggestions?.[0]?.courseId || "" })));
+        .filter((resource) => !resource.subjectId &&  resource.documentType !== "past-question" && resource.documentType !== "uncertain")
+        .map((resource) => ({ resource, suggestedSubjectId: resource.subjectSuggestions?.[0]?.subjectId || "" })));
 
       await refresh();
 
       if (unassignedResources.length) {
         setPendingResources((current) => {
           if (!current.length) {
-            setPendingCourseId(unassignedResources[0].suggestedCourseId);
+            setPendingSubjectId(unassignedResources[0].suggestedSubjectId);
           }
           return [...current, ...unassignedResources];
         });
@@ -2052,16 +2084,12 @@ if (controller.signal.aborted) return;
           <span className={styles.heroLabel}>
             <i className="fa-solid fa-book-open" /> SUGGESTIONS
           </span>
-          {suggestedCourses.length ? suggestedCourses.map((course) => (
-            <div className={styles.courseSuggestion} key={course.id}>
-              <strong>{course.code}</strong>
-              <small>{course.title}</small>
+          {suggestedSubjects.map((subject) => (
+            <div className={styles.courseSuggestion} key={subject.id}>
+              <strong>{subject.name}</strong>
+              <small>OAU PharmD curriculum</small>
             </div>
-          )) : (
-            <p className={styles.noSuggestions}>
-              Course suggestions will appear here.
-            </p>
-          )}
+          ))}
         </div>
       </section>
 
@@ -2111,7 +2139,7 @@ if (controller.signal.aborted) return;
               className={activeTab === tab ? styles.activeTab : ""}
               onClick={() => {
                 setActiveTab(tab);
-                setActiveCourseId(null);
+                setActiveSubjectId(null);
               }}
               role="tab"
               aria-selected={activeTab === tab}
@@ -2124,66 +2152,52 @@ if (controller.signal.aborted) return;
 
         <div className={`${styles.libraryContent} libraryContentRoot`}>
           {activeTab === "Coverage" ? (
-            <CourseCoverage
+            <SubjectCoverage
               courses={offeredCourses}
               resources={organizedResources}
               onOpen={openResource}
             />
-          ) : activeTab === "Organized" && activeCourse ? (
-            <CourseFolder
-              key={`${accountId}:${activeCourse.id}`}
+          ) : activeTab === "Organized" && activeSubject ? (
+            <SubjectFolder
+              key={`${accountId}:${activeSubject.id}`}
               accountId={accountId}
-              course={activeCourse}
+              subject={activeSubject}
               resources={courseResources}
-              description={courseDescriptions[activeCourse.id] || ""}
-              onBack={() => setActiveCourseId(null)}
+              description={courseDescriptions[activeSubject.id] || ""}
+              onBack={() => setActiveSubjectId(null)}
               onSaveDescription={saveDescription}
               onOpen={openResource}
               onAssign={assignResource}
               onDelete={deleteResource}
             />
           ) : activeTab === "Organized" ? (
-            offeredCourses.length ? (
+            organizedResources.length ? (
               <div className="resourceCourseGrid">
-                {[...offeredCourses].sort((a, b) =>
-                  String(a.code || "").localeCompare(String(b.code || ""), undefined, {
-                    numeric: true,
-                    sensitivity: "base",
-                  })
-                ).map((course) => {
-                  const count = organizedResources.filter(
-                    (resource) => resource.courseId === course.id,
-                  ).length;
-
-                  return (
-                    <button
-                      type="button"
-                      className="resourceCourseTile"
-                      key={course.id}
-                      onClick={() => setActiveCourseId(course.id)}
-                    >
-                      <span className="resourceFolderIcon"><i className="fa-regular fa-folder" /></span>
-                      <span className="resourceCourseText">
-                        <strong>{course.code}</strong>
-                        <span>{course.title}</span>
-                        {courseDescriptions[course.id] && (
-                          <small>{courseDescriptions[course.id]}</small>
-                        )}
-                      </span>
-                      <span className="resourceCourseCount">
-                        {count} {count === 1 ? "resource" : "resources"}
-                      </span>
-                      <i className="fa-solid fa-chevron-right resourceCourseArrow" />
-                    </button>
-                  );
-                })}
+                {librarySubjects.map((subject) => {
+                    const count = organizedResources.filter((resource) =>
+                      resource.subjectId === subject.id
+                      || (!resource.subjectId && getSubjectForCourseId(resource.courseId)?.id === subject.id),
+                    ).length;
+                    return (
+                      <button type="button" className="resourceCourseTile" key={subject.id} onClick={() => setActiveSubjectId(subject.id)}>
+                        <span className="resourceFolderIcon"><i className="fa-regular fa-folder" /></span>
+                        <span className="resourceCourseText">
+                          <strong>{subject.name}</strong>
+                          <span>{subject.curriculumStatus === "curriculum-aligned" ? "OAU PharmD curriculum" : "Additional academic reference"}</span>
+                          {courseDescriptions[subject.id] && <small>{courseDescriptions[subject.id]}</small>}
+                        </span>
+                        <span className="resourceCourseCount">{count} {count === 1 ? "document" : "documents"}</span>
+                        <i className="fa-solid fa-chevron-right resourceCourseArrow" />
+                      </button>
+                    );
+                  })}
               </div>
             ) : (
               <div className={styles.empty}>
                 <div className={styles.emptyIcon}><i className="fa-regular fa-folder-open" /></div>
                 <div>
-                  <h3>No courses selected yet</h3>
-                  <p>Choose your courses in your academic profile to create your course folders.</p>
+                  <h3>Your subject library is ready</h3>
+                  <p>Upload a document and RxCT will organize it by what it teaches—not by a course code.</p>
                 </div>
               </div>
             )
@@ -2191,7 +2205,7 @@ if (controller.signal.aborted) return;
             <ResourceList
               resources={unorganizedResources}
               emptyTitle="Nothing needs organizing"
-              emptyText="New documents that need a course decision will appear here."
+              emptyText="New documents that need a subject decision will appear here."
               onOpen={openResource}
               onAssign={assignResource}
               onDelete={deleteResource}
@@ -2314,16 +2328,16 @@ if (controller.signal.aborted) return;
       )}
 
       {pendingResource && (
-        <CoursePrompt
+        <SubjectPrompt
           resource={pendingResource}
-          selectedCourseId={pendingCourseId}
-          setSelectedCourseId={setPendingCourseId}
-          suggestions={pendingResource.suggestions || []}
+          selectedSubjectId={pendingSubjectId}
+          setSelectedSubjectId={setPendingSubjectId}
+          suggestions={pendingResource.subjectSuggestions || []}
           queueCount={pendingResources.length}
-          assigningCourse={assigningCourse}
-          onAssign={() => assignResource(pendingResource, pendingCourseId)}
-          onSkip={skipCourseAssignment}
-          onSkipAll={skipAllCourseAssignments}
+          assigningSubject={assigningSubject}
+          onAssign={() => assignResource(pendingResource, pendingSubjectId)}
+          onSkip={skipSubjectAssignment}
+          onSkipAll={skipAllSubjectAssignments}
         />
       )}
 
@@ -2544,9 +2558,9 @@ function ResourceList({ resources, emptyTitle, emptyText, onOpen, onAssign, onDe
   );
 }
 
-function CourseFolder({ accountId, course, resources, description, onBack, onSaveDescription, onOpen, onAssign, onDelete }) {
+function SubjectFolder({ accountId, subject, resources, description, onBack, onSaveDescription, onOpen, onAssign, onDelete }) {
   const [draft, setDraft] = useState(description);
-  const [tasks, setTasks] = useState(() => getStudyTasks(accountId, course.id));
+  const [tasks, setTasks] = useState(() => getStudyTasks(accountId, subject.id));
   const [actionTaskId, setActionTaskId] = useState(null);
   const [editingTaskId, setEditingTaskId] = useState(null);
   const [editDraft, setEditDraft] = useState("");
@@ -2556,7 +2570,7 @@ function CourseFolder({ accountId, course, resources, description, onBack, onSav
 
   const finishBrainTask = (taskId) => {
     try {
-      setTasks(completeStudyTask(accountId, course.id, taskId));
+      setTasks(completeStudyTask(accountId, subject.id, taskId));
     } catch (error) {
       console.error("Could not update reminder:", error);
     }
@@ -2565,7 +2579,7 @@ function CourseFolder({ accountId, course, resources, description, onBack, onSav
   const removeBrainTask = () => {
     if (!pendingDeleteTaskId) return;
     try {
-      setTasks(deleteStudyTask(accountId, course.id, pendingDeleteTaskId));
+      setTasks(deleteStudyTask(accountId, subject.id, pendingDeleteTaskId));
       setPendingDeleteTaskId(null);
       setActionTaskId(null);
       setTaskMessage("");
@@ -2603,7 +2617,7 @@ function CourseFolder({ accountId, course, resources, description, onBack, onSav
         completed: task.completed,
       };
 
-      setTasks(saveStudyTask(accountId, course.id, updatedTask));
+      setTasks(saveStudyTask(accountId, subject.id, updatedTask));
       setEditingTaskId(null);
       setEditDraft("");
       setActionTaskId(null);
@@ -2616,36 +2630,36 @@ function CourseFolder({ accountId, course, resources, description, onBack, onSav
   return (
     <section className="resourceCourseFolder">
       <button type="button" className="resourceBackButton" onClick={onBack}>
-        <i className="fa-solid fa-arrow-left" /> All courses
+        <i className="fa-solid fa-arrow-left" /> All subjects
       </button>
       <div className="resourceFolderHeading">
         <span className="resourceFolderIcon"><i className="fa-regular fa-folder-open" /></span>
-        <div><strong>{course.code}</strong><h3>{course.title}</h3></div>
-        <span>{resources.length} {resources.length === 1 ? "resource" : "resources"}</span>
+        <div><strong>{subject.curriculumStatus === "curriculum-aligned" ? "OAU PHARMD" : "REFERENCE SUBJECT"}</strong><h3>{subject.name}</h3></div>
+        <span>{resources.length} {resources.length === 1 ? "document" : "documents"}</span>
       </div>
       <section className="resourceUsefulPanel">
       <form
         className="resourceDescriptionForm"
         onSubmit={(event) => {
           event.preventDefault();
-          onSaveDescription(course.id, draft);
+          onSaveDescription(subject.id, draft);
 
           try {
             const interpreted = interpretStudyIntent(draft);
             if (interpreted) {
-              setTasks([...saveStudyTask(accountId, course.id, interpreted)]);
+              setTasks([...saveStudyTask(accountId, subject.id, interpreted)]);
             }
           } catch (error) {
-            console.error("Could not interpret course information:", error);
+            console.error("Could not interpret subject information:", error);
           }
         }}
       >
-        <label htmlFor={`course-description-${course.id}`}>Useful info <span>Optional · visible only in your library</span></label>
+        <label htmlFor={`subject-description-${subject.id}`}>Useful info <span>Optional · visible only in your library</span></label>
         <input
-          id={`course-description-${course.id}`}
+          id={`subject-description-${subject.id}`}
           value={draft}
           onChange={(event) => setDraft(event.target.value.slice(0, 160))}
-          placeholder="Add a short reminder about this course"
+          placeholder="Add a short reminder about this subject"
           maxLength={160}
         />
         <button type="submit">Save</button>
@@ -2736,7 +2750,7 @@ function CourseFolder({ accountId, course, resources, description, onBack, onSav
             >
               <span className="resourceConfirmIcon"><i className="fa-regular fa-trash-can" /></span>
               <h4 id="resource-confirm-title">Delete this reminder?</h4>
-              <p>This reminder will be permanently removed from this course.</p>
+              <p>This reminder will be permanently removed from this subject.</p>
               <div className="resourceConfirmActions">
                 <button type="button" onClick={() => setPendingDeleteTaskId(null)}>Cancel</button>
                 <button type="button" className="isDanger" onClick={removeBrainTask}>Delete reminder</button>
@@ -2747,8 +2761,8 @@ function CourseFolder({ accountId, course, resources, description, onBack, onSav
       </section>
       <ResourceList
         resources={resources}
-        emptyTitle="No documents in this course yet"
-        emptyText="Upload a PDF and assign it to this course."
+        emptyTitle="No documents in this subject yet"
+        emptyText="Upload a PDF and assign it to this subject."
         onOpen={onOpen}
         onAssign={onAssign}
         onDelete={onDelete}
@@ -2757,66 +2771,48 @@ function CourseFolder({ accountId, course, resources, description, onBack, onSav
   );
 }
 
-function CoursePrompt({ resource, selectedCourseId, setSelectedCourseId, suggestions, queueCount, assigningCourse, onAssign, onSkip, onSkipAll }) {
+function SubjectPrompt({ resource, selectedSubjectId, setSelectedSubjectId, suggestions, queueCount, assigningSubject, onAssign, onSkip, onSkipAll }) {
+  const suggested = suggestions
+    .map((item) => getSubjectById(item.subjectId))
+    .filter(Boolean);
   return (
     <div className={styles.modalBackdrop}>
-      <section className={`${styles.modal} resourceCoursePrompt`} role="dialog" aria-modal="true" aria-labelledby="course-prompt-title">
+      <section className={`${styles.modal} resourceSubjectPrompt`} role="dialog" aria-modal="true" aria-labelledby="subject-prompt-title">
         <div className={styles.modalHeader}>
           <div>
-            <span className={styles.sectionKicker}>COURSE ORGANIZATION · {queueCount} UNASSIGNED</span>
-            <h2 id="course-prompt-title">Where should this go?</h2>
+            <span className={styles.sectionKicker}>LIBRARY ORGANIZATION · {queueCount} NEED REVIEW</span>
+            <h2 id="subject-prompt-title">Which subject is this about?</h2>
           </div>
           <span className="resourcePromptFile"><i className="fa-regular fa-file-pdf" /></span>
         </div>
         <p className={styles.modalIntro}>
-          <strong>{resource.name}</strong> has been saved. RxCT couldn't identify its course confidently, so choose one below.
+          <strong>{resource.name}</strong> is safely saved. RxCT couldn't identify its subject confidently. Choose the closest subject; it doesn't have to be an official course title.
         </p>
-        {suggestions.length > 0 && (
+        {suggested.length > 0 && (
           <div className="resourceSuggestionList">
-            <span>Possible matches</span>
-            {suggestions.slice(0, 3).map((suggestion) => {
-              const course = OAU_PHARMD_COURSES.find((item) => item.id === suggestion.courseId);
-              if (!course) return null;
+            <span>Suggested subjects</span>
+            {suggested.slice(0, 4).map((subject) => {
+              const score = suggestions.find((item) => item.subjectId === subject.id)?.score || 0;
               return (
-                <button
-                  type="button"
-                  key={course.id}
-                  className={selectedCourseId === course.id ? "selected" : ""}
-                  onClick={() => setSelectedCourseId(course.id)}
-                >
-                  <span><strong>{course.code}</strong><small>{course.title}</small></span>
-                  <em>{formatConfidence(suggestion.score * 100)}</em>
+                <button type="button" key={subject.id} className={selectedSubjectId === subject.id ? "selected" : ""} onClick={() => setSelectedSubjectId(subject.id)}>
+                  <span><strong>{subject.name}</strong><small>{subject.curriculumStatus === "curriculum-aligned" ? "OAU PharmD curriculum area" : "Additional academic reference"}</small></span>
+                  <em>{Math.round(score * 100)}%</em>
                 </button>
               );
             })}
           </div>
         )}
-        <label className="resourceCourseSelectLabel" htmlFor="resource-course-select">Choose course</label>
-        <select
-          id="resource-course-select"
-          value={selectedCourseId}
-          disabled={assigningCourse}
-          onChange={(event) => setSelectedCourseId(event.target.value)}
-        >
-          <option value="">Select a course…</option>
-          {OAU_PHARMD_COURSES.map((course) => (
-            <option value={course.id} key={course.id}>
-              {course.code} · {course.title}
-            </option>
-          ))}
+        <label className="resourceCourseSelectLabel" htmlFor="resource-subject-select">Choose subject</label>
+        <select id="resource-subject-select" value={selectedSubjectId} disabled={assigningSubject} onChange={(event) => setSelectedSubjectId(event.target.value)}>
+          <option value="">Select a subject…</option>
+          {RXCT_SUBJECTS.map((subject) => <option value={subject.id} key={subject.id}>{subject.name}{subject.curriculumStatus === "external-reference" ? " · Reference" : ""}</option>)}
         </select>
         <div className={styles.modalActions}>
-          <button type="button" className={styles.secondaryButton} onClick={onSkip}>Skip this</button>
-          <button type="button" className={styles.secondaryButton} onClick={onSkipAll}>Skip all</button>
-          <button
-            type="button"
-            className={styles.primaryAction}
-            disabled={!selectedCourseId || assigningCourse}
-            aria-busy={assigningCourse}
-            onClick={onAssign}
-          >
-            {assigningCourse && <i className="fa-solid fa-spinner fa-spin" aria-hidden="true" />}
-            {assigningCourse ? " Assigning…" : "Assign course"}
+          <button type="button" className={styles.secondaryButton} onClick={onSkip}>Not now</button>
+          <button type="button" className={styles.secondaryButton} onClick={onSkipAll}>Skip remaining</button>
+          <button type="button" className={styles.primaryAction} disabled={!selectedSubjectId || assigningSubject} aria-busy={assigningSubject} onClick={onAssign}>
+            {assigningSubject && <i className="fa-solid fa-spinner fa-spin" aria-hidden="true" />}
+            {assigningSubject ? " Saving…" : "Organize"}
           </button>
         </div>
       </section>
@@ -2824,347 +2820,135 @@ function CoursePrompt({ resource, selectedCourseId, setSelectedCourseId, suggest
   );
 }
 
-function CourseCoverage({ courses, resources, onOpen }) {
+function SubjectCoverage({ resources, onOpen }) {
   const [expanded, setExpanded] = useState(null);
-
+  const subjects = [...new Map(resources.filter((resource) => resource.subjectId).map((resource) => {
+    const subject = getSubjectById(resource.subjectId) || {
+      id: resource.subjectId,
+      name: resource.subjectName || "Additional Subject",
+      curriculumStatus: resource.subjectCurriculumStatus || "external-reference",
+    };
+    return [subject.id, subject];
+  }))].map(([, subject]) => subject).sort((a, b) => a.name.localeCompare(b.name));
   return (
     <div className={styles.coverageList}>
-      {courses.length ? [...courses].sort((a, b) =>
-        String(a.code || "").localeCompare(String(b.code || ""), undefined, {
-          numeric: true,
-          sensitivity: "base",
-        })
-      ).map((course) => {
-        const items = resources.filter((resource) => resource.courseId === course.id);
-        const isOpen = expanded === course.id;
-
+      {subjects.length ? subjects.map((subject) => {
+        const items = resources.filter((resource) => resource.subjectId === subject.id
+          || (!resource.subjectId && getSubjectForCourseId(resource.courseId)?.id === subject.id));
+        const isOpen = expanded === subject.id;
         return (
-          <div className={styles.coverageCourse} key={course.id}>
-            <button
-              type="button"
-              className={styles.coverageRow}
-              onClick={() => setExpanded(isOpen ? null : course.id)}
-            >
+          <div className={styles.coverageCourse} key={subject.id}>
+            <button type="button" className={styles.coverageRow} onClick={() => setExpanded(isOpen ? null : subject.id)}>
               <span className={items.length ? styles.coverageDotReady : styles.coverageDot} />
-              <div><strong>{course.code}</strong><span>{course.title}</span></div>
-              <em>{items.length ? `${items.length} document${items.length === 1 ? "" : "s"}` : "No document yet"}</em>
+              <div><strong>{subject.name}</strong><span>{subject.curriculumStatus === "curriculum-aligned" ? "OAU PharmD curriculum" : "Additional reference"}</span></div>
+              <em>{items.length} {items.length === 1 ? "document" : "documents"}</em>
               <i className={`fa-solid fa-chevron-${isOpen ? "up" : "down"}`} />
             </button>
-            {isOpen && (
-              <div className={styles.coverageDocuments}>
-                {items.length ? items.map((resource) => (
-                  <button type="button" key={resource.id} onClick={() => onOpen(resource)}>
-                    <i className="fa-regular fa-file-pdf" /> {resource.name}
-                  </button>
-                )) : <p>No resources assigned to this course yet.</p>}
-              </div>
-            )}
+            {isOpen && <div className={styles.coverageDocuments}>{items.map((resource) => (
+              <button type="button" key={resource.id} onClick={() => onOpen(resource)}><i className="fa-regular fa-file-pdf" /> {resource.name}</button>
+            ))}</div>}
           </div>
         );
-      }) : (
-        <div className={styles.empty}>
-          <h3>No profile courses found</h3>
-          <p>Select courses in your academic profile to see coverage.</p>
-        </div>
-      )}
+      }) : <div className={styles.empty}><h3>No subjects organized yet</h3><p>As you add materials, RxCT will build your subject library here.</p></div>}
     </div>
   );
 }
 
 function ResourceCard({ resource, onOpen, onAssign, onDelete, onReanalyse, reanalyzing = false }) {
-  const [courseId, setCourseId] = useState(
-    resource.courseId || resource.suggestions?.[0]?.courseId || "",
+  const [subjectId, setSubjectId] = useState(
+    resource.subjectId || resource.subjectSuggestions?.[0]?.subjectId || getSubjectForCourseId(resource.courseId)?.id || "",
   );
   const [assignmentOpen, setAssignmentOpen] = useState(false);
-  const [courseSearch, setCourseSearch] = useState("");
+  const [subjectSearch, setSubjectSearch] = useState("");
   const assignmentRef = useRef(null);
 
   useEffect(() => {
     if (!assignmentOpen) return;
-
     const handleOutsideTap = (event) => {
-      if (!assignmentRef.current?.contains(event.target)) {
-        setAssignmentOpen(false);
-      }
+      if (!assignmentRef.current?.contains(event.target)) setAssignmentOpen(false);
     };
-
     document.addEventListener("pointerdown", handleOutsideTap);
     return () => document.removeEventListener("pointerdown", handleOutsideTap);
   }, [assignmentOpen]);
 
-  const suggestions = resource.suggestions || [];
-  const normalizedCourseSearch = courseSearch.trim().toLowerCase();
-
-  const matchesCourse = (course) =>
-    `${course.code} ${course.title}`.toLowerCase().includes(normalizedCourseSearch);
-
-  const suggestedCourses = suggestions
-    .map((suggestion) =>
-      OAU_PHARMD_COURSES.find((course) => course.id === suggestion.courseId)
-    )
-    .filter((course, index, list) =>
-      course && matchesCourse(course) &&
-      list.findIndex((item) => item?.id === course.id) === index
-    );
-
-  const suggestedCourseIds = new Set(
-    suggestedCourses.map((course) => course.id)
-  );
-
-  const otherCourses = OAU_PHARMD_COURSES.filter(
-    (course) => !suggestedCourseIds.has(course.id) && matchesCourse(course)
-  );
-
-  const selectedCourse = OAU_PHARMD_COURSES.find(
-    (course) => course.id === courseId
-  );
-
+  const suggestions = resource.subjectSuggestions || [];
+  const normalizedSearch = subjectSearch.trim().toLowerCase();
+  const matchesSubject = (subject) => `${subject.name} ${subject.aliases.join(" ")}`.toLowerCase().includes(normalizedSearch);
+  const suggestedSubjects = suggestions
+    .map((suggestion) => getSubjectById(suggestion.subjectId))
+    .filter((subject, index, list) => subject && matchesSubject(subject) && list.findIndex((item) => item?.id === subject.id) === index);
+  const suggestedIds = new Set(suggestedSubjects.map((subject) => subject.id));
+  const otherSubjects = RXCT_SUBJECTS.filter((subject) => !suggestedIds.has(subject.id) && matchesSubject(subject));
+  const selectedSubject = getSubjectById(subjectId);
+  const currentSubject = getSubjectById(resource.subjectId) || getSubjectForCourseId(resource.courseId);
   const hasDriveSource = Boolean(resource.driveUrl);
-  const hasOpenSource = Boolean(
-    resource.blob || resource.cloudItemId || hasDriveSource,
-  );
+  const hasOpenSource = Boolean(resource.blob || resource.cloudItemId || hasDriveSource);
 
   return (
     <article className={styles.resourceCard}>
-      <span className={`${styles.resourceIcon} ${resource.courseId ? styles.green : styles.orange}`}>
-        <i className="fa-solid fa-file-pdf" />
-      </span>
+      <span className={`${styles.resourceIcon} ${currentSubject ? styles.green : styles.orange}`}><i className="fa-solid fa-file-pdf" /></span>
       <div className={styles.cardBody}>
         <div className={styles.cardTop}>
-          <span className={styles.fileType}>PDF · {resource.pageCount || "?"} pages</span>
-          <span className={styles.cardUpdated}>
-            <i className={`fa-solid ${
-              hasDriveSource
-                ? "fa-cloud"
-                : resource.cloudItemId
-                  ? "fa-cloud"
-                  : "fa-hard-drive"
-            }`} />
-            {hasDriveSource
-              ? "Google Drive"
-              : resource.cloudItemId
-                ? "Cloud saved"
-                : "Local only"}
-          </span>
+          <span className={styles.fileType}>{String(resource.mimeType || "application/pdf").includes("pdf") ? "PDF" : (resource.name.split(".").pop() || "FILE").toUpperCase()} · {resource.pageCount || "?"} pages</span>
+          <span className={styles.cardUpdated}><i className={`fa-solid ${hasDriveSource || resource.cloudItemId ? "fa-cloud" : "fa-hard-drive"}`} />{hasDriveSource ? "Google Drive" : resource.cloudItemId ? "Cloud saved" : "Local only"}</span>
         </div>
-
         <h4>{resource.name}</h4>
         <p>
           {resource.documentType === "past-question"
             ? <><i className="fa-solid fa-clipboard-question" /> Past Questions</>
-            : resource.course
-            ? <><i className="fa-solid fa-layer-group" /> {resource.course.code} · {resource.course.title}</>
-            : "Needs a course assignment"}
+            : currentSubject
+              ? <><i className="fa-solid fa-layer-group" /> {currentSubject.name}</>
+              : "Needs a subject"}
         </p>
-        {resource.curriculumStatus === "outside-current-curriculum" && (
-          <small className={styles.cardUpdated}>Outside current curriculum · All Documents</small>
-        )}
-        {resource.curriculumStatus === "curriculum-mapping-unavailable" && resource.courseId && (
-          <small className={styles.cardUpdated}>Curriculum placement unavailable · All Documents</small>
-        )}
-
-        {resource.processingError && (
-          <small className={styles.cardUpdated} role="status">
-            Analysis needs retry: {resource.processingError}
-          </small>
-        )}
+        {currentSubject && <small className={styles.cardUpdated}>{currentSubject.curriculumStatus === "curriculum-aligned" ? "Aligned with OAU PharmD curriculum" : "Additional academic reference · Not a standalone curriculum subject"}</small>}
+        {resource.processingError && <small className={styles.cardUpdated} role="status">Analysis needs retry: {resource.processingError}</small>}
         <div className={styles.cardActions}>
-          {onReanalyse && resource.blob && (
-            <button
-              className={styles.openButton}
-              type="button"
-              disabled={reanalyzing}
-              onClick={() => onReanalyse(resource)}
-            >
-              <i className={`fa-solid ${reanalyzing ? "fa-spinner fa-spin" : "fa-rotate"}`} />
-              {reanalyzing ? "Analysing…" : "Retry analysis"}
-            </button>
-          )}
-          <button
-            className={styles.openButton}
-            type="button"
-            disabled={!hasOpenSource}
-            onClick={() => onOpen(resource)}
-          >
-            <i className="fa-solid fa-file-arrow-up" />
-            {hasOpenSource ? "Open document" : "Source unavailable"}
-          </button>
-          <button
-            className={styles.deleteButton}
-            type="button"
-            onClick={() => onDelete(resource)}
-          >
-            <i className="fa-solid fa-trash" /> Remove
-          </button>
+          {onReanalyse && resource.blob && <button className={styles.openButton} type="button" disabled={reanalyzing} onClick={() => onReanalyse(resource)}><i className={`fa-solid ${reanalyzing ? "fa-spinner fa-spin" : "fa-rotate"}`} />{reanalyzing ? "Analysing…" : "Retry analysis"}</button>}
+          <button className={styles.openButton} type="button" disabled={!hasOpenSource} onClick={() => onOpen(resource)}><i className="fa-solid fa-file-arrow-up" />{hasOpenSource ? "Open document" : "Source unavailable"}</button>
+          <button className={styles.deleteButton} type="button" onClick={() => onDelete(resource)}><i className="fa-solid fa-trash" /> Remove</button>
         </div>
-
         {resource.documentType !== "past-question" && <div className={styles.assignment} ref={assignmentRef}>
-          <button
-            className={styles.assignmentTrigger}
-            type="button"
-            aria-expanded={assignmentOpen}
-            onClick={() => {
-              setCourseSearch("");
-              setAssignmentOpen(true);
-            }}
-          >
-            <span>{resource.courseId ? "Change course" : "Assign a course"}</span>
-            <i className="fa-solid fa-chevron-down" aria-hidden="true" />
+          <button className={styles.assignmentTrigger} type="button" aria-expanded={assignmentOpen} onClick={() => { setSubjectSearch(""); setAssignmentOpen(true); }}>
+            <span>{currentSubject ? "Change subject" : "Choose subject"}</span><i className="fa-solid fa-chevron-down" aria-hidden="true" />
           </button>
-
-          {assignmentOpen && (
-            <div
-              className={`${styles.modalBackdrop} ${styles.courseAssignmentBackdrop}`}
-              onClick={(event) => {
-                if (event.target === event.currentTarget) {
-                  setAssignmentOpen(false);
-                  setCourseSearch("");
-                }
-              }}
-            >
-              <section
-                className={`${styles.modal} ${styles.courseAssignmentModal}`}
-                role="dialog"
-                aria-modal="true"
-                aria-labelledby={`course-assignment-title-${resource.id}`}
-              >
-                <div className={styles.modalHeader}>
-                  <div>
-                    <span className={styles.sectionKicker}>RESOURCE ORGANIZATION</span>
-                    <h2 id={`course-assignment-title-${resource.id}`}>
-                      {resource.courseId ? "Change course" : "Assign a course"}
-                    </h2>
-                  </div>
-                  <button
-                    type="button"
-                    className={styles.closeButton}
-                    onClick={() => {
-                      setAssignmentOpen(false);
-                      setCourseSearch("");
-                    }}
-                    aria-label="Close course picker"
-                  >
-                    <i className="fa-solid fa-xmark" />
-                  </button>
-                </div>
-
-                <p className={styles.modalIntro}>
-                  Choose the course for <strong>{resource.name}</strong>.
-                </p>
-
-                <div className={styles.coursePicker}>
-                  <label className={styles.coursePickerSearch}>
-                    <i className="fa-solid fa-magnifying-glass" />
-                    <input
-                      type="search"
-                      value={courseSearch}
-                      onChange={(event) => setCourseSearch(event.target.value)}
-                      placeholder="Search course code or title"
-                      aria-label={`Search courses for ${resource.name}`}
-                    />
-                  </label>
-
-                  <div className={styles.coursePickerList}>
-                    {suggestedCourses.length > 0 && (
-                      <div className={styles.coursePickerGroup}>
-                        <span className={styles.coursePickerHeading}>
-                          Suggested for this document
-                        </span>
-
-                        {suggestedCourses.map((course) => {
-                          const suggestion = suggestions.find(
-                            (item) => item.courseId === course.id
-                          );
-
-                          return (
-                          <button
-                            type="button"
-                            key={`suggested-${course.id}`}
-                            className={`${styles.coursePickerOption} ${
-                              courseId === course.id ? styles.coursePickerSelected : ""
-                            }`}
-                            aria-pressed={courseId === course.id}
-                            onClick={() => setCourseId(course.id)}
-                          >
-                            <span>
-                              <strong>{course.code}</strong>
-                              <small>{course.title}</small>
-                            </span>
-                            <span className={styles.coursePickerMeta}>
-                              {suggestion?.score != null && (
-                                <small>{formatConfidence(suggestion.score * 100)} match</small>
-                              )}
-                              {courseId === course.id && (
-                                <i className="fa-solid fa-check" />
-                              )}
-                            </span>
-                          </button>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    <div className={styles.coursePickerGroup}>
-                      <span className={styles.coursePickerHeading}>
-                        {suggestedCourses.length ? "Other courses" : "All courses"}
-                      </span>
-
-                      {otherCourses.map((course) => (
-                        <button
-                          type="button"
-                          key={course.id}
-                          className={`${styles.coursePickerOption} ${
-                            courseId === course.id ? styles.coursePickerSelected : ""
-                          }`}
-                          aria-pressed={courseId === course.id}
-                          onClick={() => setCourseId(course.id)}
-                        >
-                          <span>
-                            <strong>{course.code}</strong>
-                            <small>{course.title}</small>
-                          </span>
-                          {courseId === course.id && (
-                            <i className="fa-solid fa-check" />
-                          )}
-                        </button>
-                      ))}
-
-                      {!suggestedCourses.length && !otherCourses.length && (
-                        <p className={styles.coursePickerEmpty}>
-                          No matching courses found.
-                        </p>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className={styles.coursePickerFooter}>
-                    <span>
-                      {selectedCourse
-                        ? `${selectedCourse.code} selected`
-                        : "Choose a course"}
-                    </span>
-                    <button
-                      className={styles.assignButton}
-                      type="button"
-                      disabled={!courseId || courseId === resource.courseId}
-                      onClick={() => {
-                        onAssign(resource, courseId);
-                        setAssignmentOpen(false);
-                        setCourseSearch("");
-                      }}
-                    >
-                      {resource.courseId ? "Save" : "Assign"}
-                    </button>
+          {assignmentOpen && <div className={`${styles.modalBackdrop} ${styles.courseAssignmentBackdrop}`} onClick={(event) => { if (event.target === event.currentTarget) setAssignmentOpen(false); }}>
+            <section className={`${styles.modal} ${styles.courseAssignmentModal}`} role="dialog" aria-modal="true" aria-labelledby={`subject-assignment-title-${resource.id}`}>
+              <div className={styles.modalHeader}>
+                <div><span className={styles.sectionKicker}>SUBJECT ORGANIZATION</span><h2 id={`subject-assignment-title-${resource.id}`}>{currentSubject ? "Change subject" : "Choose a subject"}</h2></div>
+                <button type="button" className={styles.closeButton} onClick={() => setAssignmentOpen(false)} aria-label="Close subject picker"><i className="fa-solid fa-xmark" /></button>
+              </div>
+              <p className={styles.modalIntro}>Choose what <strong>{resource.name}</strong> is actually about. It doesn't need a course code.</p>
+              <div className={styles.coursePicker}>
+                <label className={styles.coursePickerSearch}><i className="fa-solid fa-magnifying-glass" /><input type="search" value={subjectSearch} onChange={(event) => setSubjectSearch(event.target.value)} placeholder="Search subjects or topics" aria-label={`Search subjects for ${resource.name}`} /></label>
+                <div className={styles.coursePickerList}>
+                  {suggestedSubjects.length > 0 && <div className={styles.coursePickerGroup}><span className={styles.coursePickerHeading}>Suggested for this document</span>
+                    {suggestedSubjects.map((subject) => {
+                      const suggestion = suggestions.find((item) => item.subjectId === subject.id);
+                      return <button type="button" key={subject.id} className={`${styles.coursePickerOption} ${subjectId === subject.id ? styles.coursePickerSelected : ""}`} aria-pressed={subjectId === subject.id} onClick={() => setSubjectId(subject.id)}>
+                        <span><strong>{subject.name}</strong><small>{subject.curriculumStatus === "curriculum-aligned" ? "OAU PharmD curriculum" : "Additional reference"}</small></span>
+                        <span className={styles.coursePickerMeta}><small>{Math.round((suggestion?.score || 0) * 100)}% match</small>{subjectId === subject.id && <i className="fa-solid fa-check" />}</span>
+                      </button>;
+                    })}
+                  </div>}
+                  <div className={styles.coursePickerGroup}><span className={styles.coursePickerHeading}>{suggestedSubjects.length ? "All subjects" : "Subjects"}</span>
+                    {otherSubjects.map((subject) => <button type="button" key={subject.id} className={`${styles.coursePickerOption} ${subjectId === subject.id ? styles.coursePickerSelected : ""}`} aria-pressed={subjectId === subject.id} onClick={() => setSubjectId(subject.id)}>
+                      <span><strong>{subject.name}</strong><small>{subject.curriculumStatus === "curriculum-aligned" ? "OAU PharmD curriculum" : "Additional academic reference"}</small></span>{subjectId === subject.id && <i className="fa-solid fa-check" />}
+                    </button>)}
+                    {!suggestedSubjects.length && !otherSubjects.length && <p className={styles.coursePickerEmpty}>No matching subject found.</p>}
                   </div>
                 </div>
-              </section>
-            </div>
-          )}
+                <div className={styles.coursePickerFooter}><span>{selectedSubject?.name || "Choose a subject"}</span>
+                  <button className={styles.assignButton} type="button" disabled={!subjectId || subjectId === resource.subjectId} onClick={() => { onAssign(resource, subjectId); setAssignmentOpen(false); setSubjectSearch(""); }}>Organize</button>
+                </div>
+              </div>
+            </section>
+          </div>}
         </div>}
       </div>
     </article>
   );
 }
+
 function PortableDialog({ resources, selection, setSelection, link, progress, error, busy, onCreate, onClose }) {
   const allSelected = resources.length > 0 && resources.every((resource) => selection.includes(resource.id));
   const selectedBytes = resources
@@ -3242,8 +3026,8 @@ function ShareDialog({ resources, selection, setSelection, link, error, busy, pr
       Number(selection.includes(a.id))
   );
   const groups = [...new Map(resources.map((resource) => [
-    resource.courseId || "unorganized",
-    resource.course?.code || "Unorganized",
+    resource.subjectId || "unorganized",
+    resource.subjectName || "Unorganized",
   ]))];
 
   const sameSelection = (ids) =>
@@ -3253,7 +3037,7 @@ function ShareDialog({ resources, selection, setSelection, link, error, busy, pr
     ? "all"
     : groups.find(([id]) =>
         sameSelection(resources
-          .filter((resource) => (resource.courseId || "unorganized") === id)
+          .filter((resource) => (resource.subjectId || "unorganized") === id)
           .map((resource) => resource.id))
       )?.[0] || "custom";
 
@@ -3297,7 +3081,7 @@ function ShareDialog({ resources, selection, setSelection, link, error, busy, pr
           }}
         >
           <option value="all">Whole library</option>
-          {groups.map(([id, label]) => <option value={id} key={id}>Course library · {label}</option>)}
+          {groups.map(([id, label]) => <option value={id} key={id}>Subject library · {label}</option>)}
           <option value="custom">Custom selection</option>
         </select>
         <div className={styles.modalList}>
@@ -3305,7 +3089,7 @@ function ShareDialog({ resources, selection, setSelection, link, error, busy, pr
             <label key={resource.id}>
               <input type="checkbox" checked={selection.includes(resource.id)} onChange={() => toggle(resource.id)} />
               <span>{resource.name}</span>
-              <small>{resource.course?.code || "Unorganized"}</small>
+              <small>{resource.subjectName || "Unorganized"}</small>
             </label>
           ))}
         </div>
