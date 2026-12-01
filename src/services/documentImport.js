@@ -123,7 +123,15 @@ export async function importDocuments({
               context,
             );
             preprocessedResources.set(entry.resource.id, result);
-            await saveResources([result]);
+            const locallyPublished = result.documentType === "past-question" || result.courseId
+              ? { ...result, recognitionStatus: "classified", publicationStatus: "published" }
+              : {
+                ...result,
+                assignmentStatus: result.assignmentStatus === "skipped" ? "skipped" : "unassigned",
+                recognitionStatus: "awaiting-classification",
+                publicationStatus: "staged",
+              };
+            await saveResources([locallyPublished]);
             onProgress?.({
               stage: "local-ready",
               completed: preprocessedResources.size,
