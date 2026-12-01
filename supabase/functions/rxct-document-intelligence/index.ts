@@ -44,7 +44,8 @@ function parseModelJson(value: string) {
 
 async function understand(body: any) {
   const key = Deno.env.get("GEMINI_API_KEY") || Deno.env.get("GEMINI_API_KEYS") || Deno.env.get("GOOGLE_API_KEY") || Deno.env.get("GOOGLE_GEMINI_API_KEY");
-  const model = (Deno.env.get("GEMINI_MODEL") || "gemini-3.8-flash").trim();
+  // Use the lighter stable model by default: Gemini 3.8 Flash has been returning provider-side 503 capacity errors on the free tier.
+  const model = "gemini-3.5-flash-lite";
   if (!key) throw new Error("Gemini API key is missing from this Supabase project. Add GEMINI_API_KEY (or GOOGLE_API_KEY) under Edge Function Secrets.");
   const pages = Array.isArray(body.pages) ? body.pages.slice(0, MAX_PAGES) : [];
   if (!pages.length) throw new Error("No visual pages were provided.");
@@ -77,7 +78,7 @@ async function understand(body: any) {
   if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
 
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
-  const requestBody = JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { responseMimeType: "application/json", thinkingConfig: { thinkingLevel: "LOW" } } });
+  const requestBody = JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { responseMimeType: "application/json" } });
   let response: Response;
   let payload: any = {};
   try {
