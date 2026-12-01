@@ -702,9 +702,10 @@ function Resources() {
       activeFiles: [resource.name],
       message: `Re-analysing ${resource.name} with Gemini…`,
     });
+    let succeeded = false;
     try {
       const bytes = new Uint8Array(await resource.blob.arrayBuffer());
-      const updated = await understandImportedResource(
+      const analysed = await understandImportedResource(
         resource,
         bytes,
         accountId,
@@ -720,8 +721,10 @@ function Resources() {
             : `Preparing ${resource.name}…`,
         }),
       );
+      const updated = { ...analysed, processingError: null };
       await saveResource(updated);
       await refresh();
+      succeeded = true;
       notify(updated.courseId ? "success" : "info", updated.courseId
         ? `${resource.name} was analysed and organised into ${updated.course?.code || "its course"}.`
         : `${resource.name} was re-analysed. It still needs a course assignment.`);
@@ -729,7 +732,14 @@ function Resources() {
       notify("error", error.message || `Could not re-analyse ${resource.name}.`);
     } finally {
       setReanalyzingIds((current) => current.filter((id) => id !== resource.id));
-      setUploadStatus({ status: "success", stage: "complete", completed: 1, total: 1, activeFiles: [], message: "Re-analysis finished." });
+      setUploadStatus({
+        status: succeeded ? "success" : "error",
+        stage: "complete",
+        completed: succeeded ? 1 : 0,
+        total: 1,
+        activeFiles: [],
+        message: succeeded ? "Re-analysis finished." : "Re-analysis failed; the saved original is unchanged.",
+      });
     }
   }, [accountId, notify, reanalyzingIds, refresh, setUploadStatus, user]);
 
@@ -1975,8 +1985,6 @@ if (controller.signal.aborted) return;
               onOpen={openResource}
               onAssign={assignResource}
               onDelete={deleteResource}
-              onReanalyse={reanalyseResource}
-              reanalyzingIds={reanalyzingIds}
             />
           ) : activeTab === "Organized" ? (
             offeredCourses.length ? (
@@ -2031,6 +2039,8 @@ if (controller.signal.aborted) return;
               onOpen={openResource}
               onAssign={assignResource}
               onDelete={deleteResource}
+              onReanalyse={reanalyseResource}
+              reanalyzingIds={reanalyzingIds}
             />
           ) : activeTab === "Past Questions" ? (
             <ResourceList
