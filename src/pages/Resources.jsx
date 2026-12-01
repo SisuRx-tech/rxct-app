@@ -415,13 +415,6 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
     const normalizedContentHash = hasMeaningfulDocumentText(text)
       ? await hashNormalizedContent(text)
       : "";
-    const subjectRecognition = recognizeSubject(
-      { text, filename: resource.name },
-      { level: profileLevel, semester: profileSemester },
-    );
-    const assignedSubject = subjectRecognition.highConfidence && canClassify
-      ? subjectRecognition.best
-      : (assignedCourse ? getSubjectForCourseId(assignedCourse.id) : null);
     if (!recognition.highConfidence) {
       recordRecognitionObservation(accountId, {
         fingerprint: documentFingerprint,
@@ -438,6 +431,13 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
         ? recognition.best?.course
         : null
     );
+    const subjectRecognition = recognizeSubject(
+      { text, filename: resource.name },
+      { level: profileLevel, semester: profileSemester },
+    );
+    const assignedSubject = subjectRecognition.highConfidence && canClassify
+      ? subjectRecognition.best
+      : (assignedCourse ? getSubjectForCourseId(assignedCourse.id) : null);
     // Course and document type are separate dimensions: a past question can
     // belong to a known course. A strong visual PQ signal must not be hidden
     // merely because course recognition also succeeded.
