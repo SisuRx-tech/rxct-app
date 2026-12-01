@@ -139,7 +139,9 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
       model: data.model || null,
     };
     const source = bounded.find((doc) => doc.id === item.id);
-    if (source && result.text) {
+    // Structured classification is useful even when transcription is empty.
+    // Never discard a valid evidence-only response and trigger per-file fallback.
+    if (source && (result.text || Object.keys(result.evidence).length || result.confidence > 0)) {
       results.set(source.id, result);
       writeGeminiCache(accountId, source.contentHash, result);
     }
