@@ -1040,14 +1040,14 @@ function Resources() {
           if (!hasGeminiConsent(accountId)) return new Map();
           const visualCandidates = [];
           const localContexts = new Map();
-          for (const entry of entries) {
+          const prepareEntry = async (entry) => {
             const format = getDocumentFormat(entry.item.name);
             const mime = String(entry.resource.mimeType || format.mimeType || "").toLowerCase();
             const isImage = ["png", "jpg", "jpeg", "webp"].includes(format.key) || mime.startsWith("image/");
             if (isImage) {
               const page = await prepareImageForGemini(entry.resource.blob, { pageNumber: 1 });
               visualCandidates.push({ id: entry.resource.id, filename: entry.item.name, contentHash: entry.resource.contentHash, pages: [page] });
-              continue;
+              return;
             }
             if (format.key === "pdf") {
               const extracted = await extractPdfText(entry.resource.blob, entry.bytes, { maxPages: 6, maxChars: 18000 });
@@ -1069,7 +1069,30 @@ function Resources() {
                 });
               }
             }
-          }
+          };
+          // A small worker pool overlaps independent PDF parsing without
+          // flooding a mobile browser with twenty simultaneous render jobs.
+          let preparationIndex = 0;
+          const preparationWorkers = Array.from(
+            { length: Math.min(3, entries.length) },
+            async () => {
+              while (preparationIndex < entries.length) {
+                const index = preparationIndex++;
+                const entry = entries[index];
+                try {
+                  await prepareEntry(entry);
+                } catch (error) {
+                  if (error?.name === "AbortError") throw error;
+                  console.warn("Document preflight skipped; per-file analysis will handle it.", {
+                    name: entry.item.name,
+                    message: error?.message || "Preparation failed.",
+                  });
+                }
+                onProgress?.({ stage: "visual-preparing", completed: index + 1, total: entries.length, name: entry.item.name });
+              }
+            },
+          );
+          await Promise.all(preparationWorkers);
           const visualResults = visualCandidates.length
             ? await requestGeminiBatchEvidence({
                 accountId,
