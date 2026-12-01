@@ -1,4 +1,4 @@
-import { RXCT_SUBJECTS } from "../../data/rxctSubjects.js";
+import { RXCT_SUBJECTS } from "../data/rxctSubjects.js";
 
 const normalize = (value = "") => String(value)
   .normalize("NFKD")
