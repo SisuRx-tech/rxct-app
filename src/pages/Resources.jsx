@@ -272,7 +272,22 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
         try {
           let visualPages = [];
           if (batchGeminiResult) {
-            geminiResult = batchGeminiResult;
+            geminiResult = { ...batchGeminiResult };
+            // Some useful classifier responses contain structured evidence but
+            // no verbatim transcript. Turn only the returned evidence into a
+            // compact recognition hint; do not discard the classification.
+            if (!String(geminiResult.text || "").trim()) {
+              const evidence = geminiResult.evidence || {};
+              const hints = [
+                ...(evidence.courseCodes || []),
+                ...(evidence.titles || []),
+                ...(evidence.topics || []),
+                evidence.documentType && evidence.documentType !== "uncertain" ? evidence.documentType : "",
+                evidence.isQuestionHeavy === true ? "question-heavy past-question material" : "",
+              ].filter(Boolean);
+              geminiResult.text = hints.join("\n");
+              geminiResult.evidenceOnly = Boolean(hints.length);
+            }
             visualPages = (batchGeminiResult.pages || [{ pageNumber: 1 }]).map(({ pageNumber }) => ({ pageNumber }));
           } else if (format.key === "pdf") {
             // Single-document fallback remains available for retries and old imports.
@@ -366,8 +381,8 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
           } else {
             throw new Error("RxCT could not render any pages from this scanned document for Gemini. The original file is saved; retry after updating the app.");
           }
-          if (!String(geminiResult.text || "").trim()) {
-            throw new Error("Gemini received the document but returned no readable text. The original file is saved; retry the analysis.");
+          if (!String(geminiResult.text || "").trim() && !hasStructuredVisualEvidence) {
+            throw new Error("Gemini received the document but returned neither readable text nor usable classification evidence. The original file is saved; retry the analysis.");
           }
         } catch (visualError) {
           if (visualError?.name === "AbortError") throw visualError;
@@ -388,7 +403,16 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
       ocrPages: ocrResult.pages,
       ocrText: ocrResult.text,
     });
-    const visualEvidenceReliable = Boolean(geminiResult.text && geminiResult.confidence >= 70);
+    const visualEvidence = geminiResult.evidence || {};
+    const hasStructuredVisualEvidence = Boolean(
+      (visualEvidence.courseCodes || []).length
+      || (visualEvidence.titles || []).length
+      || (visualEvidence.topics || []).length
+      || visualEvidence.documentType && visualEvidence.documentType !== "uncertain"
+      || visualEvidence.isQuestionHeavy === true
+    );
+    const visualEvidenceReliable = Number(geminiResult.confidence) >= 70
+      && (Boolean(String(geminiResult.text || "").trim()) || hasStructuredVisualEvidence);
     documentFingerprint = await fingerprint(resource.blob, text);
     // Structural page markers are useful to recognition, but are not content
     // identity. Do not call sparse/image-only scans duplicates just because
@@ -1024,10 +1048,14 @@ function Resources() {
               continue;
             }
             if (format.key === "pdf") {
-              const extracted = await extractPdfText(entry.resource.blob, entry.bytes, { maxPages: 2, maxChars: 6000 });
+              const extracted = await extractPdfText(entry.resource.blob, entry.bytes, { maxPages: 3, maxChars: 6000 });
               const selection = selectOcrPages({ text: extracted.text, sampledPages: extracted.sampledPages, pageTextLengths: extracted.pageTextLengths });
               if (selection.needsFallback) {
-                const pages = await renderPdfPagesForGemini(entry.resource.blob, entry.bytes, [1], { signal });
+                // Sample beginning, middle and end: page one alone often contains
+                // only a cover and misses the course/title or question content.
+                const pageCount = Math.max(1, Number(extracted.pageCount) || 1);
+                const pageNumbers = [...new Set([1, Math.ceil(pageCount / 2), pageCount])].slice(0, 3);
+                const pages = await renderPdfPagesForGemini(entry.resource.blob, entry.bytes, pageNumbers, { signal });
                 if (pages.length) visualCandidates.push({
                   id: entry.resource.id,
                   filename: entry.item.name,
