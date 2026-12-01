@@ -527,7 +527,7 @@ function Resources() {
   const [resources, setResources] = useState([]);
   const [activeTab, setActiveTab] = useState("Organized");
   const tabsRef = useRef(null);
-  const [activeCourseId, setActiveCourseId] = useState(null);
+  const [activeSubjectId, setActiveSubjectId] = useState(null);
   const [query, setQuery] = useState("");
   const [toast, setToast] = useState(null);
   const [toastClosing, setToastClosing] = useState(false);
@@ -536,8 +536,8 @@ function Resources() {
   const [uploading, setUploading] = useState(false);
   const [reanalyzingIds, setReanalyzingIds] = useState([]);
   const [pendingResources, setPendingResources] = useState([]);
-  const [pendingCourseId, setPendingCourseId] = useState("");
-  const [assigningCourse, setAssigningCourse] = useState(false);
+  const [pendingSubjectId, setPendingSubjectId] = useState("");
+  const [assigningSubject, setAssigningCourse] = useState(false);
   const [removeTarget, setRemoveTarget] = useState(null);
   const [clearAllOpen, setClearAllOpen] = useState(false);
   const [clearCountdown, setClearCountdown] = useState(3);
@@ -726,7 +726,7 @@ function Resources() {
       }));
     setPendingResources((current) => current.length ? current : recoverableAssignments);
     if (recoverableAssignments.length) {
-      setPendingCourseId((current) => current || recoverableAssignments[0].suggestedSubjectId);
+      setPendingSubjectId((current) => current || recoverableAssignments[0].suggestedSubjectId);
     }
     await Promise.all(placedLocalItems
       .filter((item, index) => item.curriculumStatus !== currentLocalItems[index].curriculumStatus
@@ -793,7 +793,7 @@ function Resources() {
       succeeded = true;
       notify(updated.courseId ? "success" : "info", updated.courseId
         ? `${resource.name} was analysed and organised into ${updated.course?.code || "its course"}.`
-        : `${resource.name} was re-analysed. It still needs a course assignment.`);
+        : `${resource.name} was re-analysed. It still needs a subject assignment.`);
     } catch (error) {
       notify("error", error.message || `Could not re-analyse ${resource.name}.`);
     } finally {
@@ -955,9 +955,9 @@ function Resources() {
     item.documentType !== "past-question" && !item.subjectId,
   );
   const pastQuestionResources = filteredResources.filter((item) => item.documentType === "past-question");
-  const activeSubject = RXCT_SUBJECTS.find((subject) => subject.id === activeCourseId)
-    || (resources.find((item) => item.subjectId === activeCourseId)?.subjectId
-      ? getSubjectById(activeCourseId)
+  const activeSubject = RXCT_SUBJECTS.find((subject) => subject.id === activeSubjectId)
+    || (resources.find((item) => item.subjectId === activeSubjectId)?.subjectId
+      ? getSubjectById(activeSubjectId)
       : null);
   const courseResources = activeSubject
     ? organizedResources.filter((item) => item.subjectId === activeSubject.id
@@ -1200,12 +1200,12 @@ function Resources() {
           understandImportedResource(resource, pdfBytes, accountId, user, onDocumentProgress, signal, batchResult),
       });
 
-      const newlyCoursePending = batch.resources
+      const newlySubjectPending = batch.resources
         .filter((resource) => !resource.subjectId &&  resource.documentType !== "past-question" && resource.assignmentStatus !== "skipped")
         .map((resource) => ({ resource, suggestedSubjectId: resource.subjectSuggestions?.[0]?.subjectId || "" }));
-      if (newlyCoursePending.length) {
-        setPendingResources((current) => [...current, ...newlyCoursePending]);
-        setPendingCourseId((current) => current || newlyCoursePending[0].suggestedSubjectId);
+      if (newlySubjectPending.length) {
+        setPendingResources((current) => [...current, ...newlySubjectPending]);
+        setPendingSubjectId((current) => current || newlySubjectPending[0].suggestedSubjectId);
       }
 
       await refresh();
@@ -1261,7 +1261,7 @@ function Resources() {
    
   const assignResource = async (resource, subjectId) => {
     const subject = getSubjectById(subjectId);
-    if (!subject || !accountId || assigningCourse) return;
+    if (!subject || !accountId || assigningSubject) return;
 
     setAssigningCourse(true);
     try {
@@ -1285,7 +1285,7 @@ function Resources() {
       await saveResource(updatedResource);
       await refresh();
       setPendingResources((current) => current.slice(1));
-      setPendingCourseId(pendingResources[1]?.suggestedSubjectId || "");
+      setPendingSubjectId(pendingResources[1]?.suggestedSubjectId || "");
       notify("success", `Organized under ${subject.name}.`);
     } catch (saveError) {
       notify("error", saveError.message || "Could not save that subject assignment.");
@@ -1294,7 +1294,7 @@ function Resources() {
     }
   };
 
-  const skipCourseAssignment = async () => {
+  const skipSubjectAssignment = async () => {
     if (!pendingResource) return;
     const skippedName = pendingResource.name;
     try {
@@ -1310,11 +1310,11 @@ function Resources() {
       return;
     }
     setPendingResources((current) => current.slice(1));
-    setPendingCourseId(pendingResources[1]?.suggestedSubjectId || "");
+    setPendingSubjectId(pendingResources[1]?.suggestedSubjectId || "");
     notify("success", `${skippedName} remains in Unorganized. You can assign it later.`);
   };
 
-  const skipAllCourseAssignments = async () => {
+  const skipAllSubjectAssignments = async () => {
     const count = pendingResources.length;
     try {
       await Promise.all(pendingResources.map(({ resource }) => saveResource({
@@ -1329,7 +1329,7 @@ function Resources() {
       return;
     }
     setPendingResources([]);
-    setPendingCourseId("");
+    setPendingSubjectId("");
     notify("success", `${count} document${count === 1 ? "" : "s"} left in Unorganized. You can assign them later.`);
   };
 
@@ -1943,7 +1943,7 @@ if (controller.signal.aborted) return;
       if (unassignedResources.length) {
         setPendingResources((current) => {
           if (!current.length) {
-            setPendingCourseId(unassignedResources[0].suggestedSubjectId);
+            setPendingSubjectId(unassignedResources[0].suggestedSubjectId);
           }
           return [...current, ...unassignedResources];
         });
@@ -2132,7 +2132,7 @@ if (controller.signal.aborted) return;
               className={activeTab === tab ? styles.activeTab : ""}
               onClick={() => {
                 setActiveTab(tab);
-                setActiveCourseId(null);
+                setActiveSubjectId(null);
               }}
               role="tab"
               aria-selected={activeTab === tab}
@@ -2145,19 +2145,19 @@ if (controller.signal.aborted) return;
 
         <div className={`${styles.libraryContent} libraryContentRoot`}>
           {activeTab === "Coverage" ? (
-            <CourseCoverage
+            <SubjectCoverage
               courses={offeredCourses}
               resources={organizedResources}
               onOpen={openResource}
             />
           ) : activeTab === "Organized" && activeSubject ? (
-            <CourseFolder
+            <SubjectFolder
               key={`${accountId}:${activeSubject.id}`}
               accountId={accountId}
               course={activeSubject}
               resources={courseResources}
               description={courseDescriptions[activeSubject.id] || ""}
-              onBack={() => setActiveCourseId(null)}
+              onBack={() => setActiveSubjectId(null)}
               onSaveDescription={saveDescription}
               onOpen={openResource}
               onAssign={assignResource}
@@ -2178,7 +2178,7 @@ if (controller.signal.aborted) return;
                       || (!resource.subjectId && getSubjectForCourseId(resource.courseId)?.id === subject.id),
                     ).length;
                     return (
-                      <button type="button" className="resourceCourseTile" key={subject.id} onClick={() => setActiveCourseId(subject.id)}>
+                      <button type="button" className="resourceCourseTile" key={subject.id} onClick={() => setActiveSubjectId(subject.id)}>
                         <span className="resourceFolderIcon"><i className="fa-regular fa-folder" /></span>
                         <span className="resourceCourseText">
                           <strong>{subject.name}</strong>
@@ -2204,7 +2204,7 @@ if (controller.signal.aborted) return;
             <ResourceList
               resources={unorganizedResources}
               emptyTitle="Nothing needs organizing"
-              emptyText="New documents that need a course decision will appear here."
+              emptyText="New documents that need a subject decision will appear here."
               onOpen={openResource}
               onAssign={assignResource}
               onDelete={deleteResource}
@@ -2327,16 +2327,16 @@ if (controller.signal.aborted) return;
       )}
 
       {pendingResource && (
-        <CoursePrompt
+        <SubjectPrompt
           resource={pendingResource}
-          selectedCourseId={pendingCourseId}
-          setSelectedCourseId={setPendingCourseId}
+          selectedCourseId={pendingSubjectId}
+          setSelectedCourseId={setPendingSubjectId}
           suggestions={pendingResource.subjectSuggestions || []}
           queueCount={pendingResources.length}
-          assigningCourse={assigningCourse}
-          onAssign={() => assignResource(pendingResource, pendingCourseId)}
-          onSkip={skipCourseAssignment}
-          onSkipAll={skipAllCourseAssignments}
+          assigningSubject={assigningSubject}
+          onAssign={() => assignResource(pendingResource, pendingSubjectId)}
+          onSkip={skipSubjectAssignment}
+          onSkipAll={skipAllSubjectAssignments}
         />
       )}
 
@@ -2557,9 +2557,9 @@ function ResourceList({ resources, emptyTitle, emptyText, onOpen, onAssign, onDe
   );
 }
 
-function CourseFolder({ accountId, course, resources, description, onBack, onSaveDescription, onOpen, onAssign, onDelete }) {
+function SubjectFolder({ accountId, subject, resources, description, onBack, onSaveDescription, onOpen, onAssign, onDelete }) {
   const [draft, setDraft] = useState(description);
-  const [tasks, setTasks] = useState(() => getStudyTasks(accountId, course.id));
+  const [tasks, setTasks] = useState(() => getStudyTasks(accountId, subject.id));
   const [actionTaskId, setActionTaskId] = useState(null);
   const [editingTaskId, setEditingTaskId] = useState(null);
   const [editDraft, setEditDraft] = useState("");
@@ -2569,7 +2569,7 @@ function CourseFolder({ accountId, course, resources, description, onBack, onSav
 
   const finishBrainTask = (taskId) => {
     try {
-      setTasks(completeStudyTask(accountId, course.id, taskId));
+      setTasks(completeStudyTask(accountId, subject.id, taskId));
     } catch (error) {
       console.error("Could not update reminder:", error);
     }
@@ -2578,7 +2578,7 @@ function CourseFolder({ accountId, course, resources, description, onBack, onSav
   const removeBrainTask = () => {
     if (!pendingDeleteTaskId) return;
     try {
-      setTasks(deleteStudyTask(accountId, course.id, pendingDeleteTaskId));
+      setTasks(deleteStudyTask(accountId, subject.id, pendingDeleteTaskId));
       setPendingDeleteTaskId(null);
       setActionTaskId(null);
       setTaskMessage("");
@@ -2616,7 +2616,7 @@ function CourseFolder({ accountId, course, resources, description, onBack, onSav
         completed: task.completed,
       };
 
-      setTasks(saveStudyTask(accountId, course.id, updatedTask));
+      setTasks(saveStudyTask(accountId, subject.id, updatedTask));
       setEditingTaskId(null);
       setEditDraft("");
       setActionTaskId(null);
@@ -2627,13 +2627,13 @@ function CourseFolder({ accountId, course, resources, description, onBack, onSav
   };
 
   return (
-    <section className="resourceCourseFolder">
+    <section className="resourceSubjectFolder">
       <button type="button" className="resourceBackButton" onClick={onBack}>
-        <i className="fa-solid fa-arrow-left" /> All courses
+        <i className="fa-solid fa-arrow-left" /> All subjects
       </button>
       <div className="resourceFolderHeading">
         <span className="resourceFolderIcon"><i className="fa-regular fa-folder-open" /></span>
-        <div><strong>{course.curriculumStatus === "curriculum-aligned" ? "OAU PHARMD" : "REFERENCE SUBJECT"}</strong><h3>{course.name}</h3></div>
+        <div><strong>{subject.curriculumStatus === "curriculum-aligned" ? "OAU PHARMD" : "REFERENCE SUBJECT"}</strong><h3>{subject.name}</h3></div>
         <span>{resources.length} {resources.length === 1 ? "document" : "documents"}</span>
       </div>
       <section className="resourceUsefulPanel">
@@ -2641,21 +2641,21 @@ function CourseFolder({ accountId, course, resources, description, onBack, onSav
         className="resourceDescriptionForm"
         onSubmit={(event) => {
           event.preventDefault();
-          onSaveDescription(course.id, draft);
+          onSaveDescription(subject.id, draft);
 
           try {
             const interpreted = interpretStudyIntent(draft);
             if (interpreted) {
-              setTasks([...saveStudyTask(accountId, course.id, interpreted)]);
+              setTasks([...saveStudyTask(accountId, subject.id, interpreted)]);
             }
           } catch (error) {
-            console.error("Could not interpret course information:", error);
+            console.error("Could not interpret subject information:", error);
           }
         }}
       >
-        <label htmlFor={`course-description-${course.id}`}>Useful info <span>Optional · visible only in your library</span></label>
+        <label htmlFor={`subject-description-${subject.id}`}>Useful info <span>Optional · visible only in your library</span></label>
         <input
-          id={`course-description-${course.id}`}
+          id={`subject-description-${subject.id}`}
           value={draft}
           onChange={(event) => setDraft(event.target.value.slice(0, 160))}
           placeholder="Add a short reminder about this subject"
@@ -2749,7 +2749,7 @@ function CourseFolder({ accountId, course, resources, description, onBack, onSav
             >
               <span className="resourceConfirmIcon"><i className="fa-regular fa-trash-can" /></span>
               <h4 id="resource-confirm-title">Delete this reminder?</h4>
-              <p>This reminder will be permanently removed from this course.</p>
+              <p>This reminder will be permanently removed from this subject.</p>
               <div className="resourceConfirmActions">
                 <button type="button" onClick={() => setPendingDeleteTaskId(null)}>Cancel</button>
                 <button type="button" className="isDanger" onClick={removeBrainTask}>Delete reminder</button>
@@ -2760,8 +2760,8 @@ function CourseFolder({ accountId, course, resources, description, onBack, onSav
       </section>
       <ResourceList
         resources={resources}
-        emptyTitle="No documents in this course yet"
-        emptyText="Upload a PDF and assign it to this course."
+        emptyTitle="No documents in this subject yet"
+        emptyText="Upload a PDF and assign it to this subject."
         onOpen={onOpen}
         onAssign={onAssign}
         onDelete={onDelete}
@@ -2770,13 +2770,13 @@ function CourseFolder({ accountId, course, resources, description, onBack, onSav
   );
 }
 
-function CoursePrompt({ resource, selectedCourseId, setSelectedCourseId, suggestions, queueCount, assigningCourse, onAssign, onSkip, onSkipAll }) {
+function SubjectPrompt({ resource, selectedCourseId, setSelectedCourseId, suggestions, queueCount, assigningSubject, onAssign, onSkip, onSkipAll }) {
   const suggested = suggestions
     .map((item) => getSubjectById(item.subjectId))
     .filter(Boolean);
   return (
     <div className={styles.modalBackdrop}>
-      <section className={`${styles.modal} resourceCoursePrompt`} role="dialog" aria-modal="true" aria-labelledby="subject-prompt-title">
+      <section className={`${styles.modal} resourceSubjectPrompt`} role="dialog" aria-modal="true" aria-labelledby="subject-prompt-title">
         <div className={styles.modalHeader}>
           <div>
             <span className={styles.sectionKicker}>LIBRARY ORGANIZATION · {queueCount} NEED REVIEW</span>
@@ -2802,16 +2802,16 @@ function CoursePrompt({ resource, selectedCourseId, setSelectedCourseId, suggest
           </div>
         )}
         <label className="resourceCourseSelectLabel" htmlFor="resource-subject-select">Choose subject</label>
-        <select id="resource-subject-select" value={selectedCourseId} disabled={assigningCourse} onChange={(event) => setSelectedCourseId(event.target.value)}>
+        <select id="resource-subject-select" value={selectedCourseId} disabled={assigningSubject} onChange={(event) => setSelectedCourseId(event.target.value)}>
           <option value="">Select a subject…</option>
           {RXCT_SUBJECTS.map((subject) => <option value={subject.id} key={subject.id}>{subject.name}{subject.curriculumStatus === "external-reference" ? " · Reference" : ""}</option>)}
         </select>
         <div className={styles.modalActions}>
           <button type="button" className={styles.secondaryButton} onClick={onSkip}>Not now</button>
           <button type="button" className={styles.secondaryButton} onClick={onSkipAll}>Skip remaining</button>
-          <button type="button" className={styles.primaryAction} disabled={!selectedCourseId || assigningCourse} aria-busy={assigningCourse} onClick={onAssign}>
-            {assigningCourse && <i className="fa-solid fa-spinner fa-spin" aria-hidden="true" />}
-            {assigningCourse ? " Saving…" : "Organize"}
+          <button type="button" className={styles.primaryAction} disabled={!selectedCourseId || assigningSubject} aria-busy={assigningSubject} onClick={onAssign}>
+            {assigningSubject && <i className="fa-solid fa-spinner fa-spin" aria-hidden="true" />}
+            {assigningSubject ? " Saving…" : "Organize"}
           </button>
         </div>
       </section>
@@ -2819,7 +2819,7 @@ function CoursePrompt({ resource, selectedCourseId, setSelectedCourseId, suggest
   );
 }
 
-function CourseCoverage({ courses, resources, onOpen }) {
+function SubjectCoverage({ courses, resources, onOpen }) {
   const [expanded, setExpanded] = useState(null);
   const subjects = RXCT_SUBJECTS.filter((subject) =>
     resources.some((resource) => resource.subjectId === subject.id
