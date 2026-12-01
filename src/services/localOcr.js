@@ -116,7 +116,7 @@ async function prepareImageForOcr(image) {
 
 async function imageBlobToGeminiPage(blob, pageNumber) {
   if (typeof createImageBitmap !== "function" || typeof document === "undefined") {
-    throw new Error("This browser cannot prepare images for Gemini visual analysis.");
+    throw new Error("This browser cannot prepare images for visual document analysis.");
   }
   const bitmap = await createImageBitmap(blob);
   try {
