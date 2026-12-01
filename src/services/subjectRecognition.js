@@ -23,6 +23,12 @@ function getProfileLevel(profile = {}) {
   return match ? Number(match[0]) : null;
 }
 
+function getProfileSemester(profile = {}) {
+  const value = String(profile.semester || "").toLowerCase();
+  return /first|harmattan/.test(value) ? "harmattan"
+    : /second|rain/.test(value) ? "rain" : "";
+}
+
 function scoreSubject(subject, document, profile) {
   const text = String(document.text || document.content || document.extractedText || "");
   const filename = String(document.filename || document.name || "");
@@ -55,8 +61,14 @@ function scoreSubject(subject, document, profile) {
   score += Math.min(0.06, matchedFilenameTerms.length * 0.02);
 
   const level = getProfileLevel(profile);
-  const levelMatch = level && subject.curriculumCourses.some((course) => Number(course.level) === level);
-  if (levelMatch) score += 0.025;
+  const semester = getProfileSemester(profile);
+  const curriculumContextMatch = subject.curriculumCourses.some((course) =>
+    (!level || Number(course.level) === level) &&
+    (!semester || course.semester === semester),
+  );
+  const curriculumLevelMatch = Boolean(level && subject.curriculumCourses.some((course) => Number(course.level) === level));
+  if (curriculumLevelMatch) score += 0.025;
+  if (curriculumContextMatch && semester) score += 0.025;
 
   // Penalise a generic mention of a subject in a different chapter. A
   // recognizable title or several distinct subject terms must corroborate it.
