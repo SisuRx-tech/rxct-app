@@ -29,29 +29,38 @@ export async function importDocuments({
   concurrency = 2,
 }) {
   validateImportBatchSize(items);
-  const prepared = [];
-  for (let index = 0; index < items.length; index += 1) {
-    const item = items[index];
-    try {
-      throwIfAborted(signal);
-      onProgress?.({ stage: "processing", completed: index, total: items.length, name: item.name });
-      const loaded = await loadItem(item, signal);
-      const bytes = await validateDocumentFile(loaded.file);
-      const contentHash = await hashDocumentContent(loaded.file, bytes);
-      await validateEntry?.({ item: loaded, bytes, contentHash });
-      // The file/Blob remains available for staging. Release the temporary
-      // validation buffer before moving on to the next selected file.
-      prepared.push({ item: loaded, contentHash });
-    } catch (error) {
-      prepared.push({ item, error });
-    }
-    await onCheckpoint?.({
-      stage: "validated",
-      processed: index + 1,
-      total: items.length,
-      resourceIds: [],
-    });
-  }
+  const prepared = Array(items.length);
+  let validationIndex = 0;
+  let validatedCount = 0;
+  const validationWorkers = Array.from(
+    { length: Math.min(3, items.length) },
+    async () => {
+      while (validationIndex < items.length) {
+        const index = validationIndex++;
+        const item = items[index];
+        try {
+          throwIfAborted(signal);
+          const loaded = await loadItem(item, signal);
+          const bytes = await validateDocumentFile(loaded.file);
+          const contentHash = await hashDocumentContent(loaded.file, bytes);
+          await validateEntry?.({ item: loaded, bytes, contentHash });
+          // Keep only the Blob and digest; large byte buffers are released.
+          prepared[index] = { item: loaded, contentHash };
+        } catch (error) {
+          prepared[index] = { item, error };
+        }
+        validatedCount += 1;
+        onProgress?.({ stage: "processing", completed: validatedCount, total: items.length, name: item.name });
+        await onCheckpoint?.({
+          stage: "validated",
+          processed: validatedCount,
+          total: items.length,
+          resourceIds: [],
+        });
+      }
+    },
+  );
+  await Promise.all(validationWorkers);
 
   const valid = prepared.filter((entry) => !entry.error);
   const duplicateByHash = await findDuplicateResources(
@@ -89,11 +98,16 @@ export async function importDocuments({
   let batchUnderstanding = new Map();
   if (typeof understandBatch === "function" && unique.length) {
     try {
-      const entries = await Promise.all(unique.map(async (entry, index) => ({
+      // PDF extraction and rendering read from the Blob directly; do not
+      // allocate a second full-file buffer just to start batch preflight.
+      const entries = unique.map((entry, index) => ({
         item: entry.item,
         resource: staged[index],
-        bytes: await validateDocumentFile(entry.item.file),
-      })));
+        // Read PDF bytes lazily inside the bounded preflight worker pool.
+        // This avoids holding twenty large ArrayBuffers at once.
+        bytes: null,
+        getBytes: () => validateDocumentFile(entry.item.file),
+      }));
       batchUnderstanding = await understandBatch(entries, signal) || new Map();
     } catch (error) {
       if (error?.name === "AbortError") throw error;
@@ -124,7 +138,15 @@ export async function importDocuments({
     const stagedResource = staged[index];
     let processedResource = null;
     try {
-      const bytes = await validateDocumentFile(entry.item.file);
+      const batchResult = batchUnderstanding instanceof Map
+        ? batchUnderstanding.get(stagedResource.id) || null
+        : batchUnderstanding?.[stagedResource.id] || null;
+      const preflightComplete = Boolean(
+        batchResult?.localExtracted || batchResult?.visualResult || batchResult?.batchError,
+      );
+      // PDF/image preflight already consumed the file bytes. Do not read the
+      // same large file again just to pass an unused buffer into recognition.
+      const bytes = preflightComplete ? null : await validateDocumentFile(entry.item.file);
       onProgress?.({
         stage: "analysing",
         completed: completedCount,
@@ -137,7 +159,7 @@ export async function importDocuments({
         entry.item,
         (progress) => onProgress?.({ ...progress, name: entry.item.name }),
         signal,
-        batchUnderstanding instanceof Map ? batchUnderstanding.get(stagedResource.id) || null : batchUnderstanding?.[stagedResource.id] || null,
+        batchResult,
       );
       const normalizedDuplicate = resource.normalizedContentHash
         ? normalizedBatch.get(resource.normalizedContentHash) || await findDuplicateResourceByNormalizedHash(

@@ -80,7 +80,7 @@ import {
   downloadPortableDocument,
   resolvePortableExport,
 } from "../services/portableLibrary";
-import { hasGeminiConsent, requestGeminiEvidence, requestGeminiBatchEvidence } from "../services/geminiIntelligence";
+import { hasGeminiConsent, readGeminiCache, requestGeminiEvidence, requestGeminiBatchEvidence } from "../services/geminiIntelligence";
 import styles from "./Resources.module.css";
 import "./ResourcesOverrides.css";
 
@@ -212,9 +212,16 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
   let documentFingerprint = resource.fingerprint;
   try {
     const format = getDocumentFormat(resource.name);
-    let extracted = batchGeminiResult?.localExtracted || (format.key === "pdf"
-      ? await extractPdfText(resource.blob, fileBytes, { maxPages: 6, maxChars: 30_000 })
-      : await extractDocumentContent(resource.blob, fileBytes));
+    const earlyMime = String(resource.mimeType || format.mimeType || "").toLowerCase();
+    const isRasterImage = ["png", "jpg", "jpeg", "webp"].includes(format.key) || earlyMime.startsWith("image/");
+    // A cached visual classification means raster files need no second read
+    // or ZIP/PDF parsing pass during per-document finalization.
+    const cachedVisual = batchGeminiResult?.visualResult && isRasterImage;
+    let extracted = batchGeminiResult?.localExtracted || (cachedVisual
+      ? { text: "", pageCount: 1, sampledPages: [], pageTextLengths: {}, truncated: false, extractionStatus: "visual-cache", embeddedImages: [] }
+      : format.key === "pdf"
+        ? await extractPdfText(resource.blob, fileBytes, { maxPages: 6, maxChars: 30_000 })
+        : await extractDocumentContent(resource.blob, fileBytes));
     let {
       text, pageCount, sampledPages, pageTextLengths, truncated, extractionStatus, embeddedImages,
     } = extracted;
@@ -386,7 +393,7 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
             ocrResult = {
               ...ocrResult,
               status: geminiResult.status === "completed" || geminiResult.status === "cached"
-                ? "delegated-to-gemini"
+                ? "delegated-to-visual-analysis"
                 : geminiResult.status,
               pages: visualPages.map(({ pageNumber }) => ({ pageNumber })),
             };
@@ -1048,21 +1055,33 @@ function Resources() {
             const mime = String(entry.resource.mimeType || format.mimeType || "").toLowerCase();
             const isImage = ["png", "jpg", "jpeg", "webp"].includes(format.key) || mime.startsWith("image/");
             if (isImage) {
+              const cached = readGeminiCache(accountId, entry.resource.contentHash);
+              if (cached) {
+                localContexts.set(entry.resource.id, { visualResult: { ...cached, status: "cached" } });
+                return;
+              }
               const page = await prepareImageForGemini(entry.resource.blob, { pageNumber: 1 });
               visualCandidates.push({ id: entry.resource.id, filename: entry.item.name, contentHash: entry.resource.contentHash, pages: [page] });
               return;
             }
             if (format.key === "pdf") {
-              const extracted = await extractPdfText(entry.resource.blob, entry.bytes, { maxPages: 6, maxChars: 18000 });
+              // Load one PDF buffer inside the bounded worker pool and reuse it
+              // for text extraction and page rendering.
+              const bytes = entry.bytes || await entry.getBytes?.();
+              const extracted = await extractPdfText(entry.resource.blob, bytes, { maxPages: 4, maxChars: 12000 });
               localContexts.set(entry.resource.id, { localExtracted: extracted });
               const selection = selectOcrPages({ text: extracted.text, sampledPages: extracted.sampledPages, pageTextLengths: extracted.pageTextLengths });
               if (selection.needsFallback) {
-                // One cover/title page plus one representative content page is
-                // usually enough for triage; avoid rendering three large images.
+                const cached = readGeminiCache(accountId, entry.resource.contentHash);
+                if (cached) {
+                  localContexts.set(entry.resource.id, { localExtracted: extracted, visualResult: { ...cached, status: "cached" } });
+                  return;
+                }
+                // One cover/title page plus the first content page is enough for
+                // fast triage in most course packs and past-question papers.
                 const pageCount = Math.max(1, Number(extracted.pageCount) || 1);
-                const contentPage = Math.max(1, Math.ceil(pageCount / 2));
-                const pageNumbers = [...new Set([1, contentPage])];
-                const pages = await renderPdfPagesForGemini(entry.resource.blob, entry.bytes, pageNumbers, { signal });
+                const pageNumbers = [...new Set([1, Math.min(2, pageCount)])];
+                const pages = await renderPdfPagesForGemini(entry.resource.blob, bytes, pageNumbers, { signal });
                 if (pages.length) visualCandidates.push({
                   id: entry.resource.id,
                   filename: entry.item.name,
@@ -1086,7 +1105,8 @@ function Resources() {
                   await prepareEntry(entry);
                 } catch (error) {
                   if (error?.name === "AbortError") throw error;
-                  console.warn("Document preflight skipped; per-file analysis will handle it.", {
+                  localContexts.set(entry.resource.id, { batchError: error?.message || "Visual preparation failed." });
+                  console.warn("Document visual preparation failed.", {
                     name: entry.item.name,
                     message: error?.message || "Preparation failed.",
                   });
@@ -1110,7 +1130,7 @@ function Resources() {
             const local = localContexts.get(entry.resource.id) || {};
             const visualResult = visualResults.get(entry.resource.id) || null;
             const missingBatchResult = visualCandidateIds.has(entry.resource.id) && !visualResult;
-            if (local.localExtracted || visualResult || missingBatchResult) {
+            if (local.localExtracted || local.batchError || visualResult || missingBatchResult) {
               contexts.set(entry.resource.id, {
                 ...local,
                 ...(visualResult ? { visualResult } : {}),

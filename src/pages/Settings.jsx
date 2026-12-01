@@ -71,13 +71,13 @@ function Settings() {
           <p>Scans, photos, screenshots and image-based pages can be analysed by an external AI service. Local OCR is not used for these files.</p>
         </div>
 
-        <label className="settings-account-card" htmlFor="gemini-document-consent">
+        <label className="settings-account-card" htmlFor="visual-document-consent">
           <div className="settings-account-details">
             <strong>Allow visual document analysis</strong>
             <span>When enabled, selected page images are sent securely to an external AI service to identify useful academic evidence. Original files stay in RxCT local storage, and ordinary readable documents are not sent.</span>
           </div>
           <input
-            id="gemini-document-consent"
+            id="visual-document-consent"
             type="checkbox"
             checked={geminiEnabled}
             onChange={handleGeminiChange}
