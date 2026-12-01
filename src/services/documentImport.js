@@ -18,6 +18,7 @@ export async function importDocuments({
   items,
   buildResource,
   understand,
+  understandBatch,
   onDuplicate,
   onNearDuplicate,
   onProgress,
@@ -85,6 +86,22 @@ export async function importDocuments({
 
   const published = [];
   const processed = [];
+  let batchUnderstanding = new Map();
+  if (typeof understandBatch === "function" && unique.length) {
+    try {
+      const entries = await Promise.all(unique.map(async (entry, index) => ({
+        item: entry.item,
+        resource: staged[index],
+        bytes: await validateDocumentFile(entry.item.file),
+      })));
+      batchUnderstanding = await understandBatch(entries, signal) || new Map();
+    } catch (error) {
+      if (error?.name === "AbortError") throw error;
+      // Batch analysis is an optimization, not a reason to lose local imports.
+      batchUnderstanding = new Map();
+      onProgress?.({ stage: "batch-fallback", completed: 0, total: unique.length, message: error?.message || "Batch analysis unavailable; using individual analysis." });
+    }
+  }
   let successfulImports = 0;
   const nearDuplicateReports = [];
   let completedCount = 0;
@@ -110,6 +127,7 @@ export async function importDocuments({
         entry.item,
         (progress) => onProgress?.({ ...progress, name: entry.item.name }),
         signal,
+        batchUnderstanding instanceof Map ? batchUnderstanding.get(stagedResource.id) || null : batchUnderstanding?.[stagedResource.id] || null,
       );
       const normalizedDuplicate = resource.normalizedContentHash
         ? normalizedBatch.get(resource.normalizedContentHash) || await findDuplicateResourceByNormalizedHash(
