@@ -2154,7 +2154,7 @@ if (controller.signal.aborted) return;
             <SubjectFolder
               key={`${accountId}:${activeSubject.id}`}
               accountId={accountId}
-              course={activeSubject}
+              subject={activeSubject}
               resources={courseResources}
               description={courseDescriptions[activeSubject.id] || ""}
               onBack={() => setActiveSubjectId(null)}
@@ -2627,7 +2627,7 @@ function SubjectFolder({ accountId, subject, resources, description, onBack, onS
   };
 
   return (
-    <section className="resourceSubjectFolder">
+    <section className="resourceCourseFolder">
       <button type="button" className="resourceBackButton" onClick={onBack}>
         <i className="fa-solid fa-arrow-left" /> All subjects
       </button>
