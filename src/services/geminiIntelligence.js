@@ -95,9 +95,19 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
   if (!uncached.length) return results;
   throwIfAborted(signal);
   onProgress?.({ stage: "visual-preparing", completed: 0, total: uncached.length });
+  let encodedBytes = 0;
+  const bounded = [];
+  for (const doc of uncached) {
+    const page = doc.pages[0];
+    const encodedLength = String(page?.imageData || "").length;
+    const estimatedBytes = Math.ceil(encodedLength * 0.75);
+    if (encodedBytes + estimatedBytes > 22 * 1024 * 1024) continue;
+    encodedBytes += estimatedBytes;
+    bounded.push(doc);
+  }
   const payload = {
     action: "understand_batch",
-    documents: uncached.map((doc) => ({
+    documents: bounded.map((doc) => ({
       id: String(doc.id),
       filename: String(doc.filename || "document").slice(0, 255),
       content_hash: String(doc.contentHash || ""),
@@ -127,7 +137,7 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
       evidence: item.evidence || {},
       model: data.model || null,
     };
-    const source = uncached.find((doc) => doc.id === item.id);
+    const source = bounded.find((doc) => doc.id === item.id);
     if (source && result.text) {
       results.set(source.id, result);
       writeGeminiCache(accountId, source.contentHash, result);
