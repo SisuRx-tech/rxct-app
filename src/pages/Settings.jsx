@@ -68,13 +68,13 @@ function Settings() {
       <section className="settings-section">
         <div className="settings-section-heading">
           <h2>Document understanding</h2>
-          <p>Scans, photos, screenshots and image-based pages are sent directly to Gemini for visual reading. Local OCR is not used for these files.</p>
+          <p>Scans, photos, screenshots and image-based pages can be analysed by an external AI service. Local OCR is not used for these files.</p>
         </div>
 
         <label className="settings-account-card" htmlFor="gemini-document-consent">
           <div className="settings-account-details">
-            <strong>Allow Gemini visual analysis</strong>
-            <span>When enabled, selected page images may be sent to Google for harder-to-read documents. Original files stay in RxCT local storage, and ordinary readable documents are not sent.</span>
+            <strong>Allow visual document analysis</strong>
+            <span>When enabled, selected page images are sent securely to an external AI service to identify useful academic evidence. Original files stay in RxCT local storage, and ordinary readable documents are not sent.</span>
           </div>
           <input
             id="gemini-document-consent"
