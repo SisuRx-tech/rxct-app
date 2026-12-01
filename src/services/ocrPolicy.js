@@ -20,10 +20,15 @@ export function selectOcrPages(extraction) {
   const sparsePages = sampledPages.filter((pageNumber) => Number(lengths[pageNumber] || 0) < 80);
   const sparseRatio = sampledPages.length ? sparsePages.length / sampledPages.length : 1;
   const needsFallback = textLength < 180 || sparseRatio >= 0.4;
-  const pagesNeedingOcr = sparsePages.length ? sparsePages : sampledPages;
+  const pageCount = Math.max(0, Number(extraction?.pageCount) || 0);
+  const representativePages = pageCount > 0
+    ? [...new Set([1, Math.ceil(pageCount / 2), pageCount])]
+    : (sparsePages.length ? sparsePages : sampledPages);
   return {
     needsFallback,
-    pages: (needsFallback ? pagesNeedingOcr : []).slice(0, OCR_PAGE_LIMIT),
+    // Keep the visual sample representative and deterministic: first,
+    // middle, last. The OCR loop can stop early when the first page is enough.
+    pages: (needsFallback ? representativePages : []).slice(0, OCR_PAGE_LIMIT),
     reason: textLength < 180 ? "little-extractable-text" : sparseRatio >= 0.4 ? "incomplete-page-coverage" : "sufficient-text",
   };
 }
