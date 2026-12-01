@@ -123,7 +123,7 @@ export async function importDocuments({
               context,
             );
             preprocessedResources.set(entry.resource.id, result);
-            const locallyPublished = result.documentType === "past-question" || result.courseId
+            const locallyPublished = result.documentType === "past-question" || result.subjectId || result.courseId
               ? { ...result, recognitionStatus: "classified", publicationStatus: "published" }
               : {
                 ...result,
