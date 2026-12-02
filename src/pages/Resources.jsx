@@ -159,6 +159,13 @@ function getCurriculumPlacement(resource, currentCourseIds) {
     : "outside-current-curriculum";
 }
 
+function isLibraryVisibleResource(resource) {
+  if (resource.publicationStatus === "published" || resource.recognitionStatus === "unresolved-skipped") return true;
+  if (resource.publicationStatus === "staged") return false;
+  return !["processing", "staged", "analysing", "awaiting-classification", "recognition-uncertain", "recognition-failed"]
+    .includes(resource.recognitionStatus);
+}
+
 function getDocumentUnderstandingStatus(recognition, assignedCourse, assignedSubject = null) {
   if (assignedSubject || assignedCourse) return "classified";
   if (!recognition || recognition.noMatch || recognition.ambiguous) return "recognition-uncertain";
@@ -706,7 +713,7 @@ function Resources() {
     });
     const placedLocalItems = applyCurriculumPlacement(currentLocalItems);
     let items = placedLocalItems;
-    setResources(items);
+    setResources(items.filter(isLibraryVisibleResource));
     setCourseDescriptions(descriptions);
     // Rehydrate the existing assignment queue after a refresh. Skipped items
     // are deliberately excluded so Skip keeps its established meaning.
@@ -747,7 +754,7 @@ function Resources() {
     } catch {
       // Offline access is expected; local resources are already visible.
     }
-    setResources(items);
+    setResources(items.filter(isLibraryVisibleResource));
     setCourseDescriptions(descriptions);
   }, [accountId, currentCurriculumIds, profileLevel, profileSemester]);
 
@@ -1059,12 +1066,9 @@ function Resources() {
             checkpoint: { ...job.checkpoint, ...checkpoint },
             processedItems: checkpoint.processed || 0,
           }).catch(() => {});
-          // Staging is already durable. Paint the saved files immediately
-          // without calling the full refresh path, which intentionally treats
-          // active jobs as recoverable interruptions.
-          if (["persisted", "published", "awaiting-classification"].includes(checkpoint.stage)) {
-            getResources(accountId).then(setResources).catch(() => {});
-          }
+          // Keep staged and partially classified imports out of the visible
+          // library. The single refresh after importDocuments resolves publishes
+          // the batch only after all recognition work has settled.
         },
         onDuplicate: async ({ item }, duplicate) => {
           if (duplicate.cloudItemId) await updateCloudResource(duplicate.cloudItemId, { display_name: item.name });
