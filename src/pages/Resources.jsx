@@ -694,10 +694,14 @@ function Resources() {
           { accountId, filename: item.name, profileLevel, profileSemester },
         );
         if (!recognition.highConfidence || !recognition.best?.course) return item;
+        const subject = getSubjectForCourse(recognition.best.course);
+        if (!subject) return item;
         return {
           ...item,
-          courseId: recognition.best.course.id,
-          course: recognition.best.course,
+          courseId: null,
+          course: null,
+          subjectId: subject.id,
+          subject: subject.name,
           assignmentStatus: "auto",
           recognitionStatus: "classified",
           publicationStatus: "published",
@@ -727,7 +731,7 @@ function Resources() {
     // are deliberately excluded so Skip keeps its established meaning.
     const recoverableAssignments = currentLocalItems
       .filter((item) =>
-        !item.courseId &&
+        !getResourceSubject(item) &&
         item.documentType !== "past-question" &&
         item.documentType !== "uncertain" &&
         item.assignmentStatus !== "skipped" &&
@@ -1969,7 +1973,7 @@ if (controller.signal.aborted) return;
       failedFiles.push(...batch.failures.map(({ item, error }) => `${item.name}: ${error.message || "could not be imported"}`));
       unassignedResources.push(...batch.resources
         .filter((resource) => !getResourceSubject(resource) && resource.documentType !== "past-question" && resource.documentType !== "uncertain")
-        .map((resource) => ({ resource, suggestedCourseId: resource.suggestions?.[0]?.courseId || "" })));
+        .map((resource) => ({ resource, suggestedCourseId: resource.suggestions?.[0]?.subjectId || "" })));
 
       await refresh();
 
@@ -2648,11 +2652,11 @@ function CourseFolder({ accountId, course, resources, description, onBack, onSav
   return (
     <section className="resourceCourseFolder">
       <button type="button" className="resourceBackButton" onClick={onBack}>
-        <i className="fa-solid fa-arrow-left" /> All courses
+        <i className="fa-solid fa-arrow-left" /> All subjects
       </button>
       <div className="resourceFolderHeading">
         <span className="resourceFolderIcon"><i className="fa-regular fa-folder-open" /></span>
-        <div><strong>{course.code}</strong><h3>{course.title}</h3></div>
+        <div><h3>{course.title}</h3></div>
         <span>{resources.length} {resources.length === 1 ? "resource" : "resources"}</span>
       </div>
       <section className="resourceUsefulPanel">
@@ -2768,7 +2772,7 @@ function CourseFolder({ accountId, course, resources, description, onBack, onSav
             >
               <span className="resourceConfirmIcon"><i className="fa-regular fa-trash-can" /></span>
               <h4 id="resource-confirm-title">Delete this reminder?</h4>
-              <p>This reminder will be permanently removed from this course.</p>
+              <p>This reminder will be permanently removed from this subject.</p>
               <div className="resourceConfirmActions">
                 <button type="button" onClick={() => setPendingDeleteTaskId(null)}>Cancel</button>
                 <button type="button" className="isDanger" onClick={removeBrainTask}>Delete reminder</button>
@@ -2779,8 +2783,8 @@ function CourseFolder({ accountId, course, resources, description, onBack, onSav
       </section>
       <ResourceList
         resources={resources}
-        emptyTitle="No documents in this course yet"
-        emptyText="Upload a PDF and assign it to this course."
+        emptyTitle="No documents in this subject yet"
+        emptyText="Upload a document and RxCT will organize it under this subject."
         onOpen={onOpen}
         onAssign={onAssign}
         onDelete={onDelete}
