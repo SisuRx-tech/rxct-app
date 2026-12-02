@@ -248,7 +248,7 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
     // Only spend the larger extraction budget when the bounded first pass
     // cannot safely identify the subject. This catches textbooks whose useful
     // headings occur later without making every import pay the full cost.
-    if (format.key === "pdf" && !batchGeminiResult?.localExtracted && !recognition.highConfidence && pageCount > (sampledPages?.length || 0)) {
+    if (format.key === "pdf" && !recognition.highConfidence && pageCount > (sampledPages?.length || 0)) {
       const expanded = await extractPdfText(resource.blob, fileBytes, { maxPages: 10, maxChars: 80_000 });
       text = expanded.text;
       pageCount = expanded.pageCount;
@@ -1028,7 +1028,7 @@ function Resources() {
         },
         buildResource: (item, contentHash, status) => buildImportedResource(item, contentHash, accountId, status, "local"),
         understandBatch: async (entries, signal, { onLocalReady } = {}) => {
-          if (!hasGeminiConsent(accountId)) return new Map();
+          const visualAnalysisAllowed = hasGeminiConsent(accountId);
           const visualCandidates = [];
           const localContexts = new Map();
           const prepareEntry = async (entry) => {
@@ -1036,6 +1036,12 @@ function Resources() {
             const mime = String(entry.resource.mimeType || format.mimeType || "").toLowerCase();
             const isImage = ["png", "jpg", "jpeg", "webp"].includes(format.key) || mime.startsWith("image/");
             if (isImage) {
+              if (!visualAnalysisAllowed) {
+                localContexts.set(entry.resource.id, {
+                  batchError: "Visual document analysis consent is required for images. Enable it in Settings, then retry.",
+                });
+                return;
+              }
               const cached = readGeminiCache(accountId, entry.resource.contentHash);
               if (cached) {
                 localContexts.set(entry.resource.id, { visualResult: { ...cached, status: "cached" } });
@@ -1049,7 +1055,7 @@ function Resources() {
               // Load one PDF buffer inside the bounded worker pool and reuse it
               // for text extraction and page rendering.
               const bytes = entry.bytes || await entry.getBytes?.();
-              const extracted = await extractPdfText(entry.resource.blob, bytes, { maxPages: 4, maxChars: 12000 });
+              const extracted = await extractPdfText(entry.resource.blob, bytes, { maxPages: 6, maxChars: 30000 });
               localContexts.set(entry.resource.id, { localExtracted: extracted });
               const selection = selectOcrPages({
                 text: extracted.text,
@@ -1058,6 +1064,13 @@ function Resources() {
                 pageCount: extracted.pageCount,
               });
               if (selection.needsFallback) {
+                if (!visualAnalysisAllowed) {
+                  localContexts.set(entry.resource.id, {
+                    localExtracted: extracted,
+                    batchError: "Visual document analysis consent is required for scanned pages. Enable it in Settings, then retry.",
+                  });
+                  return;
+                }
                 const cached = readGeminiCache(accountId, entry.resource.contentHash);
                 if (cached) {
                   localContexts.set(entry.resource.id, { localExtracted: extracted, visualResult: { ...cached, status: "cached" } });
@@ -1080,6 +1093,13 @@ function Resources() {
               const extracted = await extractDocumentContent(entry.resource.blob, bytes);
               localContexts.set(entry.resource.id, { localExtracted: extracted });
               if (extracted.embeddedImages?.length && String(extracted.text || "").trim().length < 180) {
+                if (!visualAnalysisAllowed) {
+                  localContexts.set(entry.resource.id, {
+                    localExtracted: extracted,
+                    batchError: "Visual document analysis consent is required for embedded images. Enable it in Settings, then retry.",
+                  });
+                  return;
+                }
                 const cached = readGeminiCache(accountId, entry.resource.contentHash);
                 if (cached) {
                   localContexts.set(entry.resource.id, { localExtracted: extracted, visualResult: { ...cached, status: "cached" } });
@@ -1105,7 +1125,6 @@ function Resources() {
           // A small worker pool overlaps independent PDF parsing without
           // flooding a mobile browser with twenty simultaneous render jobs.
           let preparationIndex = 0;
-          const localReadyTasks = [];
           const preparationWorkers = Array.from(
             { length: Math.min(3, entries.length) },
             async () => {
@@ -1119,7 +1138,7 @@ function Resources() {
                   if (!isVisualCandidate && (local.localExtracted || local.visualResult) && !local.batchError) {
                     // Start local recognition as soon as this document's local
                     // extraction completes; do not wait for other PDFs to render.
-                    localReadyTasks.push(Promise.resolve().then(() => onLocalReady?.(entry, local)));
+                    await onLocalReady?.(entry, local);
                   }
                 } catch (error) {
                   if (error?.name === "AbortError") throw error;
@@ -1134,9 +1153,8 @@ function Resources() {
             },
           );
           await Promise.all(preparationWorkers);
-          await Promise.all(localReadyTasks);
           const visualCandidateIds = new Set(visualCandidates.map((candidate) => candidate.id));
-          const visualResults = visualCandidates.length
+          const visualResults = visualCandidates.length && visualAnalysisAllowed
             ? await requestGeminiBatchEvidence({
                 accountId,
                 documents: visualCandidates,
