@@ -679,7 +679,7 @@ function Resources() {
     // This repairs resources saved by an older version without re-reading the
     // PDF or requiring the student to upload a duplicate again.
     const repairableItems = currentLocalItems.filter((item) =>
-      !item.courseId &&
+      !item.subjectId && !getResourceSubject(item) &&
       item.documentType !== "past-question" &&
       item.assignmentStatus !== "skipped" &&
       item.text &&
@@ -964,17 +964,15 @@ function Resources() {
   }), [query, resources]);
 
   const organizedResources = filteredResources.filter((item) =>
-    item.documentType !== "past-question" &&
-    item.courseId && ["eligible", "explicitly-included"].includes(item.curriculumStatus),
+    item.documentType !== "past-question" && Boolean(getResourceSubject(item)),
   );
   const unorganizedResources = filteredResources.filter((item) =>
-    item.documentType !== "past-question" &&
-    (!item.courseId || item.curriculumStatus === "curriculum-mapping-unavailable"),
+    item.documentType !== "past-question" && !getResourceSubject(item),
   );
   const pastQuestionResources = filteredResources.filter((item) => item.documentType === "past-question");
-  const activeCourse = offeredCourses.find((course) => course.id === activeCourseId);
-  const courseResources = activeCourse
-    ? organizedResources.filter((item) => item.courseId === activeCourse.id)
+  const activeSubject = LIBRARY_SUBJECTS.find((subject) => subject.id === activeCourseId);
+  const courseResources = activeSubject
+    ? organizedResources.filter((item) => getResourceSubject(item)?.id === activeSubject.id)
     : [];
 
   const lastResource = useMemo(() => resources
@@ -1236,8 +1234,8 @@ function Resources() {
       });
 
       const newlyCoursePending = batch.resources
-        .filter((resource) => !resource.courseId && resource.documentType !== "past-question" && resource.assignmentStatus !== "skipped")
-        .map((resource) => ({ resource, suggestedCourseId: resource.suggestions?.[0]?.courseId || "" }));
+        .filter((resource) => !resource.subjectId && resource.documentType !== "past-question" && resource.assignmentStatus !== "skipped")
+        .map((resource) => ({ resource, suggestedCourseId: resource.suggestions?.[0]?.subjectId || "" }));
       if (newlyCoursePending.length) {
         setPendingResources((current) => [...current, ...newlyCoursePending]);
         setPendingCourseId((current) => current || newlyCoursePending[0].suggestedCourseId);
@@ -1294,17 +1292,18 @@ function Resources() {
     }
   };
    
-  const assignResource = async (resource, courseId) => {
-    const course = OAU_PHARMD_COURSES.find((item) => item.id === courseId);
-    if (!course || !accountId || assigningCourse) return;
+  const assignResource = async (resource, subjectId) => {
+    const subject = LIBRARY_SUBJECTS.find((item) => item.id === subjectId);
+    if (!subject || !accountId || assigningCourse) return;
 
     setAssigningCourse(true);
-
     try {
       const updatedResource = {
         ...resource,
-        courseId,
-        course,
+        courseId: null,
+        course: null,
+        subjectId: subject.id,
+        subject: subject.name,
         assignmentStatus: "manual",
         recognitionStatus: "classified",
         publicationStatus: "published",
@@ -1313,32 +1312,16 @@ function Resources() {
       await saveResource(updatedResource);
       if (resource.cloudItemId) {
         await updateCloudResource(resource.cloudItemId, {
-          course_id: courseId,
+          course_id: null,
           assignment_status: "manual",
         });
       }
-
-      rememberCorrection(
-        accountId,
-        resource.fingerprint,
-        courseId,
-        resource.text || "",
-        {
-          previousCourseId: resource.courseId || null,
-          previousConfidence: resource.confidence || null,
-          evidenceLevel:
-            resource.assignmentStatus === "auto" || resource.assignmentStatus === "learned"
-              ? "strong"
-              : "weak",
-        },
-      );
-
       await refresh();
       setPendingResources((current) => current.slice(1));
       setPendingCourseId(pendingResources[1]?.suggestedCourseId || "");
-      notify("success", `Assigned to ${course.code}. RxCT will use this correction for similar documents.`);
+      notify("success", `Organized under ${subject.name}.`);
     } catch (saveError) {
-      notify("error", saveError.message || "Could not save that course assignment.");
+      notify("error", saveError.message || "Could not save that subject assignment.");
     } finally {
       setAssigningCourse(false);
     }
