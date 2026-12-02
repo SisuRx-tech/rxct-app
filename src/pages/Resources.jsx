@@ -181,6 +181,20 @@ const LIBRARY_SUBJECTS = [...new Map(
   OAU_PHARMD_COURSES.map((course) => getSubjectForCourse(course)).filter(Boolean).map((subject) => [subject.id, subject]),
 ).values()].sort((a, b) => a.name.localeCompare(b.name));
 
+function getSubjectRecognition(recognition) {
+  const ranked = new Map();
+  for (const candidate of recognition?.suggestions || []) {
+    const course = OAU_PHARMD_COURSES.find((item) => item.id === candidate.courseId);
+    const subject = getSubjectForCourse(course);
+    if (!subject) continue;
+    const current = ranked.get(subject.id) || { ...subject, score: 0, evidenceCount: 0 };
+    current.score = Math.max(current.score, Number(candidate.score) || 0);
+    current.evidenceCount += 1;
+    ranked.set(subject.id, current);
+  }
+  return [...ranked.values()].sort((a, b) => b.score - a.score);
+}
+
 function getResourceSubject(resource) {
   if (resource?.subjectId && resource?.subject) return { id: resource.subjectId, name: resource.subject };
   const legacyCourse = resource?.course || OAU_PHARMD_COURSES.find((course) => course.id === resource?.courseId);
@@ -287,19 +301,8 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
       profileSemester,
     };
     let recognition = recognizeCourse(text, OAU_PHARMD_COURSES, getAdaptivePatterns(accountId), recognitionOptions);
-    // Only spend the larger extraction budget when the bounded first pass
-    // cannot safely identify the subject. This catches textbooks whose useful
-    // headings occur later without making every import pay the full cost.
-    if (format.key === "pdf" && !recognition.highConfidence && pageCount > (sampledPages?.length || 0)) {
-      const expanded = await extractPdfText(resource.blob, fileBytes, { maxPages: 10, maxChars: 80_000 });
-      text = expanded.text;
-      pageCount = expanded.pageCount;
-      sampledPages = expanded.sampledPages;
-      pageTextLengths = expanded.pageTextLengths;
-      truncated = expanded.truncated;
-      extractionStatus = expanded.extractionStatus;
-      recognition = recognizeCourse(text, OAU_PHARMD_COURSES, getAdaptivePatterns(accountId), recognitionOptions);
-    }
+    // Text-based PDFs use the bounded local text pass only. Visual analysis
+    // is reserved for pages that the text-density check identifies as scans.
     const extractedTextBeforeOcr = text;
     let ocrResult = {
       status: "not-needed",
@@ -470,8 +473,16 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
     const learned = getRememberedCorrection(accountId, documentFingerprint, text);
     const canClassify = ocrEvidence.canAutoClassify || visualEvidenceReliable;
     const learnedCourse = learned ? OAU_PHARMD_COURSES.find((course) => course.id === learned.courseId) : null;
-    const recognizedCourse = recognition.highConfidence && canClassify ? recognition.best?.course : null;
-    const assignedSubject = getSubjectForCourse(learnedCourse || recognizedCourse);
+    const rankedSubjects = getSubjectRecognition(recognition);
+    const bestSubject = rankedSubjects[0] || null;
+    const secondSubject = rankedSubjects[1] || null;
+    const subjectIsConfident = Boolean(
+      canClassify &&
+      bestSubject &&
+      bestSubject.score >= 0.62 &&
+      (!secondSubject || bestSubject.score - secondSubject.score >= 0.10),
+    );
+    const assignedSubject = getSubjectForCourse(learnedCourse) || (subjectIsConfident ? bestSubject : null);
     // Course and document type are separate dimensions: a past question can
     // belong to a known course. A strong visual PQ signal must not be hidden
     // merely because course recognition also succeeded.
@@ -516,21 +527,12 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
         ocrEvidence,
         gemini: geminiResult,
       },
-      suggestions: [...new Map(recognition.suggestions.map(({ course, score, suggestionStrength, evidence }) => {
-        const subject = getSubjectForCourse(course);
-        return subject ? [subject.id, {
+      suggestions: rankedSubjects.map((subject) => ({
         subjectId: subject.id,
         subject: subject.name,
-        score,
-        suggestionStrength,
-        evidence: {
-          matchedTitleTerms: (evidence?.matchedTitleTerms || []).slice(0, 8),
-          matchedTopicPhrases: (evidence?.matchedTopicPhrases || []).slice(0, 8),
-          distinctiveTopicPhrases: (evidence?.distinctiveTopicPhrases || []).slice(0, 8),
-          matchedTopicTerms: (evidence?.matchedTopicTerms || []).slice(0, 12),
-        },
-      }] : [null, null];
-      }).filter(([id]) => id))].map(([, suggestion]) => suggestion),
+        score: subject.score,
+        suggestionStrength: subject.score >= 0.62 ? "strong" : "moderate",
+      })),
       updatedAt: new Date().toISOString(),
     };
   } catch (error) {
@@ -960,6 +962,8 @@ function Resources() {
   const filteredResources = useMemo(() => resources.filter((resource) => {
     const searchable = [
       resource.name,
+      resource.subject,
+      getResourceSubject(resource)?.name,
       resource.course?.title,
       resource.course?.code,
     ].join(" ").toLowerCase();
