@@ -124,26 +124,14 @@ export async function importDocuments({
               context,
             );
             preprocessedResources.set(entry.resource.id, result);
-            const locallyPublished = result.documentType === "past-question" || result.subjectId || result.courseId
-              ? { ...result, recognitionStatus: "classified", publicationStatus: "published" }
-              : {
-                ...result,
-                assignmentStatus: result.assignmentStatus === "skipped" ? "skipped" : "unassigned",
-                recognitionStatus: "awaiting-classification",
-                publicationStatus: "staged",
-              };
-            await saveResources([locallyPublished]);
+            // Keep the recognition result in memory only. Nothing enters the
+            // visible library until the complete import/analysis batch settles.
+            // The durable staged original remains available for crash recovery.
             onProgress?.({
               stage: "local-ready",
               completed: preprocessedResources.size,
               total: unique.length,
               name: entry.item.name,
-            });
-            await onCheckpoint?.({
-              stage: result.subjectId || result.courseId || result.documentType === "past-question" ? "published" : "awaiting-classification",
-              resourceIds: [result.id],
-              processed: preprocessedResources.size,
-              total: unique.length,
             });
           } catch (error) {
             if (error?.name === "AbortError") throw error;
