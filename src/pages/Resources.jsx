@@ -311,11 +311,12 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
             }
             visualPages = (batchGeminiResult.visualResult.pages || [{ pageNumber: 1 }]).map(({ pageNumber }) => ({ pageNumber }));
           } else if (format.key === "pdf") {
-            // Retry path uses the same bounded first/middle/last sample as
-            // batch imports. Never scan an entire long PDF for classification.
-            const pageNumbers = ocrSelection.pages.length
-              ? ocrSelection.pages
-              : [...new Set([1, Math.ceil(Math.max(1, pageCount) / 2), Math.max(1, pageCount)])];
+            // Retry path uses only the first and middle page, matching
+            // the normal batch path. Never render the entire PDF for classification.
+            const pageNumbers = [...new Set([
+              1,
+              Math.max(1, Math.ceil(Math.max(1, pageCount) / 2)),
+            ])];
             const batchPages = await renderPdfPagesForGemini(
               resource.blob,
               fileBytes,
@@ -1076,9 +1077,12 @@ function Resources() {
                   localContexts.set(entry.resource.id, { localExtracted: extracted, visualResult: { ...cached, status: "cached" } });
                   return;
                 }
-                // Representative first, middle and last pages avoid assuming
-                // the opening pages contain the useful course evidence.
-                const pageNumbers = selection.pages.slice(0, 3);
+                // Classification needs only the opening and middle page.
+                // Keep the visual payload deliberately small for mobile uploads.
+                const pageNumbers = [...new Set([
+                  1,
+                  Math.max(1, Math.ceil(extracted.pageCount / 2)),
+                ])];
                 const pages = await renderPdfPagesForGemini(entry.resource.blob, bytes, pageNumbers, { signal });
                 if (pages.length) visualCandidates.push({
                   id: entry.resource.id,
@@ -1106,7 +1110,12 @@ function Resources() {
                   return;
                 }
                 const pages = [];
-                for (const image of extracted.embeddedImages.slice(0, 3)) {
+                const embedded = extracted.embeddedImages;
+                const selectedImages = [...new Set([
+                  0,
+                  Math.max(0, Math.ceil(embedded.length / 2) - 1),
+                ])].map((index) => embedded[index]).filter(Boolean);
+                for (const image of selectedImages) {
                   pages.push(await prepareImageForGemini(
                     new Blob([image.data], { type: image.mimeType || "image/png" }),
                     { pageNumber: image.name },
