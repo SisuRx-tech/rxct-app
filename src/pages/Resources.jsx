@@ -2187,63 +2187,37 @@ if (controller.signal.aborted) return;
               resources={organizedResources}
               onOpen={openResource}
             />
-          ) : activeTab === "Organized" && activeCourse ? (
+          ) : activeTab === "Organized" && activeSubject ? (
             <CourseFolder
-              key={`${accountId}:${activeCourse.id}`}
+              key={`${accountId}:${activeSubject.id}`}
               accountId={accountId}
-              course={activeCourse}
+              course={{ id: activeSubject.id, code: "", title: activeSubject.name }}
               resources={courseResources}
-              description={courseDescriptions[activeCourse.id] || ""}
+              description=""
               onBack={() => setActiveCourseId(null)}
-              onSaveDescription={saveDescription}
+              onSaveDescription={() => {}}
               onOpen={openResource}
               onAssign={assignResource}
               onDelete={deleteResource}
             />
           ) : activeTab === "Organized" ? (
-            offeredCourses.length ? (
+            LIBRARY_SUBJECTS.length ? (
               <div className="resourceCourseGrid">
-                {[...offeredCourses].sort((a, b) =>
-                  String(a.code || "").localeCompare(String(b.code || ""), undefined, {
-                    numeric: true,
-                    sensitivity: "base",
-                  })
-                ).map((course) => {
-                  const count = organizedResources.filter(
-                    (resource) => resource.courseId === course.id,
-                  ).length;
-
+                {LIBRARY_SUBJECTS.map((subject) => {
+                  const count = organizedResources.filter((resource) => getResourceSubject(resource)?.id === subject.id).length;
+                  if (!count) return null;
                   return (
-                    <button
-                      type="button"
-                      className="resourceCourseTile"
-                      key={course.id}
-                      onClick={() => setActiveCourseId(course.id)}
-                    >
+                    <button type="button" className="resourceCourseTile" key={subject.id} onClick={() => setActiveCourseId(subject.id)}>
                       <span className="resourceFolderIcon"><i className="fa-regular fa-folder" /></span>
-                      <span className="resourceCourseText">
-                        <strong>{course.code}</strong>
-                        <span>{course.title}</span>
-                        {courseDescriptions[course.id] && (
-                          <small>{courseDescriptions[course.id]}</small>
-                        )}
-                      </span>
-                      <span className="resourceCourseCount">
-                        {count} {count === 1 ? "resource" : "resources"}
-                      </span>
+                      <span className="resourceCourseText"><strong>{subject.name}</strong></span>
+                      <span className="resourceCourseCount">{count} {count === 1 ? "resource" : "resources"}</span>
                       <i className="fa-solid fa-chevron-right resourceCourseArrow" />
                     </button>
                   );
                 })}
               </div>
             ) : (
-              <div className={styles.empty}>
-                <div className={styles.emptyIcon}><i className="fa-regular fa-folder-open" /></div>
-                <div>
-                  <h3>No courses selected yet</h3>
-                  <p>Choose your courses in your academic profile to create your course folders.</p>
-                </div>
-              </div>
+              <div className={styles.empty}><div className={styles.emptyIcon}><i className="fa-regular fa-folder-open" /></div><div><h3>No subjects yet</h3><p>Upload documents and RxCT will organize them by subject.</p></div></div>
             )
           ) : activeTab === "Unorganized" ? (
             <ResourceList
@@ -2821,60 +2795,40 @@ function CoursePrompt({ resource, selectedCourseId, setSelectedCourseId, suggest
       <section className={`${styles.modal} resourceCoursePrompt`} role="dialog" aria-modal="true" aria-labelledby="course-prompt-title">
         <div className={styles.modalHeader}>
           <div>
-            <span className={styles.sectionKicker}>COURSE ORGANIZATION · {queueCount} UNASSIGNED</span>
-            <h2 id="course-prompt-title">Where should this go?</h2>
+            <span className={styles.sectionKicker}>LIBRARY ORGANIZATION · {queueCount} NEED REVIEW</span>
+            <h2 id="course-prompt-title">Which subject is this about?</h2>
           </div>
           <span className="resourcePromptFile"><i className="fa-regular fa-file-pdf" /></span>
         </div>
         <p className={styles.modalIntro}>
-          <strong>{resource.name}</strong> has been saved. RxCT couldn't identify its course confidently, so choose one below.
+          <strong>{resource.name}</strong> is safely saved. RxCT couldn't identify its subject confidently. Choose the closest subject; it doesn't have to be an official course title.
         </p>
         {suggestions.length > 0 && (
           <div className="resourceSuggestionList">
-            <span>Possible matches</span>
+            <span>Possible subjects</span>
             {suggestions.slice(0, 3).map((suggestion) => {
-              const course = OAU_PHARMD_COURSES.find((item) => item.id === suggestion.courseId);
-              if (!course) return null;
+              const subject = LIBRARY_SUBJECTS.find((item) => item.id === suggestion.subjectId);
+              if (!subject) return null;
               return (
-                <button
-                  type="button"
-                  key={course.id}
-                  className={selectedCourseId === course.id ? "selected" : ""}
-                  onClick={() => setSelectedCourseId(course.id)}
-                >
-                  <span><strong>{course.code}</strong><small>{course.title}</small></span>
+                <button type="button" key={subject.id} className={selectedCourseId === subject.id ? "selected" : ""} onClick={() => setSelectedCourseId(subject.id)}>
+                  <span><strong>{subject.name}</strong></span>
                   <em>{formatConfidence(suggestion.score * 100)}</em>
                 </button>
               );
             })}
           </div>
         )}
-        <label className="resourceCourseSelectLabel" htmlFor="resource-course-select">Choose course</label>
-        <select
-          id="resource-course-select"
-          value={selectedCourseId}
-          disabled={assigningCourse}
-          onChange={(event) => setSelectedCourseId(event.target.value)}
-        >
-          <option value="">Select a course…</option>
-          {OAU_PHARMD_COURSES.map((course) => (
-            <option value={course.id} key={course.id}>
-              {course.code} · {course.title}
-            </option>
-          ))}
+        <label className="resourceCourseSelectLabel" htmlFor="resource-course-select">Choose subject</label>
+        <select id="resource-course-select" value={selectedCourseId} disabled={assigningCourse} onChange={(event) => setSelectedCourseId(event.target.value)}>
+          <option value="">Select a subject…</option>
+          {LIBRARY_SUBJECTS.map((subject) => <option value={subject.id} key={subject.id}>{subject.name}</option>)}
         </select>
         <div className={styles.modalActions}>
           <button type="button" className={styles.secondaryButton} onClick={onSkip}>Skip this</button>
           <button type="button" className={styles.secondaryButton} onClick={onSkipAll}>Skip all</button>
-          <button
-            type="button"
-            className={styles.primaryAction}
-            disabled={!selectedCourseId || assigningCourse}
-            aria-busy={assigningCourse}
-            onClick={onAssign}
-          >
+          <button type="button" className={styles.primaryAction} disabled={!selectedCourseId || assigningCourse} aria-busy={assigningCourse} onClick={onAssign}>
             {assigningCourse && <i className="fa-solid fa-spinner fa-spin" aria-hidden="true" />}
-            {assigningCourse ? " Assigning…" : "Assign course"}
+            {assigningCourse ? " Assigning…" : "Assign subject"}
           </button>
         </div>
       </section>
