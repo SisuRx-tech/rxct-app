@@ -145,6 +145,48 @@ function cloudItemToResource(item, accountId, local = null) {
   };
 }
 
+const SUBJECT_PREFIX_LABELS = Object.freeze({
+  GST: "General Studies",
+  ENT: "Entrepreneurship",
+  ANA: "Anatomy",
+  BCH: "Biochemistry",
+  PIO: "Physiology",
+  PCG: "Pharmacognosy",
+  PCH: "Pharmaceutical Chemistry",
+  PCT: "Pharmaceutics",
+  PHM: "Pharmaceutical Microbiology",
+  PAA: "Pharmacy Practice",
+  CLI: "Clinical Pharmacy",
+  PHA: "Pharmacology",
+  SAP: "Social and Administrative Pharmacy",
+  BTG: "Pharmaceutical Biotechnology",
+  PAT: "Pathology",
+  PSM: "Pharmaceutical Research Methods",
+});
+
+function getSubjectForCourse(course) {
+  if (!course) return null;
+  const title = String(course.title || "").toLowerCase();
+  if (/biopharmaceutics|pharmacokinetic/.test(title)) return { id: "biopharmaceutics-pharmacokinetics", name: "Biopharmaceutics & Pharmacokinetics" };
+  if (/histolog|neuroanatomy|anatomy/.test(title)) return { id: "anatomy", name: "Anatomy" };
+  if (/molecular biology/.test(title)) return { id: "molecular-biology", name: "Molecular Biology" };
+  if (/medicinal chemistry|drug design|radiopharmaceutical|pharmaceutical analysis|physical pharmaceutical chemistry|inorganic pharmaceutical chemistry|organic pharmaceutical chemistry/.test(title)) return { id: "pharmaceutical-chemistry", name: "Pharmaceutical Chemistry" };
+  if (/clinical pharmacy|pharmacotherapeutics|pharmaceutical care|clinical pharmacokinetic/.test(title)) return { id: "clinical-pharmacy", name: "Clinical Pharmacy" };
+  const prefix = String(course.code || "").trim().split(/\s+/)[0].toUpperCase();
+  const name = SUBJECT_PREFIX_LABELS[prefix];
+  return name ? { id: name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""), name } : null;
+}
+
+const LIBRARY_SUBJECTS = [...new Map(
+  OAU_PHARMD_COURSES.map((course) => getSubjectForCourse(course)).filter(Boolean).map((subject) => [subject.id, subject]),
+).values()].sort((a, b) => a.name.localeCompare(b.name));
+
+function getResourceSubject(resource) {
+  if (resource?.subjectId && resource?.subject) return { id: resource.subjectId, name: resource.subject };
+  const legacyCourse = resource?.course || OAU_PHARMD_COURSES.find((course) => course.id === resource?.courseId);
+  return getSubjectForCourse(legacyCourse);
+}
+
 function getCurriculumPlacement(resource, currentCourseIds) {
   if (resource.curriculumOverride === "include") return "explicitly-included";
   if (!resource.courseId) return "curriculum-mapping-unavailable";
@@ -428,11 +470,8 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
     const learned = getRememberedCorrection(accountId, documentFingerprint, text);
     const canClassify = ocrEvidence.canAutoClassify || visualEvidenceReliable;
     const learnedCourse = learned ? OAU_PHARMD_COURSES.find((course) => course.id === learned.courseId) : null;
-    const assignedCourse = learnedCourse || (
-      recognition.highConfidence && canClassify
-        ? recognition.best?.course
-        : null
-    );
+    const recognizedCourse = recognition.highConfidence && canClassify ? recognition.best?.course : null;
+    const assignedSubject = getSubjectForCourse(learnedCourse || recognizedCourse);
     // Course and document type are separate dimensions: a past question can
     // belong to a known course. A strong visual PQ signal must not be hidden
     // merely because course recognition also succeeded.
@@ -445,8 +484,8 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
     );
     documentType = geminiQuestionSignal
       ? { type: "past-question", confidence: geminiResult.confidence, evidence: { reason: "visual-question-signal" } }
-      : assignedCourse
-        ? { type: "course", confidence: recognition.confidence, evidence: { reason: "confident-course-recognition" } }
+      : assignedSubject
+        ? { type: "course", confidence: recognition.confidence, evidence: { reason: "confident-subject-recognition" } }
         : detectedDocumentType;
     return {
       ...resource,
@@ -455,15 +494,17 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
       contentSignature: buildContentSignature(text),
       text,
       pageCount,
-      courseId: assignedCourse?.id || null,
-      course: assignedCourse || null,
-      assignmentStatus: learnedCourse ? "learned" : assignedCourse ? "auto" : "unassigned",
-      recognitionStatus: getDocumentUnderstandingStatus(recognition, assignedCourse),
+      courseId: null,
+      course: null,
+      subjectId: assignedSubject?.id || null,
+      subject: assignedSubject?.name || null,
+      assignmentStatus: assignedSubject ? "auto" : "unassigned",
+      recognitionStatus: getDocumentUnderstandingStatus(recognition, assignedSubject),
       documentType: documentType.type === "unsupported" ? null : documentType.type,
       documentTypeVersion: documentType.type === "unsupported" ? null : 3,
       documentTypeConfidence: documentType.confidence,
       documentTypeEvidence: documentType.evidence,
-      publicationStatus: assignedCourse ? "published" : "staged",
+      publicationStatus: assignedSubject ? "published" : "staged",
       confidence: learned ? Math.round(learned.confidence * 100) : recognition.confidence,
       extraction: {
         sampledPages,
@@ -475,8 +516,11 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
         ocrEvidence,
         gemini: geminiResult,
       },
-      suggestions: recognition.suggestions.map(({ course, score, suggestionStrength, evidence }) => ({
-        courseId: course.id,
+      suggestions: [...new Map(recognition.suggestions.map(({ course, score, suggestionStrength, evidence }) => {
+        const subject = getSubjectForCourse(course);
+        return subject ? [subject.id, {
+        subjectId: subject.id,
+        subject: subject.name,
         score,
         suggestionStrength,
         evidence: {
@@ -485,7 +529,8 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
           distinctiveTopicPhrases: (evidence?.distinctiveTopicPhrases || []).slice(0, 8),
           matchedTopicTerms: (evidence?.matchedTopicTerms || []).slice(0, 12),
         },
-      })),
+      }] : [null, null];
+      }).filter(([id]) => id))].map(([, suggestion]) => suggestion),
       updatedAt: new Date().toISOString(),
     };
   } catch (error) {
