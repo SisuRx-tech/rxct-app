@@ -2861,279 +2861,125 @@ function CourseCoverage({ courses, resources, onOpen }) {
 }
 
 function ResourceCard({ resource, onOpen, onAssign, onDelete, onReanalyse, reanalyzing = false }) {
-  const [subjectId, setSubjectId] = useState(
-    resource.subjectId || getResourceSubject(resource)?.id || resource.suggestions?.[0]?.subjectId || "",
-  );
+  const [subjectId, setSubjectId] = useState(resource.subjectId || getResourceSubject(resource)?.id || resource.suggestions?.[0]?.subjectId || "");
   const [assignmentOpen, setAssignmentOpen] = useState(false);
   const [subjectSearch, setSubjectSearch] = useState("");
   const assignmentRef = useRef(null);
-
   useEffect(() => {
     if (!assignmentOpen) return;
-
     const handleOutsideTap = (event) => {
-      if (!assignmentRef.current?.contains(event.target)) {
-        setAssignmentOpen(false);
-      }
+      if (!assignmentRef.current?.contains(event.target)) setAssignmentOpen(false);
     };
-
     document.addEventListener("pointerdown", handleOutsideTap);
     return () => document.removeEventListener("pointerdown", handleOutsideTap);
   }, [assignmentOpen]);
 
   const suggestions = resource.suggestions || [];
-  const normalizedSubjectSearch = subjectSearch.trim().toLowerCase();
-  const matchesSubject = (subject) => subject.name.toLowerCase().includes(normalizedSubjectSearch);
-  const suggestedSubjects = suggestions.map((suggestion) => LIBRARY_SUBJECTS.find((subject) => subject.id === suggestion.subjectId)).filter((subject,index,list)=>subject && matchesSubject(subject) && list.findIndex((item)=>item?.id===subject.id)===index);
-  const suggestedSubjectIds = new Set(suggestedSubjects.map((subject)=>subject.id));
-  const otherSubjects = LIBRARY_SUBJECTS.filter((subject)=>!suggestedSubjectIds.has(subject.id)&&matchesSubject(subject));
-  const selectedSubject = LIBRARY_SUBJECTS.find((subject)=>subject.id===subjectId);
+  const normalizedSearch = subjectSearch.trim().toLowerCase();
+  const matchesSubject = (subject) => subject.name.toLowerCase().includes(normalizedSearch);
+  const suggestedSubjects = suggestions
+    .map((suggestion) => LIBRARY_SUBJECTS.find((subject) => subject.id === suggestion.subjectId))
+    .filter((subject, index, list) => subject && matchesSubject(subject) && list.findIndex((item) => item?.id === subject.id) === index);
+  const suggestedIds = new Set(suggestedSubjects.map((subject) => subject.id));
+  const otherSubjects = LIBRARY_SUBJECTS.filter((subject) => !suggestedIds.has(subject.id) && matchesSubject(subject));
+  const selectedSubject = LIBRARY_SUBJECTS.find((subject) => subject.id === subjectId);
+  const currentSubject = getResourceSubject(resource);
   const hasDriveSource = Boolean(resource.driveUrl);
-  const hasOpenSource = Boolean(
-    resource.blob || resource.cloudItemId || hasDriveSource,
-  );
+  const hasOpenSource = Boolean(resource.blob || resource.cloudItemId || hasDriveSource);
 
   return (
     <article className={styles.resourceCard}>
-      <span className={`${styles.resourceIcon} ${getResourceSubject(resource) ? styles.green : styles.orange}`}>
+      <span className={`${styles.resourceIcon} ${currentSubject ? styles.green : styles.orange}`}>
         <i className="fa-solid fa-file-pdf" />
       </span>
       <div className={styles.cardBody}>
         <div className={styles.cardTop}>
-          <span className={styles.fileType}>PDF · {resource.pageCount || "?"} pages</span>
+          <span className={styles.fileType}>{String(resource.name || "").split(".").pop()?.toUpperCase()} · {resource.pageCount || "?"} pages</span>
           <span className={styles.cardUpdated}>
-            <i className={`fa-solid ${
-              hasDriveSource
-                ? "fa-cloud"
-                : resource.cloudItemId
-                  ? "fa-cloud"
-                  : "fa-hard-drive"
-            }`} />
-            {hasDriveSource
-              ? "Google Drive"
-              : resource.cloudItemId
-                ? "Cloud saved"
-                : "Local only"}
+            <i className={`fa-solid ${hasDriveSource || resource.cloudItemId ? "fa-cloud" : "fa-hard-drive"}`} />
+            {hasDriveSource ? "Google Drive" : resource.cloudItemId ? "Cloud saved" : "Local only"}
           </span>
         </div>
-
         <h4>{resource.name}</h4>
         <p>
           {resource.documentType === "past-question"
             ? <><i className="fa-solid fa-clipboard-question" /> Past Questions</>
-            : getResourceSubject(resource)
-            ? <><i className="fa-solid fa-layer-group" /> {getResourceSubject(resource).name}</>
-            : "Needs a subject assignment"}
+            : currentSubject
+              ? <><i className="fa-solid fa-layer-group" /> {currentSubject.name}</>
+              : "Needs a subject assignment"}
         </p>
-        {false && (
-          <small className={styles.cardUpdated}>Outside current curriculum · All Documents</small>
-        )}
-        {false && (
-          <small className={styles.cardUpdated}>Curriculum placement unavailable · All Documents</small>
-        )}
-
-        {resource.processingError && (
-          <small className={styles.cardUpdated} role="status">
-            Analysis needs retry: {resource.processingError}
-          </small>
-        )}
+        {resource.processingError && <small className={styles.cardUpdated} role="status">Analysis needs retry: {resource.processingError}</small>}
         <div className={styles.cardActions}>
           {onReanalyse && resource.blob && (
-            <button
-              className={styles.openButton}
-              type="button"
-              disabled={reanalyzing}
-              onClick={() => onReanalyse(resource)}
-            >
+            <button className={styles.openButton} type="button" disabled={reanalyzing} onClick={() => onReanalyse(resource)}>
               <i className={`fa-solid ${reanalyzing ? "fa-spinner fa-spin" : "fa-rotate"}`} />
               {reanalyzing ? "Analysing…" : "Retry analysis"}
             </button>
           )}
-          <button
-            className={styles.openButton}
-            type="button"
-            disabled={!hasOpenSource}
-            onClick={() => onOpen(resource)}
-          >
-            <i className="fa-solid fa-file-arrow-up" />
-            {hasOpenSource ? "Open document" : "Source unavailable"}
+          <button className={styles.openButton} type="button" disabled={!hasOpenSource} onClick={() => onOpen(resource)}>
+            <i className="fa-solid fa-file-arrow-up" /> {hasOpenSource ? "Open document" : "Source unavailable"}
           </button>
-          <button
-            className={styles.deleteButton}
-            type="button"
-            onClick={() => onDelete(resource)}
-          >
+          <button className={styles.deleteButton} type="button" onClick={() => onDelete(resource)}>
             <i className="fa-solid fa-trash" /> Remove
           </button>
         </div>
-
-        {resource.documentType !== "past-question" && <div className={styles.assignment} ref={assignmentRef}>
-          <button
-            className={styles.assignmentTrigger}
-            type="button"
-            aria-expanded={assignmentOpen}
-            onClick={() => {
-              setSubjectSearch("");
-              setAssignmentOpen(true);
-            }}
-          >
-            <span>{getResourceSubject(resource) ? "Change subject" : "Assign a subject"}</span>
-            <i className="fa-solid fa-chevron-down" aria-hidden="true" />
-          </button>
-
-          {assignmentOpen && (
-            <div
-              className={`${styles.modalBackdrop} ${styles.courseAssignmentBackdrop}`}
-              onClick={(event) => {
-                if (event.target === event.currentTarget) {
-                  setAssignmentOpen(false);
-                  setSubjectSearch("");
-                }
-              }}
-            >
-              <section
-                className={`${styles.modal} ${styles.courseAssignmentModal}`}
-                role="dialog"
-                aria-modal="true"
-                aria-labelledby={`subject-assignment-title-${resource.id}`}
-              >
-                <div className={styles.modalHeader}>
-                  <div>
-                    <span className={styles.sectionKicker}>RESOURCE ORGANIZATION</span>
-                    <h2 id={`subject-assignment-title-${resource.id}`}>
-                      {resource.subjectId ? "Change subject" : "Assign a subject"}
-                    </h2>
+        {resource.documentType !== "past-question" && (
+          <div className={styles.assignment} ref={assignmentRef}>
+            <button className={styles.assignmentTrigger} type="button" aria-expanded={assignmentOpen} onClick={() => { setSubjectSearch(""); setAssignmentOpen(true); }}>
+              <span>{currentSubject ? "Change subject" : "Assign a subject"}</span>
+              <i className="fa-solid fa-chevron-down" aria-hidden="true" />
+            </button>
+            {assignmentOpen && (
+              <div className={`${styles.modalBackdrop} ${styles.courseAssignmentBackdrop}`} onClick={(event) => { if (event.target === event.currentTarget) setAssignmentOpen(false); }}>
+                <section className={`${styles.modal} ${styles.courseAssignmentModal}`} role="dialog" aria-modal="true" aria-labelledby={`subject-assignment-title-${resource.id}`}>
+                  <div className={styles.modalHeader}>
+                    <div><span className={styles.sectionKicker}>RESOURCE ORGANIZATION</span><h2 id={`subject-assignment-title-${resource.id}`}>{currentSubject ? "Change subject" : "Assign a subject"}</h2></div>
+                    <button type="button" className={styles.closeButton} onClick={() => setAssignmentOpen(false)} aria-label="Close subject picker"><i className="fa-solid fa-xmark" /></button>
                   </div>
-                  <button
-                    type="button"
-                    className={styles.closeButton}
-                    onClick={() => {
-                      setAssignmentOpen(false);
-                      setSubjectSearch("");
-                    }}
-                    aria-label="Close subject picker"
-                  >
-                    <i className="fa-solid fa-xmark" />
-                  </button>
-                </div>
-
-                <p className={styles.modalIntro}>
-                  Choose the subject for <strong>{resource.name}</strong>.
-                </p>
-
-                <div className={styles.coursePicker}>
-                  <label className={styles.coursePickerSearch}>
-                    <i className="fa-solid fa-magnifying-glass" />
-                    <input
-                      type="search"
-                      value={subjectSearch}
-                      onChange={(event) => setSubjectSearch(event.target.value)}
-                      placeholder="Search subjects"
-                      aria-label={`Search subjects for ${resource.name}`}
-                    />
-                  </label>
-
-                  <div className={styles.coursePickerList}>
-                    {suggestedSubjects.length > 0 && (
-                      <div className={styles.coursePickerGroup}>
-                        <span className={styles.coursePickerHeading}>
-                          Suggested for this document
-                        </span>
-
-                        {suggestedSubjects.map((course) => {
-                          const suggestion = suggestions.find(
-                            (item) => item.subjectId === subject.id
-                          );
-
-                          return (
-                          <button
-                            type="button"
-                            key={`suggested-${subject.id}`}
-                            className={`${styles.coursePickerOption} ${
-                              subjectId === subject.id ? styles.coursePickerSelected : ""
-                            }`}
-                            aria-pressed={subjectId === subject.id}
-                            onClick={() => setSubjectId(subject.id)}
-                          >
-                            <span>
-                              <strong>{subject.name}</strong>
-                              <small>{subject.name}</small>
-                            </span>
-                            <span className={styles.coursePickerMeta}>
-                              {suggestion?.score != null && (
-                                <small>{formatConfidence(suggestion.score * 100)} match</small>
-                              )}
-                              {subjectId === subject.id && (
-                                <i className="fa-solid fa-check" />
-                              )}
-                            </span>
-                          </button>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    <div className={styles.coursePickerGroup}>
-                      <span className={styles.coursePickerHeading}>
-                        {suggestedSubjects.length ? "Other courses" : "All courses"}
-                      </span>
-
-                      {otherSubjects.map((course) => (
-                        <button
-                          type="button"
-                          key={subject.id}
-                          className={`${styles.coursePickerOption} ${
-                            subjectId === subject.id ? styles.coursePickerSelected : ""
-                          }`}
-                          aria-pressed={subjectId === subject.id}
-                          onClick={() => setSubjectId(subject.id)}
-                        >
-                          <span>
-                            <strong>{subject.name}</strong>
-                            <small>{subject.name}</small>
-                          </span>
-                          {subjectId === subject.id && (
-                            <i className="fa-solid fa-check" />
-                          )}
-                        </button>
-                      ))}
-
-                      {!suggestedSubjects.length && !otherSubjects.length && (
-                        <p className={styles.coursePickerEmpty}>
-                          No matching courses found.
-                        </p>
+                  <p className={styles.modalIntro}>Choose the subject for <strong>{resource.name}</strong>.</p>
+                  <div className={styles.coursePicker}>
+                    <label className={styles.coursePickerSearch}>
+                      <i className="fa-solid fa-magnifying-glass" />
+                      <input type="search" value={subjectSearch} onChange={(event) => setSubjectSearch(event.target.value)} placeholder="Search subjects" aria-label={`Search subjects for ${resource.name}`} />
+                    </label>
+                    <div className={styles.coursePickerList}>
+                      {suggestedSubjects.length > 0 && (
+                        <div className={styles.coursePickerGroup}>
+                          <span className={styles.coursePickerHeading}>Suggested for this document</span>
+                          {suggestedSubjects.map((subject) => {
+                            const suggestion = suggestions.find((item) => item.subjectId === subject.id);
+                            return <button type="button" key={`suggested-${subject.id}`} className={`${styles.coursePickerOption} ${subjectId === subject.id ? styles.coursePickerSelected : ""}`} aria-pressed={subjectId === subject.id} onClick={() => setSubjectId(subject.id)}>
+                              <span><strong>{subject.name}</strong></span>
+                              <span className={styles.coursePickerMeta}>{suggestion?.score != null && <small>{formatConfidence(suggestion.score * 100)} match</small>}{subjectId === subject.id && <i className="fa-solid fa-check" />}</span>
+                            </button>;
+                          })}
+                        </div>
                       )}
+                      <div className={styles.coursePickerGroup}>
+                        <span className={styles.coursePickerHeading}>{suggestedSubjects.length ? "Other subjects" : "All subjects"}</span>
+                        {otherSubjects.map((subject) => <button type="button" key={subject.id} className={`${styles.coursePickerOption} ${subjectId === subject.id ? styles.coursePickerSelected : ""}`} aria-pressed={subjectId === subject.id} onClick={() => setSubjectId(subject.id)}>
+                          <span><strong>{subject.name}</strong></span>{subjectId === subject.id && <i className="fa-solid fa-check" />}
+                        </button>)}
+                        {!suggestedSubjects.length && !otherSubjects.length && <p className={styles.coursePickerEmpty}>No matching subjects found.</p>}
+                      </div>
+                    </div>
+                    <div className={styles.coursePickerFooter}>
+                      <span>{selectedSubject ? `${selectedSubject.name} selected` : "Choose a subject"}</span>
+                      <button className={styles.assignButton} type="button" disabled={!subjectId || subjectId === currentSubject?.id} onClick={() => { onAssign(resource, subjectId); setAssignmentOpen(false); setSubjectSearch(""); }}>
+                        {currentSubject ? "Save" : "Assign"}
+                      </button>
                     </div>
                   </div>
-
-                  <div className={styles.coursePickerFooter}>
-                    <span>
-                      {selectedSubject
-                        ? `${selectedSubject.name} selected`
-                        : "Choose a subject"}
-                    </span>
-                    <button
-                      className={styles.assignButton}
-                      type="button"
-                      disabled={!subjectId || subjectId === getResourceSubject(resource)?.id}
-                      onClick={() => {
-                        onAssign(resource, subjectId);
-                        setAssignmentOpen(false);
-                        setSubjectSearch("");
-                      }}
-                    >
-                      {getResourceSubject(resource) ? "Save" : "Assign"}
-                    </button>
-                  </div>
-                </div>
-              </section>
-            </div>
-          )}
-        </div>}
+                </section>
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </article>
   );
 }
+
 function PortableDialog({ resources, selection, setSelection, link, progress, error, busy, onCreate, onClose }) {
   const allSelected = resources.length > 0 && resources.every((resource) => selection.includes(resource.id));
   const selectedBytes = resources
