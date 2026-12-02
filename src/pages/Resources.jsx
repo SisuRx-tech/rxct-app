@@ -735,7 +735,7 @@ function Resources() {
       )
       .map((resource) => ({
         resource,
-        suggestedCourseId: resource.suggestions?.[0]?.courseId || "",
+        suggestedCourseId: resource.suggestions?.[0]?.subjectId || "",
       }));
     setPendingResources((current) => current.length ? current : recoverableAssignments);
     if (recoverableAssignments.length) {
@@ -1897,8 +1897,8 @@ if (controller.signal.aborted) return;
         importedCount = batch.imported;
         failedFiles.push(...batch.failures.map(({ item, error }) => `${item.name}: ${error.message || "could not be imported"}`));
         unassignedResources.push(...batch.resources
-          .filter((resource) => !resource.courseId && resource.documentType !== "past-question" && resource.documentType !== "uncertain")
-          .map((resource) => ({ resource, suggestedCourseId: resource.suggestions?.[0]?.courseId || "" })));
+          .filter((resource) => !getResourceSubject(resource) && resource.documentType !== "past-question" && resource.documentType !== "uncertain")
+          .map((resource) => ({ resource, suggestedCourseId: resource.suggestions?.[0]?.subjectId || "" })));
 
         await completeBackgroundJob(accountId, job.id, {
           processedItems: importedCount,
@@ -1968,7 +1968,7 @@ if (controller.signal.aborted) return;
       importedCount = batch.imported;
       failedFiles.push(...batch.failures.map(({ item, error }) => `${item.name}: ${error.message || "could not be imported"}`));
       unassignedResources.push(...batch.resources
-        .filter((resource) => !resource.courseId && resource.documentType !== "past-question" && resource.documentType !== "uncertain")
+        .filter((resource) => !getResourceSubject(resource) && resource.documentType !== "past-question" && resource.documentType !== "uncertain")
         .map((resource) => ({ resource, suggestedCourseId: resource.suggestions?.[0]?.courseId || "" })));
 
       await refresh();
@@ -2838,57 +2838,34 @@ function CoursePrompt({ resource, selectedCourseId, setSelectedCourseId, suggest
 
 function CourseCoverage({ courses, resources, onOpen }) {
   const [expanded, setExpanded] = useState(null);
-
+  const subjects = [...new Map(resources.map((resource) => getResourceSubject(resource)).filter(Boolean).map((subject) => [subject.id, subject])).values()].sort((a,b)=>a.name.localeCompare(b.name));
   return (
     <div className={styles.coverageList}>
-      {courses.length ? [...courses].sort((a, b) =>
-        String(a.code || "").localeCompare(String(b.code || ""), undefined, {
-          numeric: true,
-          sensitivity: "base",
-        })
-      ).map((course) => {
-        const items = resources.filter((resource) => resource.courseId === course.id);
-        const isOpen = expanded === course.id;
-
+      {subjects.length ? subjects.map((subject) => {
+        const items = resources.filter((resource) => getResourceSubject(resource)?.id === subject.id);
+        const isOpen = expanded === subject.id;
         return (
-          <div className={styles.coverageCourse} key={course.id}>
-            <button
-              type="button"
-              className={styles.coverageRow}
-              onClick={() => setExpanded(isOpen ? null : course.id)}
-            >
+          <div className={styles.coverageCourse} key={subject.id}>
+            <button type="button" className={styles.coverageRow} onClick={() => setExpanded(isOpen ? null : subject.id)}>
               <span className={items.length ? styles.coverageDotReady : styles.coverageDot} />
-              <div><strong>{course.code}</strong><span>{course.title}</span></div>
-              <em>{items.length ? `${items.length} document${items.length === 1 ? "" : "s"}` : "No document yet"}</em>
+              <div><strong>{subject.name}</strong><span>Subject</span></div>
+              <em>{items.length} document{items.length === 1 ? "" : "s"}</em>
               <i className={`fa-solid fa-chevron-${isOpen ? "up" : "down"}`} />
             </button>
-            {isOpen && (
-              <div className={styles.coverageDocuments}>
-                {items.length ? items.map((resource) => (
-                  <button type="button" key={resource.id} onClick={() => onOpen(resource)}>
-                    <i className="fa-regular fa-file-pdf" /> {resource.name}
-                  </button>
-                )) : <p>No resources assigned to this course yet.</p>}
-              </div>
-            )}
+            {isOpen && <div className={styles.coverageDocuments}>{items.map((resource) => <button type="button" key={resource.id} onClick={() => onOpen(resource)}><i className="fa-regular fa-file-pdf" /> {resource.name}</button>)}</div>}
           </div>
         );
-      }) : (
-        <div className={styles.empty}>
-          <h3>No profile courses found</h3>
-          <p>Select courses in your academic profile to see coverage.</p>
-        </div>
-      )}
+      }) : <div className={styles.empty}><h3>No organized subjects yet</h3><p>Subjects appear here when documents are organized.</p></div>}
     </div>
   );
 }
 
 function ResourceCard({ resource, onOpen, onAssign, onDelete, onReanalyse, reanalyzing = false }) {
-  const [courseId, setCourseId] = useState(
-    resource.courseId || resource.suggestions?.[0]?.courseId || "",
+  const [subjectId, setSubjectId] = useState(
+    resource.subjectId || getResourceSubject(resource)?.id || resource.suggestions?.[0]?.subjectId || "",
   );
   const [assignmentOpen, setAssignmentOpen] = useState(false);
-  const [courseSearch, setCourseSearch] = useState("");
+  const [subjectSearch, setSubjectSearch] = useState("");
   const assignmentRef = useRef(null);
 
   useEffect(() => {
@@ -2905,32 +2882,12 @@ function ResourceCard({ resource, onOpen, onAssign, onDelete, onReanalyse, reana
   }, [assignmentOpen]);
 
   const suggestions = resource.suggestions || [];
-  const normalizedCourseSearch = courseSearch.trim().toLowerCase();
-
-  const matchesCourse = (course) =>
-    `${course.code} ${course.title}`.toLowerCase().includes(normalizedCourseSearch);
-
-  const suggestedCourses = suggestions
-    .map((suggestion) =>
-      OAU_PHARMD_COURSES.find((course) => course.id === suggestion.courseId)
-    )
-    .filter((course, index, list) =>
-      course && matchesCourse(course) &&
-      list.findIndex((item) => item?.id === course.id) === index
-    );
-
-  const suggestedCourseIds = new Set(
-    suggestedCourses.map((course) => course.id)
-  );
-
-  const otherCourses = OAU_PHARMD_COURSES.filter(
-    (course) => !suggestedCourseIds.has(course.id) && matchesCourse(course)
-  );
-
-  const selectedCourse = OAU_PHARMD_COURSES.find(
-    (course) => course.id === courseId
-  );
-
+  const normalizedSubjectSearch = subjectSearch.trim().toLowerCase();
+  const matchesSubject = (subject) => subject.name.toLowerCase().includes(normalizedSubjectSearch);
+  const suggestedSubjects = suggestions.map((suggestion) => LIBRARY_SUBJECTS.find((subject) => subject.id === suggestion.subjectId)).filter((subject,index,list)=>subject && matchesSubject(subject) && list.findIndex((item)=>item?.id===subject.id)===index);
+  const suggestedSubjectIds = new Set(suggestedSubjects.map((subject)=>subject.id));
+  const otherSubjects = LIBRARY_SUBJECTS.filter((subject)=>!suggestedSubjectIds.has(subject.id)&&matchesSubject(subject));
+  const selectedSubject = LIBRARY_SUBJECTS.find((subject)=>subject.id===subjectId);
   const hasDriveSource = Boolean(resource.driveUrl);
   const hasOpenSource = Boolean(
     resource.blob || resource.cloudItemId || hasDriveSource,
@@ -2938,7 +2895,7 @@ function ResourceCard({ resource, onOpen, onAssign, onDelete, onReanalyse, reana
 
   return (
     <article className={styles.resourceCard}>
-      <span className={`${styles.resourceIcon} ${resource.courseId ? styles.green : styles.orange}`}>
+      <span className={`${styles.resourceIcon} ${getResourceSubject(resource) ? styles.green : styles.orange}`}>
         <i className="fa-solid fa-file-pdf" />
       </span>
       <div className={styles.cardBody}>
@@ -2964,14 +2921,14 @@ function ResourceCard({ resource, onOpen, onAssign, onDelete, onReanalyse, reana
         <p>
           {resource.documentType === "past-question"
             ? <><i className="fa-solid fa-clipboard-question" /> Past Questions</>
-            : resource.course
-            ? <><i className="fa-solid fa-layer-group" /> {resource.course.code} · {resource.course.title}</>
-            : "Needs a course assignment"}
+            : getResourceSubject(resource)
+            ? <><i className="fa-solid fa-layer-group" /> {getResourceSubject(resource).name}</>
+            : "Needs a subject assignment"}
         </p>
-        {resource.curriculumStatus === "outside-current-curriculum" && (
+        {false && (
           <small className={styles.cardUpdated}>Outside current curriculum · All Documents</small>
         )}
-        {resource.curriculumStatus === "curriculum-mapping-unavailable" && resource.courseId && (
+        {false && (
           <small className={styles.cardUpdated}>Curriculum placement unavailable · All Documents</small>
         )}
 
@@ -3016,11 +2973,11 @@ function ResourceCard({ resource, onOpen, onAssign, onDelete, onReanalyse, reana
             type="button"
             aria-expanded={assignmentOpen}
             onClick={() => {
-              setCourseSearch("");
+              setSubjectSearch("");
               setAssignmentOpen(true);
             }}
           >
-            <span>{resource.courseId ? "Change course" : "Assign a course"}</span>
+            <span>{getResourceSubject(resource) ? "Change subject" : "Assign a subject"}</span>
             <i className="fa-solid fa-chevron-down" aria-hidden="true" />
           </button>
 
@@ -3030,7 +2987,7 @@ function ResourceCard({ resource, onOpen, onAssign, onDelete, onReanalyse, reana
               onClick={(event) => {
                 if (event.target === event.currentTarget) {
                   setAssignmentOpen(false);
-                  setCourseSearch("");
+                  setSubjectSearch("");
                 }
               }}
             >
@@ -3038,13 +2995,13 @@ function ResourceCard({ resource, onOpen, onAssign, onDelete, onReanalyse, reana
                 className={`${styles.modal} ${styles.courseAssignmentModal}`}
                 role="dialog"
                 aria-modal="true"
-                aria-labelledby={`course-assignment-title-${resource.id}`}
+                aria-labelledby={`subject-assignment-title-${resource.id}`}
               >
                 <div className={styles.modalHeader}>
                   <div>
                     <span className={styles.sectionKicker}>RESOURCE ORGANIZATION</span>
-                    <h2 id={`course-assignment-title-${resource.id}`}>
-                      {resource.courseId ? "Change course" : "Assign a course"}
+                    <h2 id={`subject-assignment-title-${resource.id}`}>
+                      {resource.subjectId ? "Change subject" : "Assign a subject"}
                     </h2>
                   </div>
                   <button
@@ -3052,16 +3009,16 @@ function ResourceCard({ resource, onOpen, onAssign, onDelete, onReanalyse, reana
                     className={styles.closeButton}
                     onClick={() => {
                       setAssignmentOpen(false);
-                      setCourseSearch("");
+                      setSubjectSearch("");
                     }}
-                    aria-label="Close course picker"
+                    aria-label="Close subject picker"
                   >
                     <i className="fa-solid fa-xmark" />
                   </button>
                 </div>
 
                 <p className={styles.modalIntro}>
-                  Choose the course for <strong>{resource.name}</strong>.
+                  Choose the subject for <strong>{resource.name}</strong>.
                 </p>
 
                 <div className={styles.coursePicker}>
@@ -3069,44 +3026,44 @@ function ResourceCard({ resource, onOpen, onAssign, onDelete, onReanalyse, reana
                     <i className="fa-solid fa-magnifying-glass" />
                     <input
                       type="search"
-                      value={courseSearch}
-                      onChange={(event) => setCourseSearch(event.target.value)}
-                      placeholder="Search course code or title"
-                      aria-label={`Search courses for ${resource.name}`}
+                      value={subjectSearch}
+                      onChange={(event) => setSubjectSearch(event.target.value)}
+                      placeholder="Search subjects"
+                      aria-label={`Search subjects for ${resource.name}`}
                     />
                   </label>
 
                   <div className={styles.coursePickerList}>
-                    {suggestedCourses.length > 0 && (
+                    {suggestedSubjects.length > 0 && (
                       <div className={styles.coursePickerGroup}>
                         <span className={styles.coursePickerHeading}>
                           Suggested for this document
                         </span>
 
-                        {suggestedCourses.map((course) => {
+                        {suggestedSubjects.map((course) => {
                           const suggestion = suggestions.find(
-                            (item) => item.courseId === course.id
+                            (item) => item.subjectId === subject.id
                           );
 
                           return (
                           <button
                             type="button"
-                            key={`suggested-${course.id}`}
+                            key={`suggested-${subject.id}`}
                             className={`${styles.coursePickerOption} ${
-                              courseId === course.id ? styles.coursePickerSelected : ""
+                              subjectId === subject.id ? styles.coursePickerSelected : ""
                             }`}
-                            aria-pressed={courseId === course.id}
-                            onClick={() => setCourseId(course.id)}
+                            aria-pressed={subjectId === subject.id}
+                            onClick={() => setSubjectId(subject.id)}
                           >
                             <span>
-                              <strong>{course.code}</strong>
-                              <small>{course.title}</small>
+                              <strong>{subject.name}</strong>
+                              <small>{subject.name}</small>
                             </span>
                             <span className={styles.coursePickerMeta}>
                               {suggestion?.score != null && (
                                 <small>{formatConfidence(suggestion.score * 100)} match</small>
                               )}
-                              {courseId === course.id && (
+                              {subjectId === subject.id && (
                                 <i className="fa-solid fa-check" />
                               )}
                             </span>
@@ -3118,30 +3075,30 @@ function ResourceCard({ resource, onOpen, onAssign, onDelete, onReanalyse, reana
 
                     <div className={styles.coursePickerGroup}>
                       <span className={styles.coursePickerHeading}>
-                        {suggestedCourses.length ? "Other courses" : "All courses"}
+                        {suggestedSubjects.length ? "Other courses" : "All courses"}
                       </span>
 
-                      {otherCourses.map((course) => (
+                      {otherSubjects.map((course) => (
                         <button
                           type="button"
-                          key={course.id}
+                          key={subject.id}
                           className={`${styles.coursePickerOption} ${
-                            courseId === course.id ? styles.coursePickerSelected : ""
+                            subjectId === subject.id ? styles.coursePickerSelected : ""
                           }`}
-                          aria-pressed={courseId === course.id}
-                          onClick={() => setCourseId(course.id)}
+                          aria-pressed={subjectId === subject.id}
+                          onClick={() => setSubjectId(subject.id)}
                         >
                           <span>
-                            <strong>{course.code}</strong>
-                            <small>{course.title}</small>
+                            <strong>{subject.name}</strong>
+                            <small>{subject.name}</small>
                           </span>
-                          {courseId === course.id && (
+                          {subjectId === subject.id && (
                             <i className="fa-solid fa-check" />
                           )}
                         </button>
                       ))}
 
-                      {!suggestedCourses.length && !otherCourses.length && (
+                      {!suggestedSubjects.length && !otherSubjects.length && (
                         <p className={styles.coursePickerEmpty}>
                           No matching courses found.
                         </p>
@@ -3151,21 +3108,21 @@ function ResourceCard({ resource, onOpen, onAssign, onDelete, onReanalyse, reana
 
                   <div className={styles.coursePickerFooter}>
                     <span>
-                      {selectedCourse
-                        ? `${selectedCourse.code} selected`
-                        : "Choose a course"}
+                      {selectedSubject
+                        ? `${selectedSubject.name} selected`
+                        : "Choose a subject"}
                     </span>
                     <button
                       className={styles.assignButton}
                       type="button"
-                      disabled={!courseId || courseId === resource.courseId}
+                      disabled={!subjectId || subjectId === getResourceSubject(resource)?.id}
                       onClick={() => {
-                        onAssign(resource, courseId);
+                        onAssign(resource, subjectId);
                         setAssignmentOpen(false);
-                        setCourseSearch("");
+                        setSubjectSearch("");
                       }}
                     >
-                      {resource.courseId ? "Save" : "Assign"}
+                      {getResourceSubject(resource) ? "Save" : "Assign"}
                     </button>
                   </div>
                 </div>
