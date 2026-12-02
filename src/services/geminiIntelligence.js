@@ -135,53 +135,122 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
   }
   if (!uncached.length) return results;
   throwIfAborted(signal);
-  onProgress?.({ stage: "visual-preparing", completed: 0, total: uncached.length });
-  let encodedBytes = 0;
-  const bounded = [];
+
+  // Keep each request comfortably below the Edge Function's 18 MiB decoded
+  // image budget. Never silently drop later documents from a large batch.
+  const MAX_BATCH_IMAGE_BYTES = 16 * 1024 * 1024;
+  const chunks = [];
+  let currentChunk = [];
+  let currentBytes = 0;
   for (const doc of uncached) {
     const pages = doc.pages.slice(0, 3);
-    const estimatedBytes = pages.reduce((sum, page) =>
+    let pageBytes = pages.reduce((sum, page) =>
       sum + Math.ceil(String(page?.imageData || "").length * 0.75), 0);
-    if (encodedBytes + estimatedBytes > 19 * 1024 * 1024) continue;
-    encodedBytes += estimatedBytes;
-    bounded.push({ ...doc, pages });
-  }
-  if (!bounded.length) return results;
-  const payload = {
-    action: "understand_batch",
-    documents: bounded.map((doc) => ({
-      id: String(doc.id),
-      filename: String(doc.filename || "document").slice(0, 255),
-      content_hash: String(doc.contentHash || ""),
-      existing_text: String(doc.existingText || "").slice(0, 2500),
-      pages: doc.pages.slice(0, 3).map((page) => ({
-        page_number: page.pageNumber || 1,
-        image_data: page.imageData || (page.data ? `data:${page.mimeType || "image/jpeg"};base64,${btoa(Array.from(page.data, (byte) => String.fromCharCode(byte)).join(""))}` : null),
-      })).filter((page) => page.image_data),
-    })),
-  };
-  // Page images travel as binary multipart parts instead of base64 JSON.
-  // This avoids the ~33% payload expansion on mobile connections.
-  const data = await invokeBinaryBatch(payload, signal);
-  throwIfAborted(signal);
-  if (data?.error) throw new Error(data.error);
-  for (const item of data?.results || []) {
-    const result = {
-      status: "completed",
-      text: String(item.text || "").trim(),
-      pages: Array.isArray(item.pages) ? item.pages : [],
-      confidence: Number(item.confidence) || 0,
-      evidence: item.evidence || {},
-      model: data.model || null,
-    };
-    const source = bounded.find((doc) => doc.id === item.id);
-    // Structured classification is useful even when transcription is empty.
-    // Never discard a valid evidence-only response and trigger per-file fallback.
-    if (source && (result.text || Object.keys(result.evidence).length || result.confidence > 0)) {
-      results.set(source.id, result);
-      writeGeminiCache(accountId, source.contentHash, result);
+    let boundedPages = pages;
+    if (pageBytes > MAX_BATCH_IMAGE_BYTES) {
+      boundedPages = pages.slice(0, 1);
+      pageBytes = boundedPages.reduce((sum, page) =>
+        sum + Math.ceil(String(page?.imageData || "").length * 0.75), 0);
     }
+    if (pageBytes > MAX_BATCH_IMAGE_BYTES) {
+      results.set(doc.id, {
+        status: "failed",
+        text: "",
+        pages: [],
+        confidence: 0,
+        evidence: {},
+        error: "This document's representative image is too large to analyze safely.",
+      });
+      continue;
+    }
+    if (currentChunk.length && currentBytes + pageBytes > MAX_BATCH_IMAGE_BYTES) {
+      chunks.push(currentChunk);
+      currentChunk = [];
+      currentBytes = 0;
+    }
+    currentChunk.push({ ...doc, pages: boundedPages });
+    currentBytes += pageBytes;
   }
-  onProgress?.({ stage: "visual-analysis", completed: uncached.length, total: uncached.length });
+  if (currentChunk.length) chunks.push(currentChunk);
+
+  let completedDocuments = results.size;
+  for (const chunk of chunks) {
+    throwIfAborted(signal);
+    const payload = {
+      action: "understand_batch",
+      documents: chunk.map((doc) => ({
+        id: String(doc.id),
+        filename: String(doc.filename || "document").slice(0, 255),
+        content_hash: String(doc.contentHash || ""),
+        existing_text: String(doc.existingText || "").slice(0, 2500),
+        pages: doc.pages.slice(0, 3).map((page) => ({
+          page_number: page.pageNumber || 1,
+          image_data: page.imageData || (page.data
+            ? `data:${page.mimeType || "image/jpeg"};base64,${btoa(Array.from(page.data, (byte) => String.fromCharCode(byte)).join(""))}`
+            : null),
+        })).filter((page) => page.image_data),
+      })),
+    };
+    try {
+      // Multipart binary transport avoids the ~33% base64 JSON expansion.
+      const data = await invokeBinaryBatch(payload, signal);
+      throwIfAborted(signal);
+      if (data?.error) throw new Error(data.error);
+      const returnedIds = new Set();
+      for (const item of data?.results || []) {
+        const source = chunk.find((doc) => doc.id === item.id);
+        if (!source) continue;
+        returnedIds.add(source.id);
+        const result = {
+          status: "completed",
+          text: String(item.text || "").trim(),
+          pages: Array.isArray(item.pages) ? item.pages : [],
+          confidence: Number(item.confidence) || 0,
+          evidence: item.evidence || {},
+          model: data.model || null,
+        };
+        if (result.text || Object.keys(result.evidence).length || result.confidence > 0) {
+          results.set(source.id, result);
+          writeGeminiCache(accountId, source.contentHash, result);
+        } else {
+          results.set(source.id, {
+            ...result,
+            status: "failed",
+            error: "No usable visual evidence was returned for this document.",
+          });
+        }
+      }
+      for (const doc of chunk) {
+        if (!returnedIds.has(doc.id)) {
+          results.set(doc.id, {
+            status: "failed",
+            text: "",
+            pages: [],
+            confidence: 0,
+            evidence: {},
+            error: "The visual analysis service omitted this document from its response.",
+          });
+        }
+      }
+    } catch (error) {
+      if (error?.name === "AbortError") throw error;
+      for (const doc of chunk) {
+        results.set(doc.id, {
+          status: "failed",
+          text: "",
+          pages: [],
+          confidence: 0,
+          evidence: {},
+          error: error?.message || "Visual analysis failed for this document.",
+        });
+      }
+    }
+    completedDocuments += chunk.length;
+    onProgress?.({
+      stage: "visual-analysis",
+      completed: Math.min(completedDocuments, pending.length),
+      total: pending.length,
+    });
+  }
   return results;
 }
