@@ -353,7 +353,8 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
                 evidence.documentType && evidence.documentType !== "uncertain" ? evidence.documentType : "",
                 evidence.isQuestionHeavy === true ? "question-heavy past-question material" : "",
               ].filter(Boolean);
-              geminiResult.text = hints.join("\n");
+              geminiResult.text = hints.join("
+");
               geminiResult.evidenceOnly = Boolean(hints.length);
             }
             visualPages = (batchGeminiResult.visualResult.pages || [{ pageNumber: 1 }]).map(({ pageNumber }) => ({ pageNumber }));
@@ -994,9 +995,14 @@ function Resources() {
     const files = Array.from(event.target.files || []);
     event.target.value = "";
 
-    if (!files.length || !accountId) return;\n\n    const importId = startImportTrace({ selectedCount: files.length, totalBytes: files.reduce((sum, file) => sum + file.size, 0), source: "file-picker" });\n    logImportEvent("file-picker.selection", { importId, files: files.map((file) => ({ name: String(file.name || "").slice(0, 120), sizeBytes: file.size, mimeType: file.type || "unknown" })) });
+    if (!files.length || !accountId) return;
 
-    if (files.length > MAX_IMPORT_FILES) {\n      logImportEvent("file-picker.rejected", { importId, reason: "batch-limit", selectedCount: files.length, limit: MAX_IMPORT_FILES }, "warn");\n      endImportTrace({ importId, outcome: "rejected" });
+    const importId = startImportTrace({ selectedCount: files.length, totalBytes: files.reduce((sum, file) => sum + file.size, 0), source: "file-picker" });
+    logImportEvent("file-picker.selection", { importId, files: files.map((file) => ({ name: String(file.name || "").slice(0, 120), sizeBytes: file.size, mimeType: file.type || "unknown" })) });
+
+    if (files.length > MAX_IMPORT_FILES) {
+      logImportEvent("file-picker.rejected", { importId, reason: "batch-limit", selectedCount: files.length, limit: MAX_IMPORT_FILES }, "warn");
+      endImportTrace({ importId, outcome: "rejected" });
       notify("error", `You selected ${files.length} documents. RxCT allows a maximum of ${MAX_IMPORT_FILES} per import; nothing was imported.`);
       return;
     }
@@ -1004,7 +1010,9 @@ function Resources() {
     const validFiles = files.filter(isSupportedDocumentFile);
     const unsupported = files.length - validFiles.length;
 
-    if (!validFiles.length) {\n      logImportEvent("file-picker.rejected", { importId, reason: "unsupported-files" }, "warn");\n      endImportTrace({ importId, outcome: "rejected" });
+    if (!validFiles.length) {
+      logImportEvent("file-picker.rejected", { importId, reason: "unsupported-files" }, "warn");
+      endImportTrace({ importId, outcome: "rejected" });
       notify("error", "Please choose supported academic documents.");
       return;
     }
@@ -1013,7 +1021,8 @@ function Resources() {
     const controller = new AbortController();
     localImportController.current = controller;
     let job = null;
-    const importStartedAt = Date.now();\n    logImportEvent("background-job.create.start", { importId, validCount: validFiles.length });
+    const importStartedAt = Date.now();
+    logImportEvent("background-job.create.start", { importId, validCount: validFiles.length });
     setUploadStatus({
       status: "uploading",
       stage: "hashing",
@@ -1244,7 +1253,8 @@ function Resources() {
           understandImportedResource(resource, pdfBytes, accountId, user, onDocumentProgress, signal, batchResult),
       });
 
-      logImportEvent("ui.importDocuments.returned", { importId, stored: batch.stored, imported: batch.imported, duplicates: batch.duplicates, failed: batch.failed });\n      const newlyCoursePending = batch.resources
+      logImportEvent("ui.importDocuments.returned", { importId, stored: batch.stored, imported: batch.imported, duplicates: batch.duplicates, failed: batch.failed });
+      const newlyCoursePending = batch.resources
         .filter((resource) => !resource.subjectId && resource.documentType !== "past-question" && resource.assignmentStatus !== "skipped")
         .map((resource) => ({ resource, suggestedCourseId: resource.suggestions?.[0]?.subjectId || "" }));
       if (newlyCoursePending.length) {
