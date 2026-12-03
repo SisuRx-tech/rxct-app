@@ -1,5 +1,6 @@
 import { createClient } from "npm:@supabase/supabase-js@2.118.0";
 import { assertGeminiBatchNotTruncated, GEMINI_BATCH_MAX_OUTPUT_TOKENS } from "../../../src/services/geminiBatchResponse.js";
+import { buildClassificationCacheVersion, buildClassificationCacheRows, isValidContentHash, sanitizeClassificationForCache } from "../../../src/services/documentClassificationCache.js";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -159,7 +160,7 @@ async function understandBatch(body: any, traceId: string) {
   const subjectBytes = new TextEncoder().encode(JSON.stringify(subjectCatalog));
   const subjectDigest = await crypto.subtle.digest("SHA-256", subjectBytes);
   const subjectVersion = [...new Uint8Array(subjectDigest)].map((byte) => byte.toString(16).padStart(2, "0")).join("").slice(0, 20);
-  const cacheVersion = `${PROMPT_VERSION}-${subjectVersion}`;
+  const cacheVersion = buildClassificationCacheVersion(PROMPT_VERSION, subjectVersion);
   const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
   if (!serviceRoleKey) throw new Error("RxCT document analysis scheduler is not configured.");
   const admin = createClient(Deno.env.get("SUPABASE_URL")!, serviceRoleKey, { auth: { persistSession: false, autoRefreshToken: false } });
@@ -169,7 +170,7 @@ async function understandBatch(body: any, traceId: string) {
   // extracted text, filenames, account IDs, or other identifying information.
   const validHashes = [...new Set(documents
     .map((doc: any) => String(doc.content_hash || "").toLowerCase())
-    .filter((hash: string) => /^[a-f0-9]{64}$/.test(hash)))];
+    .filter((hash: string) => isValidContentHash(hash)))];
   const cacheByHash = new Map<string, any>();
   if (validHashes.length) {
     const { data: cachedRows, error: cacheReadError } = await admin.rpc("rxct_get_document_classification_cache", {
@@ -265,24 +266,19 @@ async function understandBatch(body: any, traceId: string) {
     throw new Error("The document analysis service returned an unreadable batch result.");
   }
   const allowed = new Set(misses.map((doc: any) => String(doc.id)));
-  const cacheRows: any[] = [];
   const missResults = parsed.results.filter((item: any) => allowed.has(String(item.id))).map((item: any) => {
     const source = misses.find((doc: any) => String(doc.id) === String(item.id));
-    const classification = {
-      documentType: String(item.documentType || "uncertain"),
-      titles: Array.isArray(item.titles) ? item.titles.slice(0, 3).map((v: any) => String(v).slice(0, 100)) : [],
-      topics: Array.isArray(item.topics) ? item.topics.slice(0, 5).map((v: any) => String(v).slice(0, 80)) : [],
-      courseCodes: Array.isArray(item.courseCodes) ? item.courseCodes.slice(0, 5).map((v: any) => String(v).slice(0, 30)) : [],
-      subjectCandidates: Array.isArray(item.subjectCandidates) ? item.subjectCandidates.slice(0, 3).map((candidate: any) => ({
-        subjectId: String(candidate.subjectId || candidate.id || "").slice(0, 100),
-        name: String(candidate.name || "").slice(0, 100),
-        confidence: Math.max(0, Math.min(100, Number(candidate.confidence) || 0)),
-      })) : [],
-      isQuestionHeavy: item.isQuestionHeavy === true,
-      isHandwritten: item.isHandwritten === true,
-      confidence: Math.max(0, Math.min(100, Number(item.confidence) || 0)),
-      summary: String(item.evidence || "").slice(0, 300),
-    };
+    const classification = sanitizeClassificationForCache({
+      documentType: item.documentType,
+      titles: item.titles,
+      topics: item.topics,
+      courseCodes: item.courseCodes,
+      subjectCandidates: item.subjectCandidates,
+      isQuestionHeavy: item.isQuestionHeavy,
+      isHandwritten: item.isHandwritten,
+      confidence: item.confidence,
+      evidence: item.evidence,
+    });
     const result = {
       id: String(item.id),
       text: "",
@@ -292,13 +288,10 @@ async function understandBatch(body: any, traceId: string) {
       model,
       cacheHit: false,
     };
-    const hash = String(source?.content_hash || "").toLowerCase();
-    if (/^[a-f0-9]{64}$/.test(hash)) {
-      resultsById.set(result.id, result);
-      cacheRows.push({ content_hash: hash, cache_version: cacheVersion, classification, model });
-    }
+    resultsById.set(result.id, result);
     return result;
   });
+  const cacheRows = buildClassificationCacheRows(missResults, misses, cacheVersion, model);
   if (cacheRows.length) {
     const { error: cacheWriteError } = await admin.rpc("rxct_upsert_document_classification_cache", { p_rows: cacheRows });
     if (cacheWriteError) console.error("[RxCT document intelligence]", { traceId, event: "classification-cache.write-failed", message: cacheWriteError.message });
