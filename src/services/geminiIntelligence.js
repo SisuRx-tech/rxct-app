@@ -149,7 +149,7 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
   let currentChunk = [];
   let currentBytes = 0;
   for (const doc of uncached) {
-    const pages = doc.pages.slice(0, 3);
+    const pages = doc.pages.slice(0, 2);
     let pageBytes = pages.reduce((sum, page) =>
       sum + Math.ceil(String(page?.imageData || "").length * 0.75), 0);
     let boundedPages = pages;
@@ -169,7 +169,10 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
       });
       continue;
     }
-    if (currentChunk.length && currentBytes + pageBytes > MAX_BATCH_IMAGE_BYTES) {
+    // Keep model output bounded: a single 20-document response can be
+    // truncated even when the image payload fits. Small independent chunks
+    // let every document receive its own result and isolate failures.
+    if (currentChunk.length >= 5 || (currentChunk.length && currentBytes + pageBytes > MAX_BATCH_IMAGE_BYTES)) {
       chunks.push(currentChunk);
       currentChunk = [];
       currentBytes = 0;
@@ -191,7 +194,7 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
         filename: String(doc.filename || "document").slice(0, 255),
         content_hash: String(doc.contentHash || ""),
         existing_text: String(doc.existingText || "").slice(0, 2500),
-        pages: doc.pages.slice(0, 3).map((page) => ({
+        pages: doc.pages.slice(0, 2).map((page) => ({
           page_number: page.pageNumber || 1,
           image_data: page.imageData || (page.data
             ? `data:${page.mimeType || "image/jpeg"};base64,${btoa(Array.from(page.data, (byte) => String.fromCharCode(byte)).join(""))}`
