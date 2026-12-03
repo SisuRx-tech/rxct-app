@@ -181,8 +181,9 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
   logImportEvent("gemini.batch.chunked", { candidateDocuments: pending.length, uncachedDocuments: uncached.length, cachedDocuments: results.size, chunks: chunks.length, oversizedDocuments: results.size - (pending.length - uncached.length) });
 
   let completedDocuments = results.size;
-  for (const chunk of chunks) {
+  for (const [chunkIndex, chunk] of chunks.entries()) {
     throwIfAborted(signal);
+    logImportEvent("gemini.chunk.start", { chunkIndex, chunkCount: chunks.length, documentCount: chunk.length, pageCount: chunk.reduce((sum, doc) => sum + doc.pages.length, 0) });
     const payload = {
       action: "understand_batch",
       documents: chunk.map((doc) => ({
