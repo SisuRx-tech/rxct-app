@@ -1684,6 +1684,7 @@ if (controller.signal.aborted) return;
           });
           importedCount = batch.imported;
           failedFiles.push(...batch.failures.map(({ item, error }) => `${item.name}: ${error.message || "could not be imported"}`));
+          startBackgroundPreparation(batch.resources);
           await completeBackgroundJob(accountId, job.id, {
             processedItems: selectedItems.length,
             processedBytes: selectedItems.reduce((sum, item) => sum + Number(item.file_size || 0), 0),
@@ -1759,9 +1760,7 @@ if (controller.signal.aborted) return;
         });
         importedCount = batch.imported;
         failedFiles.push(...batch.failures.map(({ item, error }) => `${item.name}: ${error.message || "could not be imported"}`));
-        unassignedResources.push(...batch.resources
-          .filter((resource) => !getResourceSubject(resource) && resource.documentType !== "uncertain")
-          .map((resource) => ({ resource, suggestedCourseId: resource.suggestions?.[0]?.subjectId || "" })));
+        startBackgroundPreparation(batch.resources);
 
         await completeBackgroundJob(accountId, job.id, {
           processedItems: importedCount,
@@ -1830,20 +1829,9 @@ if (controller.signal.aborted) return;
 
       importedCount = batch.imported;
       failedFiles.push(...batch.failures.map(({ item, error }) => `${item.name}: ${error.message || "could not be imported"}`));
-      unassignedResources.push(...batch.resources
-        .filter((resource) => !getResourceSubject(resource) && resource.documentType !== "uncertain")
-        .map((resource) => ({ resource, suggestedCourseId: resource.suggestions?.[0]?.subjectId || "" })));
+      startBackgroundPreparation(batch.resources);
 
       await refresh();
-
-      if (unassignedResources.length) {
-        setPendingResources((current) => {
-          if (!current.length) {
-            setPendingCourseId(unassignedResources[0].suggestedCourseId);
-          }
-          return [...current, ...unassignedResources];
-        });
-      }
 
       if (controller.signal.aborted) {
         setImportFeedback({
