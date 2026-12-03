@@ -345,17 +345,21 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
             // Some useful classifier responses contain structured evidence but
             // no verbatim transcript. Turn only the returned evidence into a
             // compact recognition hint; do not discard the classification.
-            if (!String(geminiResult.text || "").trim()) {
-              const evidence = geminiResult.evidence || {};
-              const hints = [
-                ...(evidence.courseCodes || []),
-                ...(evidence.titles || []),
-                ...(evidence.topics || []),
-                evidence.documentType && evidence.documentType !== "uncertain" ? evidence.documentType : "",
-                evidence.isQuestionHeavy === true ? "question-heavy past-question material" : "",
-              ].filter(Boolean);
-              geminiResult.text = hints.join("\n");
-              geminiResult.evidenceOnly = Boolean(hints.length);
+            const evidence = geminiResult.evidence || {};
+            const hints = [
+              ...(evidence.courseCodes || []),
+              ...(evidence.titles || []),
+              ...(evidence.topics || []),
+              evidence.documentType && evidence.documentType !== "uncertain" ? evidence.documentType : "",
+              evidence.isQuestionHeavy === true ? "question-heavy past-question material" : "",
+            ].filter(Boolean);
+            // Always feed structured model evidence into the same recognizer,
+            // even when Gemini also returned a partial transcript.
+            if (hints.length) {
+              geminiResult.text = [String(geminiResult.text || "").trim(), ...hints]
+                .filter(Boolean)
+                .join("\n");
+              geminiResult.evidenceOnly = !String(geminiResult.text || "").trim();
             }
             visualPages = (batchGeminiResult.visualResult.pages || [{ pageNumber: 1 }]).map(({ pageNumber }) => ({ pageNumber }));
           } else if (format.key === "pdf") {
@@ -368,7 +372,7 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
             const batchPages = await renderPdfPagesForGemini(
               resource.blob,
               fileBytes,
-              pageNumbers.slice(0, 3),
+              pageNumbers.slice(0, 2),
               { signal, onProgress },
             );
             if (!batchPages.length) throw new Error("RxCT could not render representative PDF pages for visual analysis.");
@@ -376,7 +380,7 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
               accountId,
               contentHash: `${resource.contentHash}:visual-pages:${pageNumbers.join("-")}`,
               filename: resource.name,
-              pages: batchPages.slice(0, 3),
+              pages: batchPages.slice(0, 2),
               existingText: text,
               profile: { level: profileLevel, semester: profileSemester },
               signal,
@@ -1287,8 +1291,10 @@ function Resources() {
           // reliability rule used by final classification; otherwise run the
           // individual request automatically (the same path used by Retry).
           let fallbackIndex = 0;
+          // The Edge Function reserves a project-wide Gemini slot. Keep fallback
+          // requests serial so two local workers cannot race for the same slot.
           const fallbackWorkers = Array.from(
-            { length: Math.min(2, visualCandidates.length) },
+            { length: Math.min(1, visualCandidates.length) },
             async () => {
               while (fallbackIndex < visualCandidates.length) {
                 const candidate = visualCandidates[fallbackIndex++];
