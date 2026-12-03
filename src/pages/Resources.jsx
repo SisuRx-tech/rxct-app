@@ -1000,7 +1000,12 @@ function Resources() {
     const importId = startImportTrace({ selectedCount: files.length, totalBytes: files.reduce((sum, file) => sum + file.size, 0), source: "file-picker" });
     logImportEvent("file-picker.selection", { importId, files: files.map((file) => ({ name: String(file.name || "").slice(0, 120), sizeBytes: file.size, mimeType: file.type || "unknown" })) });
 
+    const importId = startImportTrace({ selectedCount: files.length, totalBytes: files.reduce((sum, file) => sum + file.size, 0), source: "file-picker" });
+    logImportEvent("file-picker.selection", { importId, files: files.map((file) => ({ name: String(file.name || "").slice(0, 120), sizeBytes: file.size, mimeType: file.type || "unknown" })) });
+
     if (files.length > MAX_IMPORT_FILES) {
+      logImportEvent("file-picker.rejected", { importId, reason: "batch-limit", selectedCount: files.length, limit: MAX_IMPORT_FILES }, "warn");
+      endImportTrace({ importId, outcome: "rejected" });
       logImportEvent("file-picker.rejected", { importId, reason: "batch-limit", selectedCount: files.length, limit: MAX_IMPORT_FILES }, "warn");
       endImportTrace({ importId, outcome: "rejected" });
       notify("error", `You selected ${files.length} documents. RxCT allows a maximum of ${MAX_IMPORT_FILES} per import; nothing was imported.`);
@@ -1011,6 +1016,8 @@ function Resources() {
     const unsupported = files.length - validFiles.length;
 
     if (!validFiles.length) {
+      logImportEvent("file-picker.rejected", { importId, reason: "unsupported-files" }, "warn");
+      endImportTrace({ importId, outcome: "rejected" });
       logImportEvent("file-picker.rejected", { importId, reason: "unsupported-files" }, "warn");
       endImportTrace({ importId, outcome: "rejected" });
       notify("error", "Please choose supported academic documents.");
@@ -1297,6 +1304,7 @@ function Resources() {
         checkpoint: { imported: batch.imported, duplicates: batch.duplicates, failed: batch.failed },
       });
     } catch (uploadError) {
+      logImportFailure("ui.import.failed", uploadError, { importId, jobId: job?.id || null, elapsedMs: Date.now() - importStartedAt });
       console.error("Resource import failed:", uploadError);
       setUploadStatus({
         status: "error",
@@ -1309,6 +1317,8 @@ function Resources() {
       if (job) await failBackgroundJob(accountId, job.id, uploadError).catch(() => {});
     } finally {
       if (localImportController.current === controller) localImportController.current = null;
+      logImportEvent("ui.import.finally", { importId, elapsedMs: Date.now() - importStartedAt, aborted: controller.signal.aborted });
+      endImportTrace({ importId, elapsedMs: Date.now() - importStartedAt });
       setUploading(false);
     }
   };
