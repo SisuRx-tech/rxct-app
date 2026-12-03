@@ -1,4 +1,4 @@
-import { extractPdfText, saveResource } from "./resourceLibrary";
+import { extractPdfText, saveResource, getResources } from "./resourceLibrary";
 import { extractDocumentContent, getDocumentFormat } from "./documentExtraction";
 import { ocrPdfPages, renderPdfPagesForGemini } from "./localOcr";
 import { recognizeSubject, buildSubjectCatalog } from "./subjectRecognition";
@@ -104,18 +104,25 @@ export async function runLibraryPass2({
           pass2TextEvidence: Boolean(text.trim()),
           updatedAt: new Date().toISOString(),
         });
-        unresolved.push({
+        const unresolvedResource = {
           ...resource,
           preparedIntelligence: { ...(resource.preparedIntelligence || {}), textSample: text },
           pass2LocalAttempted: true,
-        });
+          pass2Completed: resource.preparedIntelligence?.kind !== "visual",
+        };
+        await saveResource(unresolvedResource);
+        unresolved.push(unresolvedResource);
       } else {
-        unresolved.push({ ...resource, pass2LocalAttempted: true, pass2NoUsableEvidence: true });
+        const unresolvedResource = { ...resource, pass2LocalAttempted: true, pass2NoUsableEvidence: true };
+        await saveResource(unresolvedResource);
+        unresolved.push(unresolvedResource);
       }
     } catch (error) {
       if (signal?.aborted || error?.name === "AbortError") throw new DOMException("Organization was paused.", "AbortError");
       logImportFailure("library.organize.pass2.local-isolated", error, { documentId: resource.id });
-      unresolved.push({ ...resource, pass2LocalAttempted: true });
+      const unresolvedResource = { ...resource, pass2LocalAttempted: true };
+      await saveResource(unresolvedResource).catch(() => {});
+      unresolved.push(unresolvedResource);
     } finally {
       clearTimeout(watchdog);
       signal?.removeEventListener("abort", abortLocal);
@@ -156,16 +163,22 @@ export async function runLibraryPass2({
         subjects: buildSubjectCatalog(RXCT_SUBJECTS),
       });
     }
-    const resultMap = await requestGeminiBatchEvidence({
-      accountId,
-      documents,
-      signal,
-      maxRetryWaitMs: requestBudgetRemaining(),
-    });
-    for (const resource of chunk) {
-      const result = resultMap.get(resource.id);
-      if (!result || !["completed", "cached"].includes(result.status)) continue;
-      geminiResults.set(resource.id, result);
+    try {
+      const resultMap = await requestGeminiBatchEvidence({
+        accountId,
+        documents,
+        signal,
+        maxRetryWaitMs: requestBudgetRemaining(),
+      });
+      for (const resource of chunk) {
+        const result = resultMap.get(resource.id);
+        if (!result || !["completed", "cached"].includes(result.status)) continue;
+        geminiResults.set(resource.id, result);
+      }
+    } catch (error) {
+      if (error?.name === "AbortError") throw error;
+      logImportFailure("library.organize.pass2.gemini-queued", error, { documentCount: chunk.length });
+      break;
     }
   }
 
@@ -190,10 +203,40 @@ export async function runLibraryPass2({
     }
   }
 
-  // Neighbor evidence is deliberately corroborative, never a standalone guess:
-  // require a shared source, same leading title stem and an existing top candidate.
-  const confident = await Promise.all([]);
-  void confident;
-  const remaining = unresolved.filter((resource) => !promotedIds.has(resource.id));
-  return { stats, unresolved: remaining, completed };
+  // Neighbor evidence is corroborative only: same source, same filename
+  // stem, same existing top candidate, and a near-threshold score are required.
+  const confident = (await getResources(accountId)).filter((item) =>
+    item.organizationStatus === "organized" && item.subjectId && Number(item.confidence) >= SILENT_PLACEMENT_THRESHOLD,
+  );
+  for (const resource of unresolved) {
+    if (signal?.aborted || budgetRemaining() <= 0 || promotedIds.has(resource.id)) continue;
+    const stem = (name) => String(name || "")
+      .replace(/\.[^.]+$/, "")
+      .replace(/\b(?:part|vol|volume|week|lecture)?\s*\d+\b/gi, "")
+      .replace(/[^a-z0-9]+/gi, " ").trim().toLowerCase();
+    const sibling = confident.find((candidate) =>
+      candidate.subjectId === resource.suggestions?.[0]?.subjectId &&
+      candidate.source && candidate.source === resource.source &&
+      stem(candidate.name) && stem(candidate.name) === stem(resource.name),
+    );
+    if (!sibling || Number(resource.confidence) < SILENT_PLACEMENT_THRESHOLD - 5) continue;
+    await saveResource({
+      ...resource,
+      subjectId: sibling.subjectId,
+      subject: sibling.subject,
+      assignmentStatus: "auto",
+      recognitionStatus: "classified",
+      publicationStatus: "published",
+      confidence: SILENT_PLACEMENT_THRESHOLD,
+      organizationStatus: "organized",
+      pass2Completed: true,
+      pass2Resolution: "neighbor-corroboration",
+      updatedAt: new Date().toISOString(),
+    });
+    stats.neighborResolved += 1;
+    completed += 1;
+    promotedIds.add(resource.id);
+    await onCheckpoint?.({ resource, stats, completed });
+  }
+  const remaining = unresolved.filter((resource) => !promotedIds.has(resource.id));  return { stats, unresolved: remaining, completed };
 }
