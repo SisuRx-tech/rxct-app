@@ -1,4 +1,5 @@
-export const CLASSIFICATION_CACHE_THRESHOLD = 85;
+export const SILENT_PLACEMENT_THRESHOLD = 85;
+export const CLASSIFICATION_CACHE_THRESHOLD = SILENT_PLACEMENT_THRESHOLD;
 
 export function isValidContentHash(value) {
   return /^[a-f0-9]{64}$/.test(String(value || "").toLowerCase());
