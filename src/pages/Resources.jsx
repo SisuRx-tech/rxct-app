@@ -395,6 +395,7 @@ function Resources() {
         needYou: unresolved.length,
         uncertain: unresolved,
         waiting: Number(result.waiting) || 0,
+        stats: result.stats || null,
         busy: result.busy === true,
         jobId: result.jobId,
       });
@@ -1674,6 +1675,7 @@ if (controller.signal.aborted) return;
               <div role="status" className={styles.courseSuggestion}>
                 <strong>{organizeSummary.organized} organized, {organizeSummary.needYou} need you</strong>
                 {organizeSummary.busy && <small>RxCT is busy, {organizeSummary.waiting} waiting. I'll continue when you reopen.</small>}
+                {organizeSummary.stats && <small>{organizeSummary.stats.escalated} escalated · {organizeSummary.stats.leftOver} left · {(organizeSummary.stats.elapsedMs / 1000).toFixed(1)}s · {organizeSummary.stats.longestMainThreadTaskMs.toFixed(0)}ms longest task{organizeSummary.stats.peakMemoryBytes ? " · " + formatBytes(organizeSummary.stats.peakMemoryBytes) + " peak memory" : ""}</small>}
                 {organizeSummary.needYou > 0 && (
                   <button className={styles.secondaryButton} type="button" onClick={() => {
                     setPendingResources(organizeSummary.uncertain);
