@@ -111,8 +111,9 @@ export async function organizeLibrary({
 
   let organized = 0;
   let uncertain = [];
+  const eligibleIds = new Set(eligible.map((resource) => resource.id));
   const completedIds = new Set(job.checkpoint?.completedIds || []);
-  const queuedIds = new Set(job.checkpoint?.queuedIds || []);
+  const queuedIds = new Set((job.checkpoint?.queuedIds || []).filter((id) => eligibleIds.has(id)));
   const textItems = prepared.filter((item) =>
     item.preparedIntelligence.kind !== "visual" && !completedIds.has(item.id),
   );
