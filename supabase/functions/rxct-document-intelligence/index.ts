@@ -153,7 +153,7 @@ async function understandBatch(body: any, traceId: string) {
   const key = Deno.env.get("GEMINI_API_KEY") || Deno.env.get("GEMINI_API_KEYS") || Deno.env.get("GOOGLE_API_KEY") || Deno.env.get("GOOGLE_GEMINI_API_KEY");
   const model = "gemini-3.5-flash-lite";
   if (!key) throw new Error("Document analysis credentials are not configured.");
-  const documents = Array.isArray(body.documents) ? body.documents.slice(0, 20) : [];
+  const documents = Array.isArray(body.documents) ? body.documents.slice(0, 10) : [];
   console.info("[RxCT document intelligence]", { traceId, event: "batch.validated", documentCount: documents.length });
   if (!documents.length) throw new Error("No documents were provided for batch analysis.");
   let totalBytes = 0;
