@@ -246,6 +246,7 @@ function Resources() {
   const organizeAbortController = useRef(null);
   const organizeJobRef = useRef(null);
   const organizeResumeOnVisible = useRef(false);
+  const pausedOrganizeJobIdRef = useRef(null);
   const wakeLockRef = useRef(null);
   const [consentOpen, setConsentOpen] = useState(false);
   const [preparationWaiting, setPreparationWaiting] = useState(0);
@@ -359,6 +360,7 @@ function Resources() {
     if (!accountId || organizing) return;
     const controller = new AbortController();
     organizeAbortController.current = controller;
+    if (resumeJobId) pausedOrganizeJobIdRef.current = resumeJobId;
     organizeResumeOnVisible.current = true;
     setOrganizing(true);
     setOrganizeSummary(null);
@@ -397,6 +399,7 @@ function Resources() {
         jobId: result.jobId,
       });
       setPausedOrganizeJob(null);
+      pausedOrganizeJobIdRef.current = null;
     } catch (error) {
       if (error?.name === "AbortError" || controller.signal.aborted) {
         const jobs = await getBackgroundJobs(accountId).catch(() => []);
@@ -427,6 +430,7 @@ function Resources() {
       organizeResumeOnVisible.current = true;
       organizeAbortController.current.abort();
       const jobId = organizeJobRef.current;
+      if (jobId) pausedOrganizeJobIdRef.current = jobId;
       if (jobId) void pauseBackgroundJob(accountId, jobId).catch(() => {});
       try { wakeLockRef.current?.release?.(); } catch { /* ignore */ }
       wakeLockRef.current = null;
@@ -441,7 +445,7 @@ function Resources() {
       }
       if (document.visibilityState === "visible" && organizeResumeOnVisible.current && !organizeAbortController.current) {
         organizeResumeOnVisible.current = false;
-        void runOrganization({ resumeJobId: pausedOrganizeJob?.id || null });
+        void runOrganization({ resumeJobId: pausedOrganizeJobIdRef.current || pausedOrganizeJob?.id || null });
       }
     };
     document.addEventListener("visibilitychange", onVisibility);
