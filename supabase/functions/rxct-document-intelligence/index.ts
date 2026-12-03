@@ -227,7 +227,6 @@ async function understandBatch(body: any, traceId: string) {
       : [{ pageNumber: 1 }],
   }));
   console.info("[RxCT document intelligence]", { traceId, event: "batch.complete", requestedDocuments: documents.length, returnedDocuments: results.length, omittedDocuments: documents.length - results.length, durationMs: Date.now() - startedAt });
-  console.info("[RxCT document intelligence]", { traceId, event: "batch.complete", requestedDocuments: documents.length, returnedDocuments: results.length, omittedDocuments: documents.length - results.length, durationMs: Date.now() - startedAt });
   return { status: "completed", model, results };
 }
 
