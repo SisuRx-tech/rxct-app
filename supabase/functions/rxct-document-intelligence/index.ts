@@ -258,6 +258,38 @@ async function readRequestBody(req: Request) {
   return body;
 }
 
+
+function sanitizeDiagnosticEvent(event: any) {
+  const allowed = [
+    "scope", "event", "importId", "at", "stage", "index", "documentId",
+    "sizeBytes", "type", "durationMs", "itemCount", "valid", "failed",
+    "unique", "duplicates", "validationFailures", "documentCount", "contexts",
+    "stored", "imported", "candidateDocuments", "cachedDocuments", "uncachedDocuments",
+    "chunks", "oversizedDocuments", "chunkIndex", "chunkCount", "pageCount",
+    "imageBytes", "transport", "status", "returnedDocuments", "omittedDocuments",
+    "results", "aborted", "elapsedMs", "outcome", "reason", "limit", "completed",
+    "total", "jobId", "hasProcessingError", "subjectAssigned", "documentType",
+    "publicationStatus", "resultsSoFar", "traceId",
+  ];
+  const safe: Record<string, unknown> = {};
+  for (const key of allowed) {
+    const value = event?.[key];
+    if (["string", "number", "boolean"].includes(typeof value)) {
+      safe[key] = typeof value === "string" ? value.slice(0, 160) : value;
+    }
+  }
+  if (event?.error && typeof event.error === "object") {
+    safe.error = {
+      name: String(event.error.name || "Error").slice(0, 80),
+      message: String(event.error.message || "Unknown error")
+        .replace(/(?:Bearer\\s+)[A-Za-z0-9._-]+/gi, "Bearer [redacted]")
+        .slice(0, 300),
+      code: event.error.code ? String(event.error.code).slice(0, 80) : undefined,
+    };
+  }
+  return safe;
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   const traceId = crypto.randomUUID();
