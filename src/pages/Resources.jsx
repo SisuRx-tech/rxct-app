@@ -674,11 +674,14 @@ function Resources() {
     void prepareLibraryDocuments({
       accountId,
       resourceIds: items.map((item) => item.id),
-      onProgress: ({ waiting }) => setPreparationWaiting(waiting),
-    }).then(async (preparation) => {
+    }).then(async () => {
       const updated = await getResources(accountId);
       setResources(updated.filter(isLibraryVisibleResource));
-      setPreparationWaiting(preparation.waiting || 0);
+      setPreparationWaiting(updated.filter((resource) =>
+        !getResourceSubject(resource) &&
+        resource.assignmentStatus !== "skipped" &&
+        !resource.preparedIntelligence,
+      ).length);
     }).catch((error) => {
       console.warn("Local document preparation will resume from the saved library.", error);
     });
@@ -779,7 +782,11 @@ function Resources() {
       }).then(async () => {
         const preparedItems = await getResources(accountId);
         setResources(preparedItems.filter(isLibraryVisibleResource));
-        setPreparationWaiting(0);
+        setPreparationWaiting(preparedItems.filter((resource) =>
+          !getResourceSubject(resource) &&
+          resource.assignmentStatus !== "skipped" &&
+          !resource.preparedIntelligence,
+        ).length);
       }).catch((error) => {
         console.warn("Background document preparation will resume later.", error);
       });
@@ -981,6 +988,9 @@ function Resources() {
 
   const organizedResources = filteredResources.filter((item) => Boolean(getResourceSubject(item)));
   const unorganizedResources = filteredResources.filter((item) => !getResourceSubject(item));
+  const waitingToOrganizeCount = resources.filter((item) =>
+    !getResourceSubject(item) && item.assignmentStatus !== "skipped",
+  ).length;
   const pastQuestionResources = filteredResources.filter((item) => item.documentType === "past-question");
   const activeSubject = LIBRARY_SUBJECTS.find((subject) => subject.id === activeCourseId);
   const courseResources = activeSubject
@@ -1928,7 +1938,7 @@ if (controller.signal.aborted) return;
               <i className="fa-solid fa-cloud-arrow-up" />
               {uploading ? "Saving documents…" : "Upload documents"}
             </button>
-            {unorganizedResources.length > 0 && (
+            {waitingToOrganizeCount > 0 && (
               <button
                 className={styles.secondaryButton}
                 type="button"
@@ -1936,7 +1946,7 @@ if (controller.signal.aborted) return;
                 disabled={organizing || !resources.some((item) => !getResourceSubject(item) && item.assignmentStatus !== "skipped" && item.preparedIntelligence)}
               >
                 <i className={organizing ? "fa-solid fa-spinner fa-spin" : "fa-solid fa-wand-magic-sparkles"} />
-                {organizing ? "Organizing…" : `Organize library · ${unorganizedResources.length} waiting`}
+                {organizing ? "Organizing…" : `Organize library · ${waitingToOrganizeCount} waiting`}
               </button>
             )}
             <span>{preparationWaiting > 0 ? `Preparing ${preparationWaiting} in the background` : levelLabel || "Your course-aware archive"}</span>
