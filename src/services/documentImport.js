@@ -22,6 +22,7 @@ export async function importDocuments({
   buildResource,
   onProgress,
   onCheckpoint,
+  onDuplicate,
   validateEntry,
   signal,
   loadItem = async (item) => item,
@@ -63,8 +64,16 @@ export async function importDocuments({
   const seen = new Set();
   let duplicates = 0;
   for (const entry of valid) {
-    if (duplicateByHash.has(entry.contentHash) || seen.has(entry.contentHash)) {
+    const existingDuplicate = duplicateByHash.get(entry.contentHash);
+    if (existingDuplicate || seen.has(entry.contentHash)) {
       duplicates += 1;
+      if (existingDuplicate && onDuplicate) {
+        try {
+          await onDuplicate({ item: entry.item, contentHash: entry.contentHash }, existingDuplicate);
+        } catch (error) {
+          logImportFailure("duplicate.rename.failed", error, { name: entry.item?.name });
+        }
+      }
       continue;
     }
     seen.add(entry.contentHash);
