@@ -85,6 +85,7 @@ export async function organizeLibrary({
   signal,
   onProgress,
   onUncertain,
+  onJob,
   resumeJobId = null,
   skipVisual = false,
 } = {}) {
@@ -128,6 +129,7 @@ export async function organizeLibrary({
     checkpoint: { queuedIds: [], resourceIds: prepared.map((item) => item.id) },
   });
 
+  onJob?.(job);
   let organized = 0;
   let uncertain = [];
   const eligibleIds = new Set(eligible.map((resource) => resource.id));
