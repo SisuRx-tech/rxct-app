@@ -766,13 +766,14 @@ function Resources() {
 
     // Resume local-only preparation from IndexedDB checkpoints after an app
     // close. This does not classify documents or contact Gemini.
-    const preparationJob = activeJobs.find((job) => job.type === "document-preparation" && job.status === "running");
+    const preparationJobs = activeJobs.filter((job) => job.type === "document-preparation" && job.status === "running");
+    const preparationJob = preparationJobs[0] || null;
     const unpreparedIds = currentLocalItems
       .filter((item) => !getResourceSubject(item) && item.assignmentStatus !== "skipped" && !item.preparedIntelligence)
       .map((item) => item.id);
     if (preparationJob || unpreparedIds.length) {
       const resourceIds = [...new Set([
-        ...(preparationJob?.checkpoint?.resourceIds || []),
+        ...preparationJobs.flatMap((job) => job.checkpoint?.resourceIds || []),
         ...unpreparedIds,
       ])];
       void prepareLibraryDocuments({
@@ -780,6 +781,9 @@ function Resources() {
         resourceIds,
         jobId: preparationJob?.id || null,
       }).then(async () => {
+        await Promise.all(preparationJobs.slice(1).map((job) =>
+          completeBackgroundJob(accountId, job.id, { checkpoint: { ...job.checkpoint, consolidatedInto: preparationJob?.id || null } }),
+        ));
         const preparedItems = await getResources(accountId);
         setResources(preparedItems.filter(isLibraryVisibleResource));
         setPreparationWaiting(preparedItems.filter((resource) =>
