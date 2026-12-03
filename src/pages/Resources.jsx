@@ -1119,7 +1119,10 @@ function Resources() {
               // Load one PDF buffer inside the bounded worker pool and reuse it
               // for text extraction and page rendering.
               const bytes = entry.bytes || await entry.getBytes?.();
+              const extractionStartedAt = Date.now();
+              logImportEvent("pdf.extraction.start", { documentId: entry.resource.id, sizeBytes: entry.resource.size || 0 });
               const extracted = await extractPdfText(entry.resource.blob, bytes, { maxPages: 6, maxChars: 30000 });
+              logImportEvent("pdf.extraction.complete", { documentId: entry.resource.id, pageCount: extracted.pageCount, sampledPages: extracted.sampledPages?.length || 0, extractedChars: String(extracted.text || "").length, durationMs: Date.now() - extractionStartedAt });
               localContexts.set(entry.resource.id, { localExtracted: extracted });
               const selection = selectOcrPages({
                 text: extracted.text,
@@ -1127,6 +1130,7 @@ function Resources() {
                 pageTextLengths: extracted.pageTextLengths,
                 pageCount: extracted.pageCount,
               });
+              logImportEvent("pdf.visual-fallback.decision", { documentId: entry.resource.id, needsFallback: Boolean(selection.needsFallback), reason: selection.reason || undefined });
               if (selection.needsFallback) {
                 if (!visualAnalysisAllowed) {
                   localContexts.set(entry.resource.id, {
@@ -1157,7 +1161,10 @@ function Resources() {
               }
             } else if (format.key !== "pdf") {
               const bytes = entry.bytes || await entry.getBytes?.();
+              const extractionStartedAt = Date.now();
+              logImportEvent("office.extraction.start", { documentId: entry.resource.id, format: format.key, sizeBytes: entry.resource.size || 0 });
               const extracted = await extractDocumentContent(entry.resource.blob, bytes);
+              logImportEvent("office.extraction.complete", { documentId: entry.resource.id, format: format.key, extractedChars: String(extracted.text || "").length, embeddedImages: extracted.embeddedImages?.length || 0, durationMs: Date.now() - extractionStartedAt });
               localContexts.set(entry.resource.id, { localExtracted: extracted });
               if (extracted.embeddedImages?.length && String(extracted.text || "").trim().length < 180) {
                 if (!visualAnalysisAllowed) {
@@ -1204,7 +1211,9 @@ function Resources() {
                 const index = preparationIndex++;
                 const entry = entries[index];
                 try {
+                  logImportEvent("document.preparation.start", { documentId: entry.resource.id, format: getDocumentFormat(entry.item.name).key, sizeBytes: entry.resource.size || 0 });
                   await prepareEntry(entry);
+                  logImportEvent("document.preparation.complete", { documentId: entry.resource.id, visualCandidate: visualCandidates.some((candidate) => candidate.id === entry.resource.id), contextAvailable: localContexts.has(entry.resource.id) });
                   const local = localContexts.get(entry.resource.id) || {};
                   const isVisualCandidate = visualCandidates.some((candidate) => candidate.id === entry.resource.id);
                   if (!isVisualCandidate && (local.localExtracted || local.visualResult) && !local.batchError) {
@@ -1214,6 +1223,7 @@ function Resources() {
                   }
                 } catch (error) {
                   if (error?.name === "AbortError") throw error;
+                  logImportFailure("document.preparation.failed", error, { documentId: entry.resource.id, index });
                   localContexts.set(entry.resource.id, { batchError: error?.message || "Visual preparation failed." });
                   console.warn("Document visual preparation failed.", {
                     name: entry.item.name,
@@ -1226,6 +1236,7 @@ function Resources() {
           );
           await Promise.all(preparationWorkers);
           const visualCandidateIds = new Set(visualCandidates.map((candidate) => candidate.id));
+          logImportEvent("visual.preparation.complete", { candidateDocuments: visualCandidates.length, consentEnabled: visualAnalysisAllowed });
           const visualResults = visualCandidates.length && visualAnalysisAllowed
             ? await requestGeminiBatchEvidence({
                 accountId,
@@ -1238,6 +1249,7 @@ function Resources() {
           for (const entry of entries) {
             const local = localContexts.get(entry.resource.id) || {};
             const visualResult = visualResults.get(entry.resource.id) || null;
+            if (visualResult) logImportEvent("visual.result.attached", { documentId: entry.resource.id, status: visualResult.status || "unknown", confidence: Number(visualResult.confidence) || 0, evidenceKeys: Object.keys(visualResult.evidence || {}) });
             const missingBatchResult = visualCandidateIds.has(entry.resource.id) && !visualResult;
             if (local.localExtracted || local.batchError || visualResult || missingBatchResult) {
               contexts.set(entry.resource.id, {
