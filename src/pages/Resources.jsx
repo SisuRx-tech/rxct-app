@@ -578,7 +578,6 @@ function Resources() {
   const toastTouchStart = useRef(null);
   const [uploading, setUploading] = useState(false);
   const [organizing, setOrganizing] = useState(false);
-  const [organizeProgress, setOrganizeProgress] = useState(null);
   const [consentOpen, setConsentOpen] = useState(false);
   const [preparationWaiting, setPreparationWaiting] = useState(0);
   const [pendingResources, setPendingResources] = useState([]);
@@ -688,7 +687,6 @@ function Resources() {
   const runOrganization = useCallback(async ({ resumeJobId = null, skipVisual = false } = {}) => {
     if (!accountId || organizing) return;
     setOrganizing(true);
-    setOrganizeProgress({ stage: "starting", completed: 0, total: 0, waiting: 0 });
     try {
       const consentAlreadyPrompted = readAccountStorage("rxct-visual-consent-prompted-v1", false, accountId) === true;
       const result = await organizeLibrary({
@@ -696,7 +694,9 @@ function Resources() {
         profile: { level: profileLevel, semester: profileSemester },
         resumeJobId,
         skipVisual: skipVisual || consentAlreadyPrompted,
-        onProgress: setOrganizeProgress,
+        onProgress: (progress) => {
+          if (Number.isFinite(Number(progress?.waiting))) setPreparationWaiting(Number(progress.waiting));
+        },
       });
       if (result.consentRequired) {
         setConsentOpen(true);
@@ -710,12 +710,7 @@ function Resources() {
       }));
       setPendingResources((current) => [...current, ...unresolved.filter((item) => !current.some((existing) => existing.resource.id === item.resource.id))]);
       setPendingCourseId((current) => current || unresolved[0]?.suggestedCourseId || "");
-      setOrganizeProgress({
-        stage: result.waiting ? "queued" : "complete",
-        completed: result.organized + unresolved.length,
-        total: result.organized + unresolved.length + result.waiting,
-        waiting: result.waiting,
-      });
+      setPreparationWaiting(result.waiting || 0);
     } catch (error) {
       if (error?.name !== "AbortError") notify("error", error?.message || "Library organization paused. Your saved documents are unchanged.");
     } finally {
