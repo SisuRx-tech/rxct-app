@@ -210,3 +210,13 @@ export function recognizeSubject(document, profile = {}) {
     noMatch: !best || best.score < 0.2,
   };
 }
+
+export function buildSubjectCatalog(subjects = RXCT_SUBJECTS) {
+  return [...new Map((subjects || [])
+    .map((subject) => ({
+      id: String(subject?.id || "").trim(),
+      name: String(subject?.name || "").trim(),
+    }))
+    .filter((subject) => subject.id && subject.name)
+    .map((subject) => [subject.id, subject])).values()];
+}
