@@ -241,6 +241,7 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
       }
     } catch (error) {
       if (error?.name === "AbortError") throw error;
+      logImportFailure("gemini.chunk.failed", error, { chunkIndex, chunkCount: chunks.length, documentCount: chunk.length });
       for (const doc of chunk) {
         results.set(doc.id, {
           status: "failed",
@@ -252,12 +253,14 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
         });
       }
     }
-    logImportEvent("gemini.chunk.complete", { chunkIndex, chunkCount: chunks.length, chunkDocuments: chunk.length, resultsSoFar: results.size });\n    completedDocuments += chunk.length;
+    logImportEvent("gemini.chunk.complete", { chunkIndex, chunkCount: chunks.length, chunkDocuments: chunk.length, resultsSoFar: results.size });
+    completedDocuments += chunk.length;
     onProgress?.({
       stage: "visual-analysis",
       completed: Math.min(completedDocuments, pending.length),
       total: pending.length,
     });
   }
+  logImportEvent("gemini.batch.complete", { candidateDocuments: pending.length, results: results.size, failed: [...results.values()].filter((item) => item.status === "failed").length, durationMs: Date.now() - batchStartedAt });
   return results;
 }
