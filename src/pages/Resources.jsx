@@ -359,6 +359,7 @@ function Resources() {
         accountId,
         profile: { level: profileLevel, semester: profileSemester },
         resumeJobId,
+        onJob: (job) => { organizeJobRef.current = job.id; },
         signal: controller.signal,
         onProgress: setOrganizeProgress,
         skipVisual: skipVisual || (consentAlreadyPrompted && !hasGeminiConsent(accountId)),
@@ -397,10 +398,12 @@ function Resources() {
     } finally {
       organizeAbortController.current = null;
       organizeJobRef.current = null;
+      const shouldResume = organizeResumeOnVisible.current && document.visibilityState === "visible";
       organizeResumeOnVisible.current = false;
       try { await wakeLockRef.current?.release?.(); } catch { /* ignore */ }
       wakeLockRef.current = null;
       setOrganizing(false);
+      if (shouldResume) globalThis.setTimeout?.(() => runOrganization({ resumeJobId: pausedOrganizeJob?.id || resumeJobId || null }), 0);
     }
   }, [accountId, organizing, notify, profileLevel, profileSemester]);
 
