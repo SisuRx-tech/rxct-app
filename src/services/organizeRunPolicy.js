@@ -33,3 +33,7 @@ export function rankPass2Candidates(resources = []) {
 export function canSilentlyPlace(confidence) {
   return Number(confidence) >= SILENT_PLACEMENT_THRESHOLD;
 }
+
+export function getResumedForegroundElapsed(persistedElapsedMs = 0, resumedAt = Date.now(), now = Date.now()) {
+  return Math.max(0, Number(persistedElapsedMs) || 0) + Math.max(0, now - resumedAt);
+}
