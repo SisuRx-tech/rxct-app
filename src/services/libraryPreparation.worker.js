@@ -99,7 +99,7 @@ async function prepareImage(blob) {
   return { kind: "visual", textSample: "", pages: [page], pageCount: 1, preparedAt: new Date().toISOString() };
 }
 
-async function prepareOther(blob, name) {
+async function prepareOther(blob) {
   const extracted = await extractDocumentContent(blob, null);
   const textSample = String(extracted.text || "").slice(0, MAX_TEXT_CHARS);
   const embedded = extracted.embeddedImages || [];
@@ -129,7 +129,7 @@ self.onmessage = async (event) => {
       ? await prepareImage(blob)
       : format.key === "pdf"
         ? await preparePdf(blob)
-        : await prepareOther(blob, name);
+        : await prepareOther(blob);
     self.postMessage({ id, result });
   } catch (error) {
     self.postMessage({ id, error: String(error?.message || "Document preparation failed.") });
