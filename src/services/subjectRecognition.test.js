@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildSubjectCatalog, recognizeSubject } from "./subjectRecognition.js";
+import { buildGeminiBatchSubjectPayload, buildSubjectCatalog, recognizeSubject } from "./subjectRecognition.js";
 
 test("recognizes Anatomy as a subject without requiring an ANA course code", () => {
   const result = recognizeSubject({
@@ -100,6 +100,18 @@ test("builds the canonical subject catalog supplied with Gemini classification r
     { id: "", name: "Invalid" },
   ]);
   assert.deepEqual(catalog, [
+    { id: "anatomy", name: "Anatomy" },
+    { id: "pharmaceutics", name: "Pharmaceutics" },
+  ]);
+});
+
+
+test("includes the canonical subject catalog in the Gemini batch request payload", () => {
+  const payload = buildGeminiBatchSubjectPayload([
+    { subjects: [{ id: "anatomy", name: "Anatomy" }, { id: "pharmaceutics", name: "Pharmaceutics" }] },
+    { subjects: [{ id: "anatomy", name: "Anatomy" }] },
+  ]);
+  assert.deepEqual(payload.subjects, [
     { id: "anatomy", name: "Anatomy" },
     { id: "pharmaceutics", name: "Pharmaceutics" },
   ]);
