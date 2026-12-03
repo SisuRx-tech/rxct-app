@@ -1727,98 +1727,66 @@ if (controller.signal.aborted) return;
 
         {hasResources && (
           <ResourceErrorBoundary message="Organization is temporarily unavailable. Your documents remain saved.">
-            <section className={`organizePanel ${organizing ? "organizePanelRunning" : ""}`} aria-label="Organize your library">
-              <div className="organizePanelTop">
-                <div className="organizePanelIdentity">
-                  <div className="organizePanelIcon" aria-hidden="true">
-                    <i className={organizing ? "fa-solid fa-arrows-rotate" : "fa-solid fa-wand-magic-sparkles"} />
-                  </div>
-                  <div className="organizePanelCopy">
-                    <span className="organizePanelEyebrow">
-                      {organizing ? "RXCT IS WORKING" : pausedOrganizeJob ? "ORGANIZATION PAUSED" : "SMART ORGANIZATION"}
-                    </span>
-                    <h3>
-                      {organizing
-                        ? "Putting your documents in the right place"
+            <section className={`organizeTool ${organizing ? "isRunning" : ""}`} aria-label="Library organization">
+              <div className="organizeToolMain">
+                <span className="organizeToolMark" aria-hidden="true">
+                  <i className={organizing || preparationWaiting > 0 ? "fa-solid fa-circle-notch fa-spin" : "fa-solid fa-wand-magic-sparkles"} />
+                </span>
+                <div className="organizeToolText">
+                  <strong>
+                    {organizing
+                      ? organizeStageLabel || "Organizing library"
+                      : preparationWaiting > 0
+                        ? "Preparing documents"
                         : pausedOrganizeJob
-                          ? "Pick up where RxCT paused"
+                          ? "Organization paused"
+                          : waitingToOrganizeCount > 0
+                            ? "Organize library"
+                            : "Library up to date"}
+                  </strong>
+                  <span>
+                    {organizing
+                      ? (organizeProgress?.total ? `${organizeProgress.completed || 0} of ${organizeProgress.total} documents` : "Getting started")
+                      : preparationWaiting > 0
+                        ? `${preparationWaiting} documents being prepared locally`
+                        : pausedOrganizeJob
+                          ? "Progress saved on this device"
                           : waitingToOrganizeCount > 0
                             ? `${waitingToOrganizeCount} documents need a subject`
-                            : "Your library is in order"}
-                    </h3>
-                    <p>
-                      {organizing
-                        ? organizeStageLabel
-                        : preparationWaiting > 0
-                          ? `Preparing ${preparationWaiting} documents locally before organization can begin.`
-                          : pausedOrganizeJob
-                            ? "Your progress is saved on this device. Resume whenever you're ready."
-                            : waitingToOrganizeCount > 0
-                              ? "RxCT checks document content and course context, then places confident matches into your subject folders."
-                              : "New materials will appear here when they need organizing."}
-                    </p>
-                  </div>
+                            : "No documents need organizing"}
+                  </span>
                 </div>
-
+              </div>
+              <div className="organizeToolAction">
                 {organizing ? (
-                  <button className="organizeButton" type="button" disabled>
-                    <i className="fa-solid fa-spinner fa-spin" /> Working…
-                  </button>
+                  <span className="organizeToolStatus">Working</span>
                 ) : preparationWaiting > 0 ? (
-                  <button className="organizeButton" type="button" disabled>
-                    <i className="fa-solid fa-circle-notch fa-spin" /> Preparing…
-                  </button>
+                  <span className="organizeToolStatus">Preparing</span>
                 ) : pausedOrganizeJob ? (
-                  <button className="organizeButton" type="button" onClick={() => runOrganization({ resumeJobId: pausedOrganizeJob.id })}>
-                    <i className="fa-solid fa-play" /> Resume
-                  </button>
+                  <button type="button" onClick={() => runOrganization({ resumeJobId: pausedOrganizeJob.id })}>Resume</button>
                 ) : waitingToOrganizeCount > 0 ? (
-                  <button className="organizeButton" type="button" onClick={() => runOrganization()}>
-                    <i className="fa-solid fa-wand-magic-sparkles" /> Organize all · {waitingToOrganizeCount}
-                  </button>
+                  <button type="button" onClick={() => runOrganization()}>Organize all <span>· {waitingToOrganizeCount}</span></button>
                 ) : (
-                  <span className="organizeComplete"><i className="fa-solid fa-check" /> Up to date</span>
+                  <span className="organizeToolDone"><i className="fa-solid fa-check" /> Up to date</span>
                 )}
               </div>
-
-              {organizing && (
-                <div className="organizeProgressBlock" role="status" aria-live="polite">
-                  <div className="organizeProgressTrack" role="progressbar" aria-label="Documents organized" aria-valuemin={0} aria-valuemax={organizeProgress?.total || 100} aria-valuenow={organizeProgress?.completed || 0}>
-                    <span className={organizeProgress?.total ? "" : "organizeProgressIndeterminate"} style={organizeProgress?.total ? { width: `${organizeProgressPercent}%` } : undefined} />
-                  </div>
-                  <div className="organizeProgressMeta">
-                    <span>{organizeProgress?.waiting ? `${organizeProgress.waiting} waiting for preparation or retry` : organizeStageLabel}</span>
-                    <strong>{organizeProgress?.total ? `${organizeProgress.completed || 0} / ${organizeProgress.total}` : "Starting…"}</strong>
-                  </div>
+              {(organizing || preparationWaiting > 0) && (
+                <div className="organizeToolProgress" role="status" aria-live="polite">
+                  {organizing && organizeProgress?.total
+                    ? <span style={{ width: `${organizeProgressPercent}%` }} />
+                    : <span className="isIndeterminate" />}
                 </div>
               )}
-
-              {preparationWaiting > 0 && !organizing && (
-                <div className="organizePreparation" role="status">
-                  <span className="organizePreparationDot" />
-                  Preparing documents in the background · {preparationWaiting} left
-                </div>
-              )}
-
               {organizeSummary && (
-                <div className="organizeSummaryCard" role="status">
-                  <div>
-                    <strong>{organizeSummary.organized} organized</strong>
-                    <span>{organizeSummary.needYou} need your review{organizeSummary.waiting ? ` · ${organizeSummary.waiting} waiting` : ""}</span>
-                    {organizeSummary.busy && <small>RxCT has saved the remaining work and will retry when capacity is available.</small>}
-                    {organizeSummary.stats && <small>{organizeSummary.stats.escalated} escalated · {organizeSummary.stats.leftOver} left · {(organizeSummary.stats.elapsedMs / 1000).toFixed(1)}s</small>}
-                  </div>
-                  <div className="organizeSummaryActions">
-                    {organizeSummary.needYou > 0 && (
-                      <button type="button" onClick={() => {
-                        setPendingResources(organizeSummary.uncertain);
-                        setPendingCourseId(organizeSummary.uncertain[0]?.suggestedCourseId || "");
-                      }}>Review documents</button>
-                    )}
-                    {organizeSummary.waiting > 0 && (
-                      <button type="button" onClick={() => runOrganization()}>Keep going</button>
-                    )}
-                  </div>
+                <div className="organizeToolSummary" role="status">
+                  <span><strong>{organizeSummary.organized}</strong> organized · <strong>{organizeSummary.needYou}</strong> to review{organizeSummary.waiting ? ` · ${organizeSummary.waiting} waiting` : ""}</span>
+                  {organizeSummary.needYou > 0 && (
+                    <button type="button" onClick={() => {
+                      setPendingResources(organizeSummary.uncertain);
+                      setPendingCourseId(organizeSummary.uncertain[0]?.suggestedCourseId || "");
+                    }}>Review</button>
+                  )}
+                  {organizeSummary.waiting > 0 && <button type="button" onClick={() => runOrganization()}>Continue</button>}
                 </div>
               )}
             </section>
