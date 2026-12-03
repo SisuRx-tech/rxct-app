@@ -785,6 +785,7 @@ function Resources() {
         !getResourceSubject(item) &&
         item.documentType !== "uncertain" &&
         item.assignmentStatus !== "skipped" &&
+        item.documentType === "past-question" ||
         ["awaiting-classification", "recognition-uncertain", "recognition-failed"].includes(item.recognitionStatus),
       )
       .map((resource) => ({
@@ -1020,12 +1021,8 @@ function Resources() {
     return searchable.includes(query.toLowerCase());
   }), [query, resources]);
 
-  const organizedResources = filteredResources.filter((item) =>
-    item.documentType !== "past-question" && Boolean(getResourceSubject(item)),
-  );
-  const unorganizedResources = filteredResources.filter((item) =>
-    item.documentType !== "past-question" && !getResourceSubject(item),
-  );
+  const organizedResources = filteredResources.filter((item) => Boolean(getResourceSubject(item)));
+  const unorganizedResources = filteredResources.filter((item) => !getResourceSubject(item));
   const pastQuestionResources = filteredResources.filter((item) => item.documentType === "past-question");
   const activeSubject = LIBRARY_SUBJECTS.find((subject) => subject.id === activeCourseId);
   const courseResources = activeSubject
@@ -2059,7 +2056,7 @@ if (controller.signal.aborted) return;
         importedCount = batch.imported;
         failedFiles.push(...batch.failures.map(({ item, error }) => `${item.name}: ${error.message || "could not be imported"}`));
         unassignedResources.push(...batch.resources
-          .filter((resource) => !getResourceSubject(resource) && resource.documentType !== "past-question" && resource.documentType !== "uncertain")
+          .filter((resource) => !getResourceSubject(resource) && resource.documentType !== "uncertain")
           .map((resource) => ({ resource, suggestedCourseId: resource.suggestions?.[0]?.subjectId || "" })));
 
         await completeBackgroundJob(accountId, job.id, {
