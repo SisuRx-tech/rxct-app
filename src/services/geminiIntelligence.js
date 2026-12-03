@@ -50,7 +50,9 @@ export function readGeminiCache(accountId, contentHash) {
 }
 
 function writeGeminiCache(accountId, contentHash, value) {
-  if (!contentHash || !value) return false;
+  const documentType = String(value?.evidence?.documentType || "uncertain");
+  const confidence = Number(value?.evidence?.confidence ?? value?.confidence) || 0;
+  if (!contentHash || !value || documentType === "uncertain" || confidence < 85) return false;
   const cache = readAccountStorage(CACHE_KEY, {}, accountId);
   const entries = Object.entries(cache || {}).slice(-49);
   entries.push([cacheKey(contentHash), { ...value, cachedAt: new Date().toISOString() }]);
@@ -216,7 +218,7 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
   let currentChunk = [];
   let currentBytes = 0;
   for (const doc of uncached) {
-    const pages = doc.pages.slice(0, 2);
+    const pages = doc.pages.slice(0, Math.max(1, Number(doc.maxPages) || 2));
     let pageBytes = pages.reduce((sum, page) =>
       sum + Math.ceil(String(page?.imageData || "").length * 0.75), 0);
     let boundedPages = pages;
