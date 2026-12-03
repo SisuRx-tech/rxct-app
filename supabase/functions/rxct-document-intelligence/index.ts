@@ -1,4 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2.118.0";
+import { assertGeminiBatchNotTruncated, GEMINI_BATCH_MAX_OUTPUT_TOKENS } from "../../../src/services/geminiBatchResponse.js";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -189,7 +190,7 @@ async function understandBatch(body: any, traceId: string) {
     response = await fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { responseMimeType: "application/json", maxOutputTokens: 3600, temperature: 0.1 } }),
+      body: JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { responseMimeType: "application/json", maxOutputTokens: GEMINI_BATCH_MAX_OUTPUT_TOKENS, temperature: 0.1 } }),
       signal: AbortSignal.timeout(85_000),
     });
     payload = await response.json().catch(() => ({}));
@@ -210,11 +211,9 @@ async function understandBatch(body: any, traceId: string) {
     throw new Error(`Document analysis service error ${response.status}. Please retry shortly; your original remains saved locally.`);
   }
   const candidate = payload?.candidates?.[0] || {};
+  assertGeminiBatchNotTruncated(candidate);
   const finishReason = String(candidate.finishReason || "");
   const raw = candidate?.content?.parts?.map((part: any) => part.text || "").join(" ") || "";
-  if (finishReason === "MAX_TOKENS") {
-    throw new Error("The document analysis batch response was truncated. RxCT will split the visual batch into smaller requests.");
-  }
   const parsed = parseModelJson(raw);
   if (!parsed || !Array.isArray(parsed.results)) {
     console.error("[RxCT document intelligence]", { traceId, event: "batch.response-parse-failed", finishReason, responseChars: raw.length, durationMs: Date.now() - startedAt });
