@@ -649,7 +649,7 @@ function rankRankedCandidates(document, courses, profiles, documentFeatures, con
   // the next candidate before using the title to auto-organize.
   const titleAnchoredContentMatch = Boolean(
     (best.titlePhraseMatch || best.aliasPhraseMatch || best.headingTitleMatch) &&
-    best.matchedTopicTokens?.length >= 2 &&
+    best.evidence?.matchedTopicTerms?.length >= 2 &&
     best.distinctiveEvidenceScore >= 0.40 &&
     (best.topicEvidenceScore >= 0.28 || best.phraseEvidenceScore >= 0.24) &&
     best.score >= 0.52 &&
