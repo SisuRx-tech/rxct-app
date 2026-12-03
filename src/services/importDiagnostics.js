@@ -44,6 +44,7 @@ export async function flushImportDiagnostics() {
   if (flushInProgress || !pendingEvents.length) return;
   flushInProgress = true;
   const batch = pendingEvents.splice(0, MAX_BUFFERED_EVENTS);
+  let delivered = true;
   try {
     const { data, error } = await supabase.auth.getSession();
     const token = data?.session?.access_token;
@@ -56,12 +57,13 @@ export async function flushImportDiagnostics() {
     });
     if (!response.ok) throw new Error(`Diagnostic delivery returned ${response.status}.`);
   } catch (error) {
+    delivered = false;
     // Diagnostics are best-effort and must never interrupt a student's import.
     pendingEvents = [...batch, ...pendingEvents].slice(-MAX_BUFFERED_EVENTS);
     try { console.warn(PREFIX, "Could not deliver diagnostic events.", { message: error?.message || "Delivery failed." }); } catch { /* no-op */ }
   } finally {
     flushInProgress = false;
-    if (pendingEvents.length >= 20) void flushImportDiagnostics();
+    if (delivered && pendingEvents.length) void flushImportDiagnostics();
   }
 }
 
