@@ -1,8 +1,15 @@
--- Table (rxct_private schema), reconstructed from the catalog:
--- gate_name text NOT NULL PRIMARY KEY
--- next_allowed_at timestamptz NOT NULL DEFAULT '-infinity'
--- RLS off. One seeded row: gate_name = 'project-global'.
--- Function execute grants: postgres and service_role only.
+create schema if not exists rxct_private;
+
+create table if not exists rxct_private.gemini_rate_gate (
+  gate_name text primary key,
+  next_allowed_at timestamptz not null default '-infinity'
+);
+
+alter table rxct_private.gemini_rate_gate disable row level security;
+
+insert into rxct_private.gemini_rate_gate (gate_name)
+values ('project-global')
+on conflict (gate_name) do nothing;
 
 CREATE OR REPLACE FUNCTION public.rxct_reserve_gemini_slot()
  RETURNS TABLE(wait_ms integer, accepted boolean)
@@ -36,3 +43,9 @@ begin
   return query select least(delay_ms, 2147483647)::integer, true;
 end;
 $function$
+
+revoke all on function public.rxct_reserve_gemini_slot() from public;
+revoke all on function public.rxct_reserve_gemini_slot() from anon;
+revoke all on function public.rxct_reserve_gemini_slot() from authenticated;
+grant execute on function public.rxct_reserve_gemini_slot() to postgres;
+grant execute on function public.rxct_reserve_gemini_slot() to service_role;
