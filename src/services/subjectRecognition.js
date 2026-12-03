@@ -220,3 +220,9 @@ export function buildSubjectCatalog(subjects = RXCT_SUBJECTS) {
     .filter((subject) => subject.id && subject.name)
     .map((subject) => [subject.id, subject])).values()];
 }
+
+export function buildGeminiBatchSubjectPayload(documents = []) {
+  return {
+    subjects: buildSubjectCatalog((documents || []).flatMap((document) => document?.subjects || [])),
+  };
+}
