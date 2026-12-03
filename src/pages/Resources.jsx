@@ -1417,15 +1417,29 @@ function Resources() {
       });
 
       logImportEvent("ui.importDocuments.returned", { importId, stored: batch.stored, imported: batch.imported, duplicates: batch.duplicates, failed: batch.failed });
-      const newlyCoursePending = batch.resources
-        .filter((resource) => !resource.subjectId && resource.assignmentStatus !== "skipped")
-        .map((resource) => ({ resource, suggestedCourseId: resource.suggestions?.[0]?.subjectId || "" }));
-      if (newlyCoursePending.length) {
-        setPendingResources((current) => [...current, ...newlyCoursePending]);
-        setPendingCourseId((current) => current || newlyCoursePending[0].suggestedCourseId);
+      // Upload is deliberately local-only. Publish the saved originals as
+      // Unorganized immediately; preparation starts quietly after persistence.
+      setResources((current) => [
+        ...batch.resources.filter(isLibraryVisibleResource),
+        ...current.filter((resource) => !batch.resources.some((saved) => saved.id === resource.id)),
+      ]);
+      setPreparationWaiting((current) => current + batch.resources.length);
+      if (batch.resources.length) {
+        void prepareLibraryDocuments({
+          accountId,
+          resourceIds: batch.resources.map((resource) => resource.id),
+          onProgress: ({ completed, total, waiting }) => {
+            setPreparationWaiting(waiting);
+            setOrganizeProgress({ stage: "preparing", completed, total, waiting });
+          },
+        }).then(async () => {
+          const updated = await getResources(accountId);
+          setResources(updated.filter(isLibraryVisibleResource));
+          setPreparationWaiting(0);
+        }).catch((error) => {
+          console.warn("Local document preparation remains queued.", error);
+        });
       }
-
-      await refresh();
 
       const summary = [
         `${batch.stored ?? batch.imported} stored`,
