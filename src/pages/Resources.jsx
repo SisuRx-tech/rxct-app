@@ -768,7 +768,10 @@ function Resources() {
       .filter((item) => !getResourceSubject(item) && item.assignmentStatus !== "skipped" && !item.preparedIntelligence)
       .map((item) => item.id);
     if (preparationJob || unpreparedIds.length) {
-      const resourceIds = preparationJob?.checkpoint?.resourceIds || unpreparedIds;
+      const resourceIds = [...new Set([
+        ...(preparationJob?.checkpoint?.resourceIds || []),
+        ...unpreparedIds,
+      ])];
       void prepareLibraryDocuments({
         accountId,
         resourceIds,
