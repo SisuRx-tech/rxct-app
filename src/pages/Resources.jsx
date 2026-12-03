@@ -675,10 +675,10 @@ function Resources() {
       accountId,
       resourceIds: items.map((item) => item.id),
       onProgress: ({ waiting }) => setPreparationWaiting(waiting),
-    }).then(async () => {
+    }).then(async (preparation) => {
       const updated = await getResources(accountId);
       setResources(updated.filter(isLibraryVisibleResource));
-      setPreparationWaiting(0);
+      setPreparationWaiting(preparation.waiting || 0);
     }).catch((error) => {
       console.warn("Local document preparation will resume from the saved library.", error);
     });
@@ -693,7 +693,7 @@ function Resources() {
         accountId,
         profile: { level: profileLevel, semester: profileSemester },
         resumeJobId,
-        skipVisual: skipVisual || consentAlreadyPrompted,
+        skipVisual: skipVisual || (consentAlreadyPrompted && !hasGeminiConsent(accountId)),
         onProgress: (progress) => {
           if (Number.isFinite(Number(progress?.waiting))) setPreparationWaiting(Number(progress.waiting));
         },
