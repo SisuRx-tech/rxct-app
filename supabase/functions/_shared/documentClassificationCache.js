@@ -33,8 +33,11 @@ export function isCacheableClassification(value = {}) {
     classification.confidence >= CLASSIFICATION_CACHE_THRESHOLD;
 }
 
-export function partitionClassificationCache(documents = [], cacheRows = []) {
-  const cache = new Map((cacheRows || []).map((row) => [String(row.content_hash || "").toLowerCase(), row]));
+export function partitionClassificationCache(documents = [], cacheRows = [], cacheVersion = "") {
+  const scopedRows = cacheVersion
+    ? (cacheRows || []).filter((row) => row.cache_version === cacheVersion)
+    : (cacheRows || []);
+  const cache = new Map(scopedRows.map((row) => [String(row.content_hash || "").toLowerCase(), row]));
   const hits = [];
   const misses = [];
   for (const document of documents || []) {
