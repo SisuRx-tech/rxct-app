@@ -46,7 +46,17 @@ function imageDataUrlToBlob(value) {
   return new Blob([bytes], { type: match[1] });
 }
 
-async function invokeBinaryBatch(payload, signal) {
+async export function buildGeminiSubjectCatalog(subjects = []) {
+  return [...new Map((subjects || [])
+    .map((subject) => ({
+      id: String(subject?.id || subject?.subjectId || "").trim(),
+      name: String(subject?.name || subject?.subject || "").trim(),
+    }))
+    .filter((subject) => subject.id && subject.name)
+    .map((subject) => [subject.id, subject])).values()];
+}
+
+function invokeBinaryBatch(payload, signal) {
   const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
   const token = sessionData?.session?.access_token;
   if (sessionError || !token) throw new Error("Your session expired. Sign in again to analyze these documents.");
@@ -233,6 +243,7 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
     logImportEvent("gemini.chunk.start", { chunkIndex, chunkCount: chunks.length, documentCount: chunk.length, pageCount: chunk.reduce((sum, doc) => sum + doc.pages.length, 0) });
     const payload = {
       action: "understand_batch",
+      subjects: buildGeminiSubjectCatalog(chunk.flatMap((doc) => doc.subjects || [])),
       documents: chunk.map((doc) => ({
         id: String(doc.id),
         filename: String(doc.filename || "document").slice(0, 255),
