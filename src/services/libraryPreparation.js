@@ -49,7 +49,10 @@ async function prepareOne(resource, signal) {
       pageTextLengths: extracted.pageTextLengths,
       pageCount: extracted.pageCount,
     });
-    const pages = selection.needsFallback
+    // A useful selectable-text sample stays on the local classifier path.
+    // Only genuinely sparse/image-only PDFs prepare pages for Gemini.
+    const hasUsableText = String(extracted.text || "").trim().length >= 180;
+    const pages = !hasUsableText && selection.needsFallback
       ? await renderPdfPagesForGemini(
         resource.blob,
         null,
