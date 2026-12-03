@@ -353,8 +353,7 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
                 evidence.documentType && evidence.documentType !== "uncertain" ? evidence.documentType : "",
                 evidence.isQuestionHeavy === true ? "question-heavy past-question material" : "",
               ].filter(Boolean);
-              geminiResult.text = hints.join("
-");
+              geminiResult.text = hints.join("\n");
               geminiResult.evidenceOnly = Boolean(hints.length);
             }
             visualPages = (batchGeminiResult.visualResult.pages || [{ pageNumber: 1 }]).map(({ pageNumber }) => ({ pageNumber }));
