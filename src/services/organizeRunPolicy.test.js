@@ -5,6 +5,7 @@ import {
   LAST_REQUEST_START_MS,
   getForegroundElapsed,
   getResumedForegroundElapsed,
+  restoreOrganizeCheckpoint,
   canStartGeminiRequest,
   hasOrganizeBudget,
   rankPass2Candidates,
@@ -45,4 +46,15 @@ test("interruption recovery restores the saved foreground budget without countin
   assert.equal(getResumedForegroundElapsed(checkpoint.foregroundElapsedMs, resumedAt, 159_000), 90_000);
   assert.deepEqual(checkpoint.completedIds, ["a", "b"]);
   assert.deepEqual(checkpoint.queuedIds, ["c"]);
+});
+
+test("interruption recovery restores completed, queued and cumulative time from IndexedDB checkpoint", () => {
+  const restored = restoreOrganizeCheckpoint({
+    completedIds: ["doc-a", "doc-b"],
+    queuedIds: ["doc-c", "removed-doc"],
+    foregroundElapsedMs: 42_000,
+  }, ["doc-a", "doc-b", "doc-c", "doc-d"]);
+  assert.deepEqual([...restored.completedIds], ["doc-a", "doc-b"]);
+  assert.deepEqual([...restored.queuedIds], ["doc-c"]);
+  assert.equal(getResumedForegroundElapsed(restored.foregroundElapsedMs, 200_000, 205_000), 47_000);
 });
