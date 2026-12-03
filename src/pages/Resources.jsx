@@ -374,10 +374,7 @@ function Resources() {
 
   const refresh = useCallback(async () => {
     if (!accountId) return;
-    const [localItems, descriptions] = await Promise.all([
-      getResources(accountId),
-      Promise.resolve(getCourseDescriptions(accountId)),
-    ]);
+    const localItems = await getResources(accountId);
     const activeJobs = await getBackgroundJobs(accountId).catch(() => []);
     // Do not resume PDF extraction while the page is mounting. A prior job may
     // contain many large PDFs; running recognition here blocks Chrome's main
