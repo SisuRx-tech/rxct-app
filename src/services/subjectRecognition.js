@@ -154,10 +154,10 @@ export function recognizeSubject(document, profile = {}) {
     ...(Array.isArray(visualEvidence.titles) ? visualEvidence.titles : []),
     ...(Array.isArray(visualEvidence.topics) ? visualEvidence.topics : []),
     visualEvidence.summary || "",
-  ].filter(Boolean).join("\\n");
+  ].filter(Boolean).join("\n");
   const enrichedDocument = {
     ...document,
-    text: [document.text || document.content || document.extractedText || "", evidenceText].filter(Boolean).join("\\n"),
+    text: [document.text || document.content || document.extractedText || "", evidenceText].filter(Boolean).join("\n"),
   };
   const candidateMap = new Map(
     (Array.isArray(visualEvidence.subjectCandidates) ? visualEvidence.subjectCandidates : [])
