@@ -47,15 +47,16 @@ function getQuestionCoverage(text) {
 
 export function detectDocumentType({ text = "", filename = "" } = {}) {
   const extractedText = String(text || "").replace(/\[PDF_PAGE\s+\d+\]/gi, " ").trim();
-  // Do not infer an assessment from image-only/scanned extraction. OCR is not
-  // available yet, so these files follow the established course/manual flow.
+  // A clear filename can identify a past-question document even when a
+  // scanned/cover-page document yields very little local text.
+  const filenameSignalsPastQuestions = /\b(?:past\s+questions?|p\s*\.?\s*q\.?|exam(?:ination)?\s+papers?|test\s+papers?)\b/i.test(String(filename || ""));
   if (extractedText.length < 120) {
     return {
-      type: "unsupported",
-      confidence: 0,
+      type: filenameSignalsPastQuestions ? "past-question" : "unsupported",
+      confidence: filenameSignalsPastQuestions ? 65 : 0,
       assessmentScore: 0,
-      learningScore: 0,
-      evidence: { pages: splitPages(text).length, questionCoverage: 0, questionLines: 0, substantiveLines: 0, examStructure: false },
+      learningScore: filenameSignalsPastQuestions ? 1 : 0,
+      evidence: { pages: splitPages(text).length, questionCoverage: 0, questionLines: 0, substantiveLines: 0, examStructure: filenameSignalsPastQuestions, reason: filenameSignalsPastQuestions ? "past-question-filename" : "insufficient-text" },
     };
   }
 
@@ -65,9 +66,18 @@ export function detectDocumentType({ text = "", filename = "" } = {}) {
   const questionPageCount = splitPages(text).filter((page) => getQuestionCoverage(page).coverage >= 0.55).length;
   // The detector is deliberately conservative: a document must be mostly
   // substantive question content, not merely contain assessment vocabulary.
-  const strongPastQuestionEvidence = coverage.coverage >= 0.80 &&
-    coverage.questionLines >= 2 &&
-    (examStructure || coverage.questionLineRatio >= 0.80 || questionPageCount >= 2);
+  // Exam papers commonly contain a cover/header and instructions that
+  // lower the overall question ratio. Require explicit exam structure plus
+  // repeated question evidence, rather than an unrealistically high 80% ratio.
+  const strongPastQuestionEvidence = (
+    examStructure &&
+    coverage.coverage >= 0.42 &&
+    coverage.questionLines >= 3
+  ) || (
+    coverage.coverage >= 0.72 &&
+    coverage.questionLines >= 3 &&
+    (coverage.questionLineRatio >= 0.65 || questionPageCount >= 2)
+  );
 
   return {
     type: strongPastQuestionEvidence ? "past-question" : "course",

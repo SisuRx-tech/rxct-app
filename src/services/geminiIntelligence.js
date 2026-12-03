@@ -149,7 +149,7 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
   let currentChunk = [];
   let currentBytes = 0;
   for (const doc of uncached) {
-    const pages = doc.pages.slice(0, 3);
+    const pages = doc.pages.slice(0, 2);
     let pageBytes = pages.reduce((sum, page) =>
       sum + Math.ceil(String(page?.imageData || "").length * 0.75), 0);
     let boundedPages = pages;
@@ -169,7 +169,10 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
       });
       continue;
     }
-    if (currentChunk.length && currentBytes + pageBytes > MAX_BATCH_IMAGE_BYTES) {
+    // Keep model output bounded: a single 20-document response can be
+    // truncated even when the image payload fits. Small independent chunks
+    // let every document receive its own result and isolate failures.
+    if (currentChunk.length >= 5 || (currentChunk.length && currentBytes + pageBytes > MAX_BATCH_IMAGE_BYTES)) {
       chunks.push(currentChunk);
       currentChunk = [];
       currentBytes = 0;
@@ -191,7 +194,7 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
         filename: String(doc.filename || "document").slice(0, 255),
         content_hash: String(doc.contentHash || ""),
         existing_text: String(doc.existingText || "").slice(0, 2500),
-        pages: doc.pages.slice(0, 3).map((page) => ({
+        pages: doc.pages.slice(0, 2).map((page) => ({
           page_number: page.pageNumber || 1,
           image_data: page.imageData || (page.data
             ? `data:${page.mimeType || "image/jpeg"};base64,${btoa(Array.from(page.data, (byte) => String.fromCharCode(byte)).join(""))}`
@@ -242,15 +245,52 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
       }
     } catch (error) {
       if (error?.name === "AbortError") throw error;
-      logImportFailure("gemini.chunk.failed", error, { chunkIndex, chunkCount: chunks.length, documentCount: chunk.length });
-      for (const doc of chunk) {
-        results.set(doc.id, {
-          status: "failed",
-          text: "",
-          pages: [],
-          confidence: 0,
-          evidence: {},
-          error: error?.message || "Visual analysis failed for this document.",
+      const firstMessage = String(error?.message || "");
+      const retryable = /could not be reached|temporarily busy|network|fetch failed|failed to fetch|gateway|internal server/i.test(firstMessage)
+        && !/rate.?limit|429|quota|scheduler|slot|busy with other requests/i.test(firstMessage);
+      if (retryable) {
+        logImportEvent("gemini.chunk.retry", { chunkIndex, chunkCount: chunks.length, documentCount: chunk.length, reason: firstMessage.slice(0, 160) }, "warn");
+        try {
+          const retryData = await invokeBinaryBatch(payload, signal);
+          const retryReturnedIds = new Set();
+          for (const item of retryData?.results || []) {
+            const source = chunk.find((doc) => doc.id === item.id);
+            if (!source) continue;
+            retryReturnedIds.add(source.id);
+            const result = {
+              status: "completed",
+              text: String(item.text || "").trim(),
+              pages: Array.isArray(item.pages) ? item.pages : [],
+              confidence: Number(item.confidence) || 0,
+              evidence: item.evidence || {},
+              model: retryData.model || null,
+            };
+            if (result.text || Object.keys(result.evidence).length || result.confidence > 0) {
+              results.set(source.id, result);
+              writeGeminiCache(accountId, source.contentHash, result);
+            } else {
+              results.set(source.id, { ...result, status: "failed", error: "No usable visual evidence was returned for this document." });
+            }
+          }
+          for (const doc of chunk) {
+            if (!retryReturnedIds.has(doc.id)) results.set(doc.id, {
+              status: "failed", text: "", pages: [], confidence: 0, evidence: {},
+              error: "The visual analysis service omitted this document from its response.",
+            });
+          }
+        } catch (retryError) {
+          if (retryError?.name === "AbortError") throw retryError;
+          logImportFailure("gemini.chunk.retry-failed", retryError, { chunkIndex, chunkCount: chunks.length, documentCount: chunk.length });
+          for (const doc of chunk) results.set(doc.id, {
+            status: "failed", text: "", pages: [], confidence: 0, evidence: {},
+            error: retryError?.message || firstMessage || "Visual analysis failed after an automatic retry.",
+          });
+        }
+      } else {
+        logImportFailure("gemini.chunk.failed", error, { chunkIndex, chunkCount: chunks.length, documentCount: chunk.length });
+        for (const doc of chunk) results.set(doc.id, {
+          status: "failed", text: "", pages: [], confidence: 0, evidence: {},
+          error: firstMessage || "Visual analysis failed for this document.",
         });
       }
     }
