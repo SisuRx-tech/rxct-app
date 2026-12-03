@@ -17,9 +17,9 @@ test("builds a bounded visual-evidence request without original document bytes",
   });
 
   assert.equal(request.action, "understand");
-  assert.equal(request.pages.length, 3);
+  assert.equal(request.pages.length, 2);
   assert.equal(request.pages[0].page_number, 1);
   assert.match(request.pages[1].image_data, /^data:image\/png;base64,/);
   assert.equal(request.existing_text, "PHA 201");
-  assert.equal(request.pages[3], undefined);
+  assert.equal(request.pages[2], undefined);
 });

@@ -1,62 +1,39 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Component, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useOutletContext } from "react-router-dom";
 import { useAuth } from "../context/useAuth";
 import { getSelectedCourses } from "../services/courseSelection";
 import { readAccountStorage, writeAccountStorage } from "../services/accountStorage";
 import { getCoursesForProfile, OAU_PHARMD_COURSES } from "../data/oauPharmdCourses";
 import {
-  extractPdfText,
-  fingerprint,
-  hashNormalizedContent,
-  buildContentSignature,
   hashPdfContent,
   renameDuplicateResource,
-  getRememberedCorrection,
-  getAdaptivePatterns,
-  recordRecognitionObservation,
   getResources,
   recoverProcessingResources,
-  getCourseDescriptions,
-  saveCourseDescription,
-  rememberCorrection,
   removeResource,
   saveResource,
 } from "../services/resourceLibrary";
-import { hasMeaningfulDocumentText } from "../services/documentIdentity";
 import { importDocuments } from "../services/documentImport";
-import { startImportTrace, logImportEvent, logImportFailure, endImportTrace } from "../services/importDiagnostics";
+import { prepareLibraryDocuments } from "../services/libraryPreparation";
+import { organizeLibrary } from "../services/libraryOrganizer";
+import { startImportTrace, logImportEvent, logImportFailure, endImportTrace, setImportDiagnosticDeliveryEnabled } from "../services/importDiagnostics";
 import { MAX_IMPORT_FILES } from "../services/importLimits";
 import {
-  extractDocumentContent,
-  getDocumentFormat,
   getDocumentMimeType,
   isSupportedDocumentFile,
 } from "../services/documentExtraction";
-import {
-  HANDWRITING_SUPPORT,
-  getOcrEvidencePolicy,
-  mergeReliableOcrText,
-  selectOcrPages,
-  prepareImageForGemini,
-  renderPdfPagesForGemini,
-} from "../services/localOcr";
 import {
   completeBackgroundJob,
   createBackgroundJob,
   failBackgroundJob,
   getBackgroundJobs,
   updateBackgroundJob,
+  pauseBackgroundJob,
 } from "../services/backgroundJobs";
 import {
   formatConfidence,
-  getRecognitionFailureSignals,
-  recognizeCourse,
 } from "../services/courseRecognition";
 import { getAllNotes } from "../services/notes";
 import { normalizeUserProfile } from "../services/userProfile";
-import { getAcademicContext } from "../services/academicContext";
-import { detectDocumentType } from "../services/recognition/documentTypeDetection";
-import { hasReliableVisualEvidence } from "../services/recognition/visualEvidence";
 import { getStudyTasks, interpretStudyIntent, saveStudyTask, completeStudyTask, deleteStudyTask } from "../services/studyBrain";
 import {
   deleteCloudResource,
@@ -82,7 +59,7 @@ import {
   downloadPortableDocument,
   resolvePortableExport,
 } from "../services/portableLibrary";
-import { hasGeminiConsent, readGeminiCache, requestGeminiEvidence, requestGeminiBatchEvidence } from "../services/geminiIntelligence";
+import { hasGeminiConsent, setGeminiConsent } from "../services/geminiIntelligence";
 import styles from "./Resources.module.css";
 import "./ResourcesOverrides.css";
 
@@ -183,21 +160,6 @@ const LIBRARY_SUBJECTS = [...new Map(
   OAU_PHARMD_COURSES.map((course) => getSubjectForCourse(course)).filter(Boolean).map((subject) => [subject.id, subject]),
 ).values()].sort((a, b) => a.name.localeCompare(b.name));
 
-function getSubjectRecognition(recognition) {
-  const ranked = new Map();
-  for (const candidate of recognition?.suggestions || []) {
-    // recognizeCourse suggestions contain a full course object; older records may only have courseId.
-    const course = candidate.course || OAU_PHARMD_COURSES.find((item) => item.id === candidate.courseId);
-    const subject = getSubjectForCourse(course);
-    if (!subject) continue;
-    const current = ranked.get(subject.id) || { ...subject, score: 0, evidenceCount: 0 };
-    current.score = Math.max(current.score, Number(candidate.score) || 0);
-    current.evidenceCount += 1;
-    ranked.set(subject.id, current);
-  }
-  return [...ranked.values()].sort((a, b) => b.score - a.score);
-}
-
 function getResourceSubject(resource) {
   if (resource?.subjectId && resource?.subject) return { id: resource.subjectId, name: resource.subject };
   const legacyCourse = resource?.course || OAU_PHARMD_COURSES.find((course) => course.id === resource?.courseId);
@@ -217,12 +179,6 @@ function isLibraryVisibleResource(resource) {
   if (resource.publicationStatus === "staged") return false;
   return !["processing", "staged", "analysing", "awaiting-classification", "recognition-uncertain", "recognition-failed"]
     .includes(resource.recognitionStatus);
-}
-
-function getDocumentUnderstandingStatus(recognition, assignedCourse) {
-  if (assignedCourse) return "classified";
-  if (!recognition || recognition.noMatch || recognition.ambiguous) return "recognition-uncertain";
-  return "recognized";
 }
 
 function buildImportedResource(item, contentHash, accountId, status = "processing", source = "local") {
@@ -255,309 +211,17 @@ function buildImportedResource(item, contentHash, accountId, status = "processin
   };
 }
 
-async function understandImportedResource(resource, fileBytes, accountId, user = null, onProgress = null, signal = null, batchGeminiResult = null) {
-  if (resource.portableIntelligence?.text && resource.portableIntelligence.pageCount) {
-    const intelligence = resource.portableIntelligence;
-    const normalizedContentHash = await hashNormalizedContent(intelligence.text);
-    return {
-      ...resource,
-      ...intelligence,
-      id: resource.id,
-      accountId: resource.accountId,
-      blob: resource.blob,
-      contentHash: resource.contentHash,
-      source: resource.source,
-      portableIntelligence: null,
-      normalizedContentHash,
-      contentSignature: buildContentSignature(intelligence.text),
-      recognitionStatus: intelligence.recognitionStatus || "restored",
-      assignmentStatus: intelligence.assignmentStatus || "unassigned",
-      updatedAt: new Date().toISOString(),
-    };
-  }
-  let documentFingerprint = resource.fingerprint;
-  try {
-    const format = getDocumentFormat(resource.name);
-    const earlyMime = String(resource.mimeType || format.mimeType || "").toLowerCase();
-    const isRasterImage = ["png", "jpg", "jpeg", "webp"].includes(format.key) || earlyMime.startsWith("image/");
-    // A cached visual classification means raster files need no second read
-    // or ZIP/PDF parsing pass during per-document finalization.
-    const cachedVisual = batchGeminiResult?.visualResult && isRasterImage;
-    let extracted = batchGeminiResult?.localExtracted || (cachedVisual
-      ? { text: "", pageCount: 1, sampledPages: [], pageTextLengths: {}, truncated: false, extractionStatus: "visual-cache", embeddedImages: [] }
-      : format.key === "pdf"
-        ? await extractPdfText(resource.blob, fileBytes, { maxPages: 3, maxChars: 12_000 })
-        : await extractDocumentContent(resource.blob, fileBytes));
-    let {
-      text, pageCount, sampledPages, pageTextLengths, truncated, extractionStatus, embeddedImages,
-    } = extracted;
-    let documentType = null;
-    const academic = getAcademicContext(user);
-    const profileLevel = Number(String(academic.level || academic.part || "").match(/\d+/)?.[0]) || null;
-    const profileSemester = /first|harmattan/i.test(academic.semester || "")
-      ? "harmattan"
-      : /second|rain/i.test(academic.semester || "") ? "rain" : "";
-    const recognitionOptions = {
-      accountId,
-      filename: resource.name,
-      profileLevel,
-      profileSemester,
-    };
-    let recognition = recognizeCourse(text, OAU_PHARMD_COURSES, getAdaptivePatterns(accountId), recognitionOptions);
-    // Text-based PDFs use the bounded local text pass only. Visual analysis
-    // is reserved for pages that the text-density check identifies as scans.
-    const extractedTextBeforeOcr = text;
-    let ocrResult = {
-      status: "not-needed",
-      confidence: 0,
-      pages: [],
-      text: "",
-      uncertainText: "",
-      handwriting: HANDWRITING_SUPPORT,
-    };
-    let geminiResult = { status: "not-needed", text: "", pages: [], confidence: 0, evidence: {} };
-    const mimeType = String(resource.mimeType || format.mimeType || "").toLowerCase();
-    const imageFormat = ["png", "jpg", "jpeg", "webp"].includes(format.key)
-      || mimeType.startsWith("image/");
-    const officeVisualFallback = Boolean(
-      embeddedImages?.length && String(text || "").trim().length < 180
-    );
-    const ocrSelection = format.key === "pdf"
-      ? selectOcrPages({ text, sampledPages, pageTextLengths, pageCount })
-      : { needsFallback: imageFormat || officeVisualFallback, pages: [] };
-    const requiresVisualReading = imageFormat || officeVisualFallback
-      || (format.key === "pdf" && ocrSelection.needsFallback);
 
-    // No local OCR pass for scans, photos, screenshots, JPEGs or embedded
-    // images. Prepare visual pages for the external analysis service instead.
-    let hasStructuredVisualEvidence = false;
-    if (requiresVisualReading && batchGeminiResult?.batchError) {
-      throw new Error("Visual analysis is temporarily unavailable. Your original is saved locally; retry later. " + batchGeminiResult.batchError);
-    }
-    if (requiresVisualReading) {
-      if (!hasGeminiConsent(accountId)) {
-        throw new Error("Visual document analysis is required for scanned documents. Enable “Allow visual document analysis” in Settings, then retry this document.");
-      } else {
-        try {
-          let visualPages = [];
-          if (batchGeminiResult?.visualResult) {
-            geminiResult = { ...batchGeminiResult.visualResult };
-            // Some useful classifier responses contain structured evidence but
-            // no verbatim transcript. Turn only the returned evidence into a
-            // compact recognition hint; do not discard the classification.
-            const evidence = geminiResult.evidence || {};
-            const priorTranscript = String(geminiResult.text || "").trim();
-            const hints = [
-              ...(evidence.courseCodes || []),
-              ...(evidence.titles || []),
-              ...(evidence.topics || []),
-              evidence.documentType && evidence.documentType !== "uncertain" ? evidence.documentType : "",
-              evidence.isQuestionHeavy === true ? "question-heavy past-question material" : "",
-            ].filter(Boolean);
-            // Always feed structured model evidence into the same recognizer,
-            // even when Gemini also returned a partial transcript.
-            if (hints.length) {
-              geminiResult.text = [priorTranscript, ...hints].filter(Boolean).join("\n");
-              geminiResult.evidenceOnly = !priorTranscript;
-            }
-            visualPages = (batchGeminiResult.visualResult.pages || [{ pageNumber: 1 }]).map(({ pageNumber }) => ({ pageNumber }));
-          } else if (format.key === "pdf") {
-            // Retry path uses only the first and middle page, matching
-            // the normal batch path. Never render the entire PDF for classification.
-            const pageNumbers = [...new Set([
-              1,
-              Math.max(1, Math.ceil(Math.max(1, pageCount) / 2)),
-            ])];
-            const batchPages = await renderPdfPagesForGemini(
-              resource.blob,
-              fileBytes,
-              pageNumbers.slice(0, 2),
-              { signal, onProgress },
-            );
-            if (!batchPages.length) throw new Error("RxCT could not render representative PDF pages for visual analysis.");
-            geminiResult = await requestGeminiEvidence({
-              accountId,
-              contentHash: `${resource.contentHash}:visual-pages:${pageNumbers.join("-")}`,
-              filename: resource.name,
-              pages: batchPages.slice(0, 2),
-              existingText: text,
-              profile: { level: profileLevel, semester: profileSemester },
-              signal,
-              onProgress,
-            });
-            visualPages.push(...batchPages.map(({ pageNumber }) => ({ pageNumber })));
-          } else {
-            if (imageFormat) {
-              visualPages = [await prepareImageForGemini(resource.blob, { pageNumber: 1 })];
-            } else {
-              const candidates = (embeddedImages || []).slice(0, 3);
-              for (let index = 0; index < candidates.length; index += 1) {
-                const image = candidates[index];
-                visualPages.push(await prepareImageForGemini(
-                  new Blob([image.data], { type: image.mimeType || "image/png" }),
-                  { pageNumber: image.name || index + 1 },
-                ));
-              }
-            }
-            if (visualPages.length) {
-              onProgress?.({ stage: "visual-analysis", completed: 0, total: visualPages.length });
-              geminiResult = await requestGeminiEvidence({
-                accountId,
-                contentHash: resource.contentHash,
-                filename: resource.name,
-                pages: visualPages,
-                existingText: text,
-                profile: { level: profileLevel, semester: profileSemester },
-                signal,
-                onProgress,
-              });
-            }
-          }
-          const visualEvidence = geminiResult.evidence || {};
-          hasStructuredVisualEvidence = Boolean(
-            (visualEvidence.courseCodes || []).length
-            || (visualEvidence.titles || []).length
-            || (visualEvidence.topics || []).length
-            || (visualEvidence.documentType && visualEvidence.documentType !== "uncertain")
-            || visualEvidence.isQuestionHeavy === true
-          );
-          if (visualPages.length) {
-            if (geminiResult.text) {
-              text = mergeReliableOcrText(text, geminiResult.text);
-              extractionStatus = `${extractionStatus}+visual-analysis`;
-              recognition = recognizeCourse(text, OAU_PHARMD_COURSES, getAdaptivePatterns(accountId), recognitionOptions);
-            }
-            ocrResult = {
-              ...ocrResult,
-              status: geminiResult.status === "completed" || geminiResult.status === "cached"
-                ? "delegated-to-visual-analysis"
-                : geminiResult.status,
-              pages: visualPages.map(({ pageNumber }) => ({ pageNumber })),
-            };
-          } else {
-            throw new Error("RxCT could not render any pages from this scanned document for visual analysis. The original file is saved; retry after updating the app.");
-          }
-          if (!String(geminiResult.text || "").trim() && !hasStructuredVisualEvidence) {
-            throw new Error("Visual analysis returned neither readable text nor usable classification evidence. The original file is saved; retry the analysis.");
-          }
-        } catch (visualError) {
-          if (visualError?.name === "AbortError") throw visualError;
-          geminiResult = {
-            ...geminiResult,
-            status: "failed",
-            error: visualError.message || "Visual analysis could not process these pages.",
-          };
-          ocrResult.status = "gemini-failed";
-          ocrResult.error = geminiResult.error;
-          // Preserve the failure instead of silently treating a failed scan as analysed.
-          throw visualError;
-        }
-      }
-    }
-    const ocrEvidence = getOcrEvidencePolicy({
-      existingText: extractedTextBeforeOcr,
-      ocrPages: ocrResult.pages,
-      ocrText: ocrResult.text,
-    });
-    const geminiQuestionSignal = geminiResult.evidence?.documentType === "past-question"
-      || geminiResult.evidence?.isQuestionHeavy === true;
-    // A structured PQ signal is itself useful classification evidence; do not
-    // discard it just because the model's general confidence score is modest.
-    const visualEvidenceReliable = hasReliableVisualEvidence(geminiResult);
-    documentFingerprint = await fingerprint(resource.blob, text);
-    // Structural page markers are useful to recognition, but are not content
-    // identity. Do not call sparse/image-only scans duplicates just because
-    // they have the same number of empty PDF page slots.
-    const normalizedContentHash = hasMeaningfulDocumentText(text)
-      ? await hashNormalizedContent(text)
-      : "";
-    if (!recognition.highConfidence) {
-      recordRecognitionObservation(accountId, {
-        fingerprint: documentFingerprint,
-        failureSignals: getRecognitionFailureSignals(text, recognition),
-        confidence: recognition.confidence,
-        candidateCourseId: recognition.best?.course?.id || null,
-      });
-    }
-    const learned = getRememberedCorrection(accountId, documentFingerprint, text);
-    // Native text formats do not need OCR confidence. Their extracted text
-    // (plus filename/profile evidence) is the classification source. Keep the
-    // OCR gate only for sparse PDF scans and other OCR-derived evidence.
-    const isNativeTextDocument = !imageFormat && (
-      format.key !== "pdf"
-      || (extractionStatus === "text" && String(text || "").trim().length >= 120)
-    );
-    const canClassify = isNativeTextDocument || ocrEvidence.canAutoClassify || visualEvidenceReliable;
-    const learnedCourse = learned ? OAU_PHARMD_COURSES.find((course) => course.id === learned.courseId) : null;
-    // Keep one calibrated decision authority. Subject assignment follows a
-    // course identity only when the recognizer has corroborated it; never
-    // bypass its ambiguity/conflict checks with a second, lower threshold.
-    const locallyVerifiedSubject = canClassify && recognition.highConfidence
-      ? getSubjectForCourse(recognition.best?.course)
-      : null;
-    const assignedSubject = getSubjectForCourse(learnedCourse) || locallyVerifiedSubject;
-    // Course and document type are separate dimensions: a past question can
-    // belong to a known course. A strong visual PQ signal must not be hidden
-    // merely because course recognition also succeeded.
-    const detectedDocumentType = canClassify
-      ? detectDocumentType({ text, filename: resource.name })
-      : { type: "uncertain", confidence: ocrEvidence.confidence, evidence: { reason: "low-confidence-ocr" } };
-    // Subject and document type are independent: preserve past-question
-    // classification even when the subject was confidently recognized.
-    documentType = geminiQuestionSignal || detectedDocumentType.type === "past-question"
-      ? {
-        type: "past-question",
-        confidence: geminiQuestionSignal ? geminiResult.confidence : detectedDocumentType.confidence,
-        evidence: geminiQuestionSignal
-          ? { reason: "visual-question-signal" }
-          : detectedDocumentType.evidence,
-      }
-      : assignedSubject
-        ? { type: "course", confidence: recognition.confidence, evidence: { reason: "confident-subject-recognition" } }
-        : detectedDocumentType;
-    return {
-      ...resource,
-      fingerprint: documentFingerprint,
-      normalizedContentHash,
-      contentSignature: buildContentSignature(text),
-      text,
-      pageCount,
-      courseId: null,
-      course: null,
-      subjectId: assignedSubject?.id || null,
-      subject: assignedSubject?.name || null,
-      assignmentStatus: assignedSubject ? "auto" : "unassigned",
-      recognitionStatus: getDocumentUnderstandingStatus(recognition, assignedSubject),
-      documentType: documentType.type === "unsupported" ? null : documentType.type,
-      documentTypeVersion: documentType.type === "unsupported" ? null : 3,
-      documentTypeConfidence: documentType.confidence,
-      documentTypeEvidence: documentType.evidence,
-      publicationStatus: assignedSubject ? "published" : "staged",
-      confidence: learned ? Math.round(learned.confidence * 100) : recognition.confidence,
-      extraction: {
-        sampledPages,
-        pageTextLengths,
-        truncated,
-        status: extractionStatus,
-        textLength: text.length,
-        ocr: ocrResult,
-        ocrEvidence,
-        gemini: geminiResult,
-      },
-      suggestions: rankedSubjects.map((subject) => ({
-        subjectId: subject.id,
-        subject: subject.name,
-        score: subject.score,
-        suggestionStrength: subject.score >= 0.62 ? "strong" : "moderate",
-      })),
-      updatedAt: new Date().toISOString(),
-    };
-  } catch (error) {
-    recordRecognitionObservation(accountId, {
-      fingerprint: documentFingerprint,
-      failureSignals: ["document-text-extraction-failed", "scanned-or-unreadable-document"],
-    });
-    throw error;
+class ResourceErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { failed: false };
+  }
+  static getDerivedStateFromError() { return { failed: true }; }
+  componentDidCatch(error) { console.error("Resources section failed safely:", error); }
+  render() {
+    if (this.state.failed) return <div role="alert" className="resourceErrorFallback">{this.props.message || "This section could not be displayed. Your saved documents are safe."}</div>;
+    return this.props.children;
   }
 }
 
@@ -575,7 +239,17 @@ function Resources() {
   const [toastPosition, setToastPosition] = useState(null);
   const toastTouchStart = useRef(null);
   const [uploading, setUploading] = useState(false);
-  const [reanalyzingIds, setReanalyzingIds] = useState([]);
+  const [organizing, setOrganizing] = useState(false);
+  const [organizeProgress, setOrganizeProgress] = useState(null);
+  const [organizeSummary, setOrganizeSummary] = useState(null);
+  const [pausedOrganizeJob, setPausedOrganizeJob] = useState(null);
+  const organizeAbortController = useRef(null);
+  const organizeJobRef = useRef(null);
+  const organizeResumeOnVisible = useRef(false);
+  const pausedOrganizeJobIdRef = useRef(null);
+  const wakeLockRef = useRef(null);
+  const [consentOpen, setConsentOpen] = useState(false);
+  const [preparationWaiting, setPreparationWaiting] = useState(0);
   const [pendingResources, setPendingResources] = useState([]);
   const [pendingCourseId, setPendingCourseId] = useState("");
   const [assigningCourse, setAssigningCourse] = useState(false);
@@ -585,7 +259,6 @@ function Resources() {
   const [clearingAll, setClearingAll] = useState(false);
   const pendingResource = pendingResources[0]?.resource || null;
   const [notes] = useState(getAllNotes);
-  const [courseDescriptions, setCourseDescriptions] = useState({});
   const [shareOpen, setShareOpen] = useState(false);
   const [shareSelection, setShareSelection] = useState([]);
   const [shareLink, setShareLink] = useState("");
@@ -664,6 +337,126 @@ function Resources() {
     setToast({ type, message, id: Date.now() });
   }, []);
 
+  const startBackgroundPreparation = useCallback((items) => {
+    if (!accountId || !items?.length) return;
+    setPreparationWaiting((current) => current + items.length);
+    void prepareLibraryDocuments({
+      accountId,
+      resourceIds: items.map((item) => item.id),
+    }).then(async () => {
+      const updated = await getResources(accountId);
+      setResources(updated.filter(isLibraryVisibleResource));
+      setPreparationWaiting(updated.filter((resource) =>
+        !getResourceSubject(resource) &&
+        resource.assignmentStatus !== "skipped" &&
+        !resource.preparedIntelligence,
+      ).length);
+    }).catch((error) => {
+      console.warn("Local document preparation will resume from the saved library.", error);
+    });
+  }, [accountId]);
+
+  const runOrganization = useCallback(async ({ resumeJobId = null, skipVisual = false } = {}) => {
+    if (!accountId || organizing) return;
+    const controller = new AbortController();
+    organizeAbortController.current = controller;
+    if (resumeJobId) pausedOrganizeJobIdRef.current = resumeJobId;
+    organizeResumeOnVisible.current = true;
+    setOrganizing(true);
+    setOrganizeSummary(null);
+    setPausedOrganizeJob(null);
+    try {
+      if (navigator.wakeLock?.request && document.visibilityState === "visible") {
+        wakeLockRef.current = await navigator.wakeLock.request("screen").catch(() => null);
+      }
+      const consentAlreadyPrompted = readAccountStorage("rxct-visual-consent-prompted-v1", false, accountId) === true;
+      const result = await organizeLibrary({
+        accountId,
+        profile: { level: profileLevel, semester: profileSemester },
+        resumeJobId,
+        onJob: (job) => { organizeJobRef.current = job.id; },
+        signal: controller.signal,
+        onProgress: setOrganizeProgress,
+        skipVisual: skipVisual || (consentAlreadyPrompted && !hasGeminiConsent(accountId)),
+      });
+      if (result.consentRequired) {
+        setConsentOpen(true);
+        organizeResumeOnVisible.current = false;
+        return;
+      }
+      const updated = await getResources(accountId);
+      setResources(updated.filter(isLibraryVisibleResource));
+      const unresolved = (result.uncertain || []).map((resource) => ({
+        resource,
+        suggestedCourseId: resource.suggestions?.[0]?.subjectId || "",
+      }));
+      setOrganizeSummary({
+        organized: Number(result.organized) || 0,
+        needYou: unresolved.length,
+        uncertain: unresolved,
+        waiting: Number(result.waiting) || 0,
+        stats: result.stats || null,
+        busy: result.busy === true,
+        jobId: result.jobId,
+      });
+      setPausedOrganizeJob(null);
+      pausedOrganizeJobIdRef.current = null;
+    } catch (error) {
+      if (error?.name === "AbortError" || controller.signal.aborted) {
+        const jobs = await getBackgroundJobs(accountId).catch(() => []);
+        const job = jobs.find((item) => item.type === "organize" && item.id === (resumeJobId || organizeJobRef.current));
+        if (job) {
+          await pauseBackgroundJob(accountId, job.id).catch(() => {});
+          setPausedOrganizeJob({ ...job, status: "paused" });
+        }
+      } else {
+        notify("error", "RxCT paused this run safely. Your documents are still in your library.");
+      }
+    } finally {
+      organizeAbortController.current = null;
+      organizeJobRef.current = null;
+      const shouldResume = organizeResumeOnVisible.current && document.visibilityState === "visible";
+      organizeResumeOnVisible.current = false;
+      try { await wakeLockRef.current?.release?.(); } catch { /* ignore */ }
+      wakeLockRef.current = null;
+      setOrganizing(false);
+      if (shouldResume) globalThis.setTimeout?.(() => runOrganization({ resumeJobId: pausedOrganizeJob?.id || resumeJobId || null }), 0);
+    }
+  }, [accountId, organizing, notify, profileLevel, profileSemester, pausedOrganizeJob?.id]);
+
+  useEffect(() => {
+    if (!accountId) return undefined;
+    const pauseRun = () => {
+      if (!organizeAbortController.current) return;
+      organizeResumeOnVisible.current = true;
+      organizeAbortController.current.abort();
+      const jobId = organizeJobRef.current;
+      if (jobId) pausedOrganizeJobIdRef.current = jobId;
+      if (jobId) void pauseBackgroundJob(accountId, jobId).catch(() => {});
+      try { wakeLockRef.current?.release?.(); } catch { /* ignore */ }
+      wakeLockRef.current = null;
+    };
+    const onVisibility = async () => {
+      if (document.visibilityState === "hidden") {
+        pauseRun();
+        return;
+      }
+      if (document.visibilityState === "visible" && organizeAbortController.current && navigator.wakeLock?.request) {
+        wakeLockRef.current = await navigator.wakeLock.request("screen").catch(() => null);
+      }
+      if (document.visibilityState === "visible" && organizeResumeOnVisible.current && !organizeAbortController.current) {
+        organizeResumeOnVisible.current = false;
+        void runOrganization({ resumeJobId: pausedOrganizeJobIdRef.current || pausedOrganizeJob?.id || null });
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", pauseRun);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", pauseRun);
+    };
+  }, [accountId, pausedOrganizeJob?.id, runOrganization]);
+
   const dismissToast = () => setToastClosing(true);
 
   useEffect(() => {
@@ -674,10 +467,7 @@ function Resources() {
 
   const refresh = useCallback(async () => {
     if (!accountId) return;
-    const [localItems, descriptions] = await Promise.all([
-      getResources(accountId),
-      Promise.resolve(getCourseDescriptions(accountId)),
-    ]);
+    const localItems = await getResources(accountId);
     const activeJobs = await getBackgroundJobs(accountId).catch(() => []);
     // Do not resume PDF extraction while the page is mounting. A prior job may
     // contain many large PDFs; running recognition here blocks Chrome's main
@@ -694,48 +484,8 @@ function Resources() {
     let currentLocalItems = recovered.length
       ? localItems.map((item) => recovered.find((resource) => resource.id === item.id) || item)
       : localItems;
-    // Re-evaluate previously staged documents with the current recognizer.
-    // This repairs resources saved by an older version without re-reading the
-    // PDF or requiring the student to upload a duplicate again.
-    const repairableItems = currentLocalItems.filter((item) =>
-      !item.subjectId && !getResourceSubject(item) &&
-      item.documentType !== "past-question" &&
-      item.assignmentStatus !== "skipped" &&
-      item.text &&
-      item.text.length >= 120,
-    );
-    if (repairableItems.length) {
-      const repairedItems = await Promise.all(repairableItems.map(async (item) => {
-        const recognition = recognizeCourse(
-          item.text,
-          OAU_PHARMD_COURSES,
-          getAdaptivePatterns(accountId),
-          { accountId, filename: item.name, profileLevel, profileSemester },
-        );
-        if (!recognition.highConfidence || !recognition.best?.course) return item;
-        const subject = getSubjectForCourse(recognition.best.course);
-        if (!subject) return item;
-        return {
-          ...item,
-          courseId: null,
-          course: null,
-          subjectId: subject.id,
-          subject: subject.name,
-          assignmentStatus: "auto",
-          recognitionStatus: "classified",
-          publicationStatus: "published",
-          documentType: "course",
-          documentTypeVersion: 3,
-          confidence: recognition.confidence,
-          updatedAt: new Date().toISOString(),
-        };
-      }));
-      const repairedById = new Map(repairedItems.map((item) => [item.id, item]));
-      currentLocalItems = currentLocalItems.map((item) => repairedById.get(item.id) || item);
-      await Promise.all(repairedItems
-        .filter((item, index) => item !== repairableItems[index])
-        .map((item) => saveResource(item).catch(() => {})));
-    }
+    // V1 never auto-classifies on refresh. Saved documents stay Unorganized
+    // until the student explicitly starts Organize library.
     // IndexedDB is the source of truth for ordinary resources. Show it before
     // attempting the optional legacy-cloud reconciliation.
     const applyCurriculumPlacement = (itemsToPlace) => itemsToPlace.map((resource) => ({
@@ -745,16 +495,53 @@ function Resources() {
     const placedLocalItems = applyCurriculumPlacement(currentLocalItems);
     let items = placedLocalItems;
     setResources(items.filter(isLibraryVisibleResource));
-    setCourseDescriptions(descriptions);
+
+    // Resume local-only preparation from IndexedDB checkpoints after an app
+    // close. This does not classify documents or contact Gemini.
+    const preparationJobs = activeJobs.filter((job) => job.type === "document-preparation" && job.status === "running");
+    const preparationJob = preparationJobs[0] || null;
+    const unpreparedIds = currentLocalItems
+      .filter((item) => !getResourceSubject(item) && item.assignmentStatus !== "skipped" && !item.preparedIntelligence)
+      .map((item) => item.id);
+    if (preparationJob || unpreparedIds.length) {
+      const resourceIds = [...new Set([
+        ...preparationJobs.flatMap((job) => job.checkpoint?.resourceIds || []),
+        ...unpreparedIds,
+      ])];
+      void prepareLibraryDocuments({
+        accountId,
+        resourceIds,
+        jobId: preparationJob?.id || null,
+      }).then(async () => {
+        await Promise.all(preparationJobs.slice(1).map((job) =>
+          completeBackgroundJob(accountId, job.id, { checkpoint: { ...job.checkpoint, consolidatedInto: preparationJob?.id || null } }),
+        ));
+        const preparedItems = await getResources(accountId);
+        setResources(preparedItems.filter(isLibraryVisibleResource));
+        setPreparationWaiting(preparedItems.filter((resource) =>
+          !getResourceSubject(resource) &&
+          resource.assignmentStatus !== "skipped" &&
+          !resource.preparedIntelligence,
+        ).length);
+      }).catch((error) => {
+        console.warn("Background document preparation will resume later.", error);
+      });
+      setPreparationWaiting(unpreparedIds.length);
+    }
+
+    const organizeJob = activeJobs.find((job) => job.type === "organize" && ["running", "paused"].includes(job.status));
+    if (organizeJob) {
+      if (organizeJob.status === "running") await pauseBackgroundJob(accountId, organizeJob.id).catch(() => {});
+      setPausedOrganizeJob({ ...organizeJob, status: "paused" });
+    }
     // Rehydrate the existing assignment queue after a refresh. Skipped items
     // are deliberately excluded so Skip keeps its established meaning.
     const recoverableAssignments = currentLocalItems
       .filter((item) =>
         !getResourceSubject(item) &&
-        item.documentType !== "uncertain" &&
         item.assignmentStatus !== "skipped" &&
-        item.documentType === "past-question" ||
-        ["awaiting-classification", "recognition-uncertain", "recognition-failed"].includes(item.recognitionStatus),
+        (item.documentType === "past-question" ||
+          ["awaiting-classification", "recognition-uncertain", "recognition-failed", "needs-assignment"].includes(item.recognitionStatus)),
       )
       .map((resource) => ({
         resource,
@@ -784,65 +571,9 @@ function Resources() {
       // Offline access is expected; local resources are already visible.
     }
     setResources(items.filter(isLibraryVisibleResource));
-    setCourseDescriptions(descriptions);
-  }, [accountId, currentCurriculumIds, profileLevel, profileSemester]);
+  }, [accountId, currentCurriculumIds, runOrganization]);
 
-  const reanalyseResource = useCallback(async (resource) => {
-    if (!resource?.blob || !accountId) {
-      notify("error", "The original local file is unavailable for re-analysis.");
-      return;
-    }
-    if (reanalyzingIds.includes(resource.id)) return;
-    setReanalyzingIds((current) => [...current, resource.id]);
-    setUploadStatus({
-      status: "uploading",
-      stage: "analysing",
-      completed: 0,
-      total: 1,
-      activeFiles: [resource.name],
-      message: `Re-analysing ${resource.name} …`,
-    });
-    let succeeded = false;
-    try {
-      const bytes = new Uint8Array(await resource.blob.arrayBuffer());
-      const analysed = await understandImportedResource(
-        resource,
-        bytes,
-        accountId,
-        user,
-        (progress) => setUploadStatus({
-          status: "uploading",
-          stage: progress.stage || "analysing",
-          completed: progress.completed || 0,
-          total: progress.total || 1,
-          activeFiles: [resource.name],
-          message: progress.stage === "visual-analysis"
-            ? `Reading ${resource.name}…`
-            : `Preparing ${resource.name}…`,
-        }),
-      );
-      const updated = { ...analysed, processingError: null };
-      await saveResource(updated);
-      await refresh();
-      succeeded = true;
-      const updatedSubject = getResourceSubject(updated);
-      notify(updatedSubject ? "success" : "info", updatedSubject
-        ? `${resource.name} was analysed and organised under ${updatedSubject.name}.`
-        : `${resource.name} was re-analysed. It still needs a subject assignment.`);
-    } catch (error) {
-      notify("error", error.message || `Could not re-analyse ${resource.name}.`);
-    } finally {
-      setReanalyzingIds((current) => current.filter((id) => id !== resource.id));
-      setUploadStatus({
-        status: succeeded ? "success" : "error",
-        stage: "complete",
-        completed: succeeded ? 1 : 0,
-        total: 1,
-        activeFiles: [],
-        message: succeeded ? "Re-analysis finished." : "Re-analysis failed; the saved original is unchanged.",
-      });
-    }
-  }, [accountId, notify, reanalyzingIds, refresh, setUploadStatus, user]);
+
 
 
   useEffect(() => {
@@ -991,6 +722,9 @@ function Resources() {
 
   const organizedResources = filteredResources.filter((item) => Boolean(getResourceSubject(item)));
   const unorganizedResources = filteredResources.filter((item) => !getResourceSubject(item));
+  const waitingToOrganizeCount = resources.filter((item) =>
+    !getResourceSubject(item) && item.assignmentStatus !== "skipped",
+  ).length;
   const pastQuestionResources = filteredResources.filter((item) => item.documentType === "past-question");
   const activeSubject = LIBRARY_SUBJECTS.find((subject) => subject.id === activeCourseId);
   const courseResources = activeSubject
@@ -1007,12 +741,14 @@ function Resources() {
 
     if (!files.length || !accountId) return;
 
+    const previousDiagnosticDelivery = setImportDiagnosticDeliveryEnabled(false);
     const importId = startImportTrace({ selectedCount: files.length, totalBytes: files.reduce((sum, file) => sum + file.size, 0), source: "file-picker" });
     logImportEvent("file-picker.selection", { importId, files: files.map((file) => ({ name: String(file.name || "").slice(0, 120), sizeBytes: file.size, mimeType: file.type || "unknown" })) });
 
     if (files.length > MAX_IMPORT_FILES) {
       logImportEvent("file-picker.rejected", { importId, reason: "batch-limit", selectedCount: files.length, limit: MAX_IMPORT_FILES }, "warn");
       endImportTrace({ importId, outcome: "rejected" });
+      setImportDiagnosticDeliveryEnabled(previousDiagnosticDelivery);
       notify("error", `You selected ${files.length} documents. RxCT allows a maximum of ${MAX_IMPORT_FILES} per import; nothing was imported.`);
       return;
     }
@@ -1023,6 +759,7 @@ function Resources() {
     if (!validFiles.length) {
       logImportEvent("file-picker.rejected", { importId, reason: "unsupported-files" }, "warn");
       endImportTrace({ importId, outcome: "rejected" });
+      setImportDiagnosticDeliveryEnabled(previousDiagnosticDelivery);
       notify("error", "Please choose supported academic documents.");
       return;
     }
@@ -1093,295 +830,21 @@ function Resources() {
             checkpoint: { ...job.checkpoint, ...checkpoint },
             processedItems: checkpoint.processed || 0,
           }).catch(() => {});
-          // Staged and partially classified imports stay outside the visible
-          // library until the import pipeline has completed the batch.
         },
         onDuplicate: async ({ item }, duplicate) => {
-          if (duplicate.cloudItemId) await updateCloudResource(duplicate.cloudItemId, { display_name: item.name });
           await renameDuplicateResource(accountId, duplicate, item.name);
         },
         buildResource: (item, contentHash, status) => buildImportedResource(item, contentHash, accountId, status, "local"),
-        understandBatch: async (entries, signal, { onLocalReady } = {}) => {
-          const visualAnalysisAllowed = hasGeminiConsent(accountId);
-          const visualCandidates = [];
-          const localContexts = new Map();
-          const prepareEntry = async (entry) => {
-            const format = getDocumentFormat(entry.item.name);
-            const mime = String(entry.resource.mimeType || format.mimeType || "").toLowerCase();
-            const isImage = ["png", "jpg", "jpeg", "webp"].includes(format.key) || mime.startsWith("image/");
-            if (isImage) {
-              if (!visualAnalysisAllowed) {
-                localContexts.set(entry.resource.id, {
-                  batchError: "Visual document analysis consent is required for images. Enable it in Settings, then retry.",
-                });
-                return;
-              }
-              const cached = readGeminiCache(accountId, entry.resource.contentHash);
-              if (cached) {
-                localContexts.set(entry.resource.id, { visualResult: { ...cached, status: "cached" } });
-                return;
-              }
-              const page = await prepareImageForGemini(entry.resource.blob, { pageNumber: 1 });
-              visualCandidates.push({ id: entry.resource.id, filename: entry.item.name, contentHash: entry.resource.contentHash, pages: [page] });
-              return;
-            }
-            if (format.key === "pdf") {
-              // Load one PDF buffer inside the bounded worker pool and reuse it
-              // for text extraction and page rendering.
-              const bytes = entry.bytes || await entry.getBytes?.();
-              const extractionStartedAt = Date.now();
-              logImportEvent("pdf.extraction.start", { documentId: entry.resource.id, sizeBytes: entry.resource.size || 0 });
-              const extracted = await extractPdfText(entry.resource.blob, bytes, { maxPages: 6, maxChars: 30000 });
-              logImportEvent("pdf.extraction.complete", { documentId: entry.resource.id, pageCount: extracted.pageCount, sampledPages: extracted.sampledPages?.length || 0, extractedChars: String(extracted.text || "").length, durationMs: Date.now() - extractionStartedAt });
-              localContexts.set(entry.resource.id, { localExtracted: extracted });
-              const selection = selectOcrPages({
-                text: extracted.text,
-                sampledPages: extracted.sampledPages,
-                pageTextLengths: extracted.pageTextLengths,
-                pageCount: extracted.pageCount,
-              });
-              logImportEvent("pdf.visual-fallback.decision", { documentId: entry.resource.id, needsFallback: Boolean(selection.needsFallback), reason: selection.reason || undefined });
-              if (selection.needsFallback) {
-                if (!visualAnalysisAllowed) {
-                  localContexts.set(entry.resource.id, {
-                    localExtracted: extracted,
-                    batchError: "Visual document analysis consent is required for scanned pages. Enable it in Settings, then retry.",
-                  });
-                  return;
-                }
-                const cached = readGeminiCache(accountId, entry.resource.contentHash);
-                if (cached) {
-                  localContexts.set(entry.resource.id, { localExtracted: extracted, visualResult: { ...cached, status: "cached" } });
-                  return;
-                }
-                // Classification needs only the opening and middle page.
-                // Keep the visual payload deliberately small for mobile uploads.
-                const pageNumbers = selection.pages?.length
-                  ? selection.pages.slice(0, 2)
-                  : [...new Set([1, Math.max(1, Math.ceil(extracted.pageCount / 2))])].slice(0, 2);
-                const pages = await renderPdfPagesForGemini(entry.resource.blob, bytes, pageNumbers, { signal });
-                if (pages.length) {
-                  visualCandidates.push({
-                    id: entry.resource.id,
-                    filename: entry.item.name,
-                    contentHash: entry.resource.contentHash,
-                    existingText: extracted.text,
-                    pages: pages.slice(0, 2),
-                  });
-                } else {
-                  const message = "RxCT could not render the scanned PDF pages for automatic visual analysis. The original is saved locally; try exporting or scanning the PDF again.";
-                  localContexts.set(entry.resource.id, { localExtracted: extracted, batchError: message });
-                  logImportEvent("pdf.visual-fallback.render-empty", { documentId: entry.resource.id, requestedPages: pageNumbers }, "warn");
-                }
-              }
-            } else if (format.key !== "pdf") {
-              const bytes = entry.bytes || await entry.getBytes?.();
-              const extractionStartedAt = Date.now();
-              logImportEvent("office.extraction.start", { documentId: entry.resource.id, format: format.key, sizeBytes: entry.resource.size || 0 });
-              const extracted = await extractDocumentContent(entry.resource.blob, bytes);
-              logImportEvent("office.extraction.complete", { documentId: entry.resource.id, format: format.key, extractedChars: String(extracted.text || "").length, embeddedImages: extracted.embeddedImages?.length || 0, durationMs: Date.now() - extractionStartedAt });
-              localContexts.set(entry.resource.id, { localExtracted: extracted });
-              if (extracted.embeddedImages?.length && String(extracted.text || "").trim().length < 180) {
-                if (!visualAnalysisAllowed) {
-                  localContexts.set(entry.resource.id, {
-                    localExtracted: extracted,
-                    batchError: "Visual document analysis consent is required for embedded images. Enable it in Settings, then retry.",
-                  });
-                  return;
-                }
-                const cached = readGeminiCache(accountId, entry.resource.contentHash);
-                if (cached) {
-                  localContexts.set(entry.resource.id, { localExtracted: extracted, visualResult: { ...cached, status: "cached" } });
-                  return;
-                }
-                const pages = [];
-                const embedded = extracted.embeddedImages;
-                const selectedImages = [...new Set([
-                  0,
-                  Math.max(0, Math.ceil(embedded.length / 2) - 1),
-                ])].map((index) => embedded[index]).filter(Boolean);
-                for (const image of selectedImages) {
-                  pages.push(await prepareImageForGemini(
-                    new Blob([image.data], { type: image.mimeType || "image/png" }),
-                    { pageNumber: image.name },
-                  ));
-                }
-                if (pages.length) visualCandidates.push({
-                  id: entry.resource.id,
-                  filename: entry.item.name,
-                  contentHash: entry.resource.contentHash,
-                  existingText: extracted.text,
-                  pages,
-                });
-              }
-            }
-          };
-          // A small worker pool overlaps independent PDF parsing without
-          // flooding a mobile browser with twenty simultaneous render jobs.
-          let preparationIndex = 0;
-          const preparationWorkers = Array.from(
-            { length: Math.min(3, entries.length) },
-            async () => {
-              while (preparationIndex < entries.length) {
-                const index = preparationIndex++;
-                const entry = entries[index];
-                try {
-                  logImportEvent("document.preparation.start", { documentId: entry.resource.id, format: getDocumentFormat(entry.item.name).key, sizeBytes: entry.resource.size || 0 });
-                  await prepareEntry(entry);
-                  logImportEvent("document.preparation.complete", { documentId: entry.resource.id, visualCandidate: visualCandidates.some((candidate) => candidate.id === entry.resource.id), contextAvailable: localContexts.has(entry.resource.id) });
-                  const local = localContexts.get(entry.resource.id) || {};
-                  const isVisualCandidate = visualCandidates.some((candidate) => candidate.id === entry.resource.id);
-                  if (!isVisualCandidate && (local.localExtracted || local.visualResult) && !local.batchError) {
-                    // Start local recognition as soon as this document's local
-                    // extraction completes; do not wait for other PDFs to render.
-                    await onLocalReady?.(entry, local);
-                  }
-                } catch (error) {
-                  if (error?.name === "AbortError") throw error;
-                  logImportFailure("document.preparation.failed", error, { documentId: entry.resource.id, index });
-                  localContexts.set(entry.resource.id, { batchError: error?.message || "Visual preparation failed." });
-                  console.warn("Document visual preparation failed.", {
-                    name: entry.item.name,
-                    message: error?.message || "Preparation failed.",
-                  });
-                }
-                onProgress?.({ stage: "visual-preparing", completed: index + 1, total: entries.length, name: entry.item.name });
-              }
-            },
-          );
-          await Promise.all(preparationWorkers);
-          const visualCandidateIds = new Set(visualCandidates.map((candidate) => candidate.id));
-          logImportEvent("visual.preparation.complete", { candidateDocuments: visualCandidates.length, consentEnabled: visualAnalysisAllowed });
-          let visualResults = new Map();
-          if (visualCandidates.length && visualAnalysisAllowed) {
-            try {
-              visualResults = await requestGeminiBatchEvidence({
-                accountId,
-                documents: visualCandidates,
-                signal,
-                onProgress: (progress) => onProgress?.({ ...progress, total: entries.length }),
-              });
-            } catch (error) {
-              if (error?.name === "AbortError") throw error;
-              // A transport-level batch failure must not terminate the whole
-              // import or prevent the per-document automatic fallback below.
-              logImportFailure("gemini.batch.unhandled-failure", error, {
-                candidateDocuments: visualCandidates.length,
-              });
-              for (const candidate of visualCandidates) {
-                visualResults.set(candidate.id, {
-                  status: "failed",
-                  text: "",
-                  pages: [],
-                  confidence: 0,
-                  evidence: {},
-                  error: error?.message || "The shared visual-analysis request failed.",
-                });
-              }
-            }
-          }
-
-          // A successful HTTP response can still contain no usable OCR or
-          // classification evidence. Automatically retry those documents
-          // individually with the exact same representative pages so students
-          // never need to press Retry just to complete the first analysis.
-          // A non-empty transcript is not proof that Gemini understood the
-          // document. Only accept the batch result when it meets the same
-          // reliability rule used by final classification; otherwise run the
-          // individual request automatically (the same path used by Retry).
-          let fallbackIndex = 0;
-          // The Edge Function reserves a project-wide Gemini slot. Keep fallback
-          // requests serial so two local workers cannot race for the same slot.
-          const fallbackWorkers = Array.from(
-            { length: Math.min(1, visualCandidates.length) },
-            async () => {
-              while (fallbackIndex < visualCandidates.length) {
-                const candidate = visualCandidates[fallbackIndex++];
-                const initial = visualResults.get(candidate.id);
-                if (hasReliableVisualEvidence(initial) && initial.status !== "failed") continue;
-                try {
-                  logImportEvent("gemini.visual-fallback.start", { documentId: candidate.id, pageCount: candidate.pages.length }, "warn");
-                  let fallback = null;
-                  for (let attempt = 0; attempt < 2; attempt += 1) {
-                    try {
-                      fallback = await requestGeminiEvidence({
-                        accountId,
-                        contentHash: `${candidate.contentHash}:automatic-visual-fallback`,
-                        filename: candidate.filename,
-                        pages: candidate.pages.slice(0, 2),
-                        existingText: candidate.existingText || "",
-                        profile: { level: profileLevel, semester: profileSemester },
-                        signal,
-                        onProgress: (progress) => onProgress?.({ ...progress, total: entries.length }),
-                      });
-                      break;
-                    } catch (error) {
-                      if (error?.name === "AbortError") throw error;
-                      const busy = /busy with other RxCT requests|could not schedule document analysis safely/i.test(String(error?.message || ""));
-                      if (!busy || attempt > 0) throw error;
-                      const advertisedWait = Number(String(error.message).match(/about (\d+) seconds/i)?.[1]) || 2;
-                      const waitMs = Math.min(15_000, Math.max(1_000, advertisedWait * 1_000 + 350));
-                      logImportEvent("gemini.visual-fallback.slot-wait", { documentId: candidate.id, waitMs }, "warn");
-                      await new Promise((resolve) => setTimeout(resolve, waitMs));
-                    }
-                  }
-                  if (hasReliableVisualEvidence(fallback)) {
-                    visualResults.set(candidate.id, fallback);
-                    logImportEvent("gemini.visual-fallback.success", { documentId: candidate.id, confidence: Number(fallback.confidence) || 0 });
-                  } else {
-                    visualResults.set(candidate.id, {
-                      ...fallback,
-                      status: "failed",
-                      error: "The automatic follow-up returned no readable text or classification evidence.",
-                    });
-                    logImportEvent("gemini.visual-fallback.empty", { documentId: candidate.id }, "warn");
-                  }
-                } catch (error) {
-                  if (error?.name === "AbortError") throw error;
-                  visualResults.set(candidate.id, {
-                    status: "failed",
-                    text: "",
-                    pages: [],
-                    confidence: 0,
-                    evidence: {},
-                    error: error?.message || "Automatic visual follow-up failed.",
-                  });
-                  logImportFailure("gemini.visual-fallback.failed", error, { documentId: candidate.id });
-                }
-              }
-            },
-          );
-          await Promise.all(fallbackWorkers);
-          const contexts = new Map();
-          for (const entry of entries) {
-            const local = localContexts.get(entry.resource.id) || {};
-            const visualResult = visualResults.get(entry.resource.id) || null;
-            if (visualResult) logImportEvent("visual.result.attached", { documentId: entry.resource.id, status: visualResult.status || "unknown", confidence: Number(visualResult.confidence) || 0, evidenceKeys: Object.keys(visualResult.evidence || {}) });
-            const missingBatchResult = visualCandidateIds.has(entry.resource.id) && !visualResult;
-            if (local.localExtracted || local.batchError || visualResult || missingBatchResult) {
-              contexts.set(entry.resource.id, {
-                ...local,
-                ...(visualResult ? { visualResult } : {}),
-                ...(missingBatchResult ? { batchError: "No classification result was returned for this document in the shared analysis batch." } : {}),
-              });
-            }
-          }
-          return contexts;
-        },
-        understand: (resource, pdfBytes, item, onDocumentProgress, signal, batchResult) =>
-          understandImportedResource(resource, pdfBytes, accountId, user, onDocumentProgress, signal, batchResult),
       });
 
       logImportEvent("ui.importDocuments.returned", { importId, stored: batch.stored, imported: batch.imported, duplicates: batch.duplicates, failed: batch.failed });
-      const newlyCoursePending = batch.resources
-        .filter((resource) => !resource.subjectId && resource.assignmentStatus !== "skipped")
-        .map((resource) => ({ resource, suggestedCourseId: resource.suggestions?.[0]?.subjectId || "" }));
-      if (newlyCoursePending.length) {
-        setPendingResources((current) => [...current, ...newlyCoursePending]);
-        setPendingCourseId((current) => current || newlyCoursePending[0].suggestedCourseId);
-      }
-
-      await refresh();
+      // Upload is deliberately local-only. Publish the saved originals as
+      // Unorganized immediately; preparation starts quietly after persistence.
+      setResources((current) => [
+        ...batch.resources.filter(isLibraryVisibleResource),
+        ...current.filter((resource) => !batch.resources.some((saved) => saved.id === resource.id)),
+      ]);
+      startBackgroundPreparation(batch.resources);
 
       const summary = [
         `${batch.stored ?? batch.imported} stored`,
@@ -1431,6 +894,7 @@ function Resources() {
       if (localImportController.current === controller) localImportController.current = null;
       logImportEvent("ui.import.finally", { importId, elapsedMs: Date.now() - importStartedAt, aborted: controller.signal.aborted });
       endImportTrace({ importId, elapsedMs: Date.now() - importStartedAt });
+      setImportDiagnosticDeliveryEnabled(previousDiagnosticDelivery);
       setUploading(false);
     }
   };
@@ -1478,7 +942,7 @@ function Resources() {
         ...pendingResource,
         assignmentStatus: "skipped",
         recognitionStatus: "unresolved-skipped",
-        publicationStatus: "staged",
+        publicationStatus: "published",
         updatedAt: new Date().toISOString(),
       });
     } catch (error) {
@@ -1490,24 +954,7 @@ function Resources() {
     notify("success", `${skippedName} remains in Unorganized. You can assign it later.`);
   };
 
-  const skipAllCourseAssignments = async () => {
-    const count = pendingResources.length;
-    try {
-      await Promise.all(pendingResources.map(({ resource }) => saveResource({
-        ...resource,
-        assignmentStatus: "skipped",
-        recognitionStatus: "unresolved-skipped",
-        publicationStatus: "staged",
-        updatedAt: new Date().toISOString(),
-      })));
-    } catch (error) {
-      notify("error", error.message || "Could not skip these documents.");
-      return;
-    }
-    setPendingResources([]);
-    setPendingCourseId("");
-    notify("success", `${count} document${count === 1 ? "" : "s"} left in Unorganized. You can assign them later.`);
-  };
+
 
   const deleteResource = (resource) => setRemoveTarget(resource);
 
@@ -1602,19 +1049,7 @@ function Resources() {
     }
   };
 
-  const saveDescription = async (courseId, description) => {
-    try {
-      const saved = saveCourseDescription(accountId, courseId, description);
-      if (!saved) throw new Error("Could not save the course description on this device.");
-      setCourseDescriptions(getCourseDescriptions(accountId));
-      notify("success", "Course information saved.");
-    } catch (saveError) {
-      notify("error", saveError.message || "Could not save course information.");
-    }
-  };
 
- 
-  
   const openResource = async (resource) => {
     // Open synchronously from the button click so Chrome does not classify
     // the later blob navigation (after async storage/download work) as an
@@ -1903,7 +1338,6 @@ if (controller.signal.aborted) return;
     );
     let importedCount = 0;
     const failedFiles = [];
-    const unassignedResources = [];
     let job = null;
     const importStartedAt = Date.now();
 
@@ -1928,7 +1362,6 @@ if (controller.signal.aborted) return;
             totalBytes: selectedItems.reduce((sum, item) => sum + Number(item.file_size || 0), 0),
             checkpoint: { source: "portable-export", token: importPayload.token, hashes: selectedItems.map((item) => item.content_hash) },
           });
-          const manifestByHash = new Map((importPayload.manifest?.documents || []).map((document) => [document.contentHash, document]));
           const batch = await importDocuments({
             accountId,
             items: selectedItems,
@@ -1957,13 +1390,11 @@ if (controller.signal.aborted) return;
             }).catch(() => {}),
             buildResource: (item, contentHash, status) => ({
               ...buildImportedResource(item, contentHash, accountId, status, "portable-library"),
-              portableIntelligence: manifestByHash.get(contentHash) || null,
             }),
-            understand: (resource, pdfBytes, item, onDocumentProgress, signal) =>
-              understandImportedResource(resource, pdfBytes, accountId, user, onDocumentProgress, signal),
           });
           importedCount = batch.imported;
           failedFiles.push(...batch.failures.map(({ item, error }) => `${item.name}: ${error.message || "could not be imported"}`));
+          startBackgroundPreparation(batch.resources);
           await completeBackgroundJob(accountId, job.id, {
             processedItems: selectedItems.length,
             processedBytes: selectedItems.reduce((sum, item) => sum + Number(item.file_size || 0), 0),
@@ -2034,14 +1465,10 @@ if (controller.signal.aborted) return;
             processedItems: checkpoint.processed || 0,
           }).catch(() => {}),
           buildResource: (item, contentHash, status) => buildImportedResource(item, contentHash, accountId, status, "shared-library"),
-            understand: (resource, pdfBytes, item, onDocumentProgress, signal) =>
-              understandImportedResource(resource, pdfBytes, accountId, user, onDocumentProgress, signal),
         });
         importedCount = batch.imported;
         failedFiles.push(...batch.failures.map(({ item, error }) => `${item.name}: ${error.message || "could not be imported"}`));
-        unassignedResources.push(...batch.resources
-          .filter((resource) => !getResourceSubject(resource) && resource.documentType !== "uncertain")
-          .map((resource) => ({ resource, suggestedCourseId: resource.suggestions?.[0]?.subjectId || "" })));
+        startBackgroundPreparation(batch.resources);
 
         await completeBackgroundJob(accountId, job.id, {
           processedItems: importedCount,
@@ -2104,26 +1531,13 @@ if (controller.signal.aborted) return;
           ...buildImportedResource(item, contentHash, accountId, status, "google-drive"),
           folderPath: item.folderPath || "",
         }),
-          understand: (resource, pdfBytes, item, onDocumentProgress, signal) =>
-            understandImportedResource(resource, pdfBytes, accountId, user, onDocumentProgress, signal),
       });
 
       importedCount = batch.imported;
       failedFiles.push(...batch.failures.map(({ item, error }) => `${item.name}: ${error.message || "could not be imported"}`));
-      unassignedResources.push(...batch.resources
-        .filter((resource) => !getResourceSubject(resource) && resource.documentType !== "uncertain")
-        .map((resource) => ({ resource, suggestedCourseId: resource.suggestions?.[0]?.subjectId || "" })));
+      startBackgroundPreparation(batch.resources);
 
       await refresh();
-
-      if (unassignedResources.length) {
-        setPendingResources((current) => {
-          if (!current.length) {
-            setPendingCourseId(unassignedResources[0].suggestedCourseId);
-          }
-          return [...current, ...unassignedResources];
-        });
-      }
 
       if (controller.signal.aborted) {
         setImportFeedback({
@@ -2232,13 +1646,52 @@ if (controller.signal.aborted) return;
           <span className={styles.eyebrow}>YOUR STUDY LIBRARY</span>
           <h1>Keep the useful close.</h1>
           <p>Upload your course materials and RxCT will help keep them organized.</p>
+          <ResourceErrorBoundary message="Organize is temporarily unavailable. Your documents remain saved.">
           <div className={styles.heroActions}>
             <button className={styles.primaryAction} type="button" onClick={openUpload} disabled={uploading}>
               <i className="fa-solid fa-cloud-arrow-up" />
-              {uploading ? "Reading documents…" : "Upload documents"}
+              {uploading ? "Saving documents…" : "Upload documents"}
             </button>
-            <span>{levelLabel || "Your course-aware archive"}</span>
+            {waitingToOrganizeCount > 0 && (
+              <button
+                className={styles.secondaryButton}
+                type="button"
+                onClick={() => runOrganization()}
+                disabled={organizing || !resources.some((item) => !getResourceSubject(item) && item.assignmentStatus !== "skipped" && item.preparedIntelligence)}
+              >
+                <i className={organizing ? "fa-solid fa-spinner fa-spin" : "fa-solid fa-wand-magic-sparkles"} />
+                {organizing ? "Organizing…" : `Organize library · ${waitingToOrganizeCount} waiting`}
+              </button>
+            )}
+            {organizing && organizeProgress && (
+              <span role="status">{organizeProgress.completed || 0}/{organizeProgress.total || 0} · Organizing</span>
+            )}
+            {pausedOrganizeJob && !organizing && (
+              <button className={styles.secondaryButton} type="button" onClick={() => runOrganization({ resumeJobId: pausedOrganizeJob.id })}>
+                Organize paused: {Math.max(0, Number(pausedOrganizeJob.totalItems || 0) - Number(pausedOrganizeJob.processedItems || 0))} left · Resume
+              </button>
+            )}
+            {organizeSummary && (
+              <div role="status" className={styles.courseSuggestion}>
+                <strong>{organizeSummary.organized} organized, {organizeSummary.needYou} need you</strong>
+                {organizeSummary.busy && <small>RxCT is busy, {organizeSummary.waiting} waiting. I'll continue when you reopen.</small>}
+                {organizeSummary.stats && <small>{organizeSummary.stats.escalated} escalated · {organizeSummary.stats.leftOver} left · {(organizeSummary.stats.elapsedMs / 1000).toFixed(1)}s · {organizeSummary.stats.longestMainThreadTaskMs.toFixed(0)}ms longest task{organizeSummary.stats.peakMemoryBytes ? " · " + formatBytes(organizeSummary.stats.peakMemoryBytes) + " peak memory" : ""}</small>}
+                {organizeSummary.needYou > 0 && (
+                  <button className={styles.secondaryButton} type="button" onClick={() => {
+                    setPendingResources(organizeSummary.uncertain);
+                    setPendingCourseId(organizeSummary.uncertain[0]?.suggestedCourseId || "");
+                  }}>Review documents</button>
+                )}
+                {organizeSummary.waiting > 0 && (
+                  <button className={styles.secondaryButton} type="button" onClick={() => runOrganization()}>
+                    Keep going
+                  </button>
+                )}
+              </div>
+            )}
+            <span>{preparationWaiting > 0 ? `Preparing ${preparationWaiting} in the background` : levelLabel || "Your course-aware archive"}</span>
           </div>
+          </ResourceErrorBoundary>
                     <input
             ref={fileInput}
             type="file"
@@ -2370,8 +1823,6 @@ if (controller.signal.aborted) return;
               onOpen={openResource}
               onAssign={assignResource}
               onDelete={deleteResource}
-              onReanalyse={reanalyseResource}
-              reanalyzingIds={reanalyzingIds}
             />
           ) : activeTab === "Past Questions" ? (
             <ResourceList
@@ -2488,8 +1939,36 @@ if (controller.signal.aborted) return;
         </div>
       )}
 
+      {consentOpen && (
+        <div className={styles.modalBackdrop}>
+          <section className={styles.modal} role="dialog" aria-modal="true" aria-labelledby="visual-consent-title">
+            <div className={styles.modalHeader}>
+              <div><span className={styles.sectionKicker}>VISUAL DOCUMENT ANALYSIS</span><h2 id="visual-consent-title">Read scanned pages?</h2></div>
+            </div>
+            <p className={styles.modalIntro}>
+              Some documents contain scans or photos instead of selectable text. With your permission, RxCT sends only up to two downscaled page images per document to Gemini for subject classification. Your original files remain on this device.
+            </p>
+            <div className={styles.modalActions}>
+              <button type="button" className={styles.secondaryButton} onClick={() => {
+                writeAccountStorage("rxct-visual-consent-prompted-v1", true, accountId);
+                setConsentOpen(false);
+                runOrganization({ skipVisual: true });
+              }}>Not now</button>
+              <button type="button" className={styles.primaryAction} onClick={() => {
+                setGeminiConsent(accountId, true);
+                writeAccountStorage("rxct-visual-consent-prompted-v1", true, accountId);
+                setConsentOpen(false);
+                runOrganization();
+              }}>Allow and organize</button>
+            </div>
+          </section>
+        </div>
+      )}
+
       {pendingResource && (
+        <ResourceErrorBoundary message="The assignment window could not be displayed. You can reopen it from Unorganized documents.">
         <CoursePrompt
+          key={pendingResource.id}
           resource={pendingResource}
           selectedCourseId={pendingCourseId}
           setSelectedCourseId={setPendingCourseId}
@@ -2498,8 +1977,8 @@ if (controller.signal.aborted) return;
           assigningCourse={assigningCourse}
           onAssign={() => assignResource(pendingResource, pendingCourseId)}
           onSkip={skipCourseAssignment}
-          onSkipAll={skipAllCourseAssignments}
         />
+        </ResourceErrorBoundary>
       )}
 
 
@@ -2692,7 +2171,7 @@ if (controller.signal.aborted) return;
   );
 }
 
-function ResourceList({ resources, emptyTitle, emptyText, onOpen, onAssign, onDelete, onReanalyse, reanalyzingIds = [] }) {
+function ResourceList({ resources, emptyTitle, emptyText, onOpen, onAssign, onDelete }) {
   if (!resources.length) {
     return (
       <div className={styles.empty}>
@@ -2711,8 +2190,6 @@ function ResourceList({ resources, emptyTitle, emptyText, onOpen, onAssign, onDe
           onOpen={onOpen}
           onAssign={onAssign}
           onDelete={onDelete}
-          onReanalyse={onReanalyse}
-          reanalyzing={reanalyzingIds.includes(resource.id)}
         />
       ))}
     </div>
@@ -2932,7 +2409,8 @@ function CourseFolder({ accountId, course, resources, description, onBack, onSav
   );
 }
 
-function CoursePrompt({ resource, selectedCourseId, setSelectedCourseId, suggestions, queueCount, assigningCourse, onAssign, onSkip, onSkipAll }) {
+function CoursePrompt({ resource, selectedCourseId, setSelectedCourseId, suggestions, queueCount, assigningCourse, onAssign, onSkip }) {
+  const [showOther, setShowOther] = useState(() => suggestions.length === 0);
   return (
     <div className={styles.modalBackdrop}>
       <section className={`${styles.modal} resourceCoursePrompt`} role="dialog" aria-modal="true" aria-labelledby="course-prompt-title">
@@ -2961,14 +2439,23 @@ function CoursePrompt({ resource, selectedCourseId, setSelectedCourseId, suggest
             })}
           </div>
         )}
-        <label className="resourceCourseSelectLabel" htmlFor="resource-course-select">Choose subject</label>
-        <select id="resource-course-select" value={selectedCourseId} disabled={assigningCourse} onChange={(event) => setSelectedCourseId(event.target.value)}>
-          <option value="">Select a subject…</option>
-          {LIBRARY_SUBJECTS.map((subject) => <option value={subject.id} key={subject.id}>{subject.name}</option>)}
-        </select>
+        {!showOther && (
+          <button type="button" className={styles.secondaryButton} onClick={() => {
+            setSelectedCourseId("");
+            setShowOther(true);
+          }}>Other</button>
+        )}
+        {showOther && (
+          <>
+            <label className="resourceCourseSelectLabel" htmlFor="resource-course-select">Other subject</label>
+            <select id="resource-course-select" value={selectedCourseId} disabled={assigningCourse} onChange={(event) => setSelectedCourseId(event.target.value)}>
+              <option value="">Select another subject…</option>
+              {LIBRARY_SUBJECTS.map((subject) => <option value={subject.id} key={subject.id}>{subject.name}</option>)}
+            </select>
+          </>
+        )}
         <div className={styles.modalActions}>
-          <button type="button" className={styles.secondaryButton} onClick={onSkip}>Skip this</button>
-          <button type="button" className={styles.secondaryButton} onClick={onSkipAll}>Skip all</button>
+          <button type="button" className={styles.secondaryButton} onClick={onSkip}>Skip</button>
           <button type="button" className={styles.primaryAction} disabled={!selectedCourseId || assigningCourse} aria-busy={assigningCourse} onClick={onAssign}>
             {assigningCourse && <i className="fa-solid fa-spinner fa-spin" aria-hidden="true" />}
             {assigningCourse ? " Assigning…" : "Assign subject"}
@@ -2979,7 +2466,7 @@ function CoursePrompt({ resource, selectedCourseId, setSelectedCourseId, suggest
   );
 }
 
-function CourseCoverage({ courses, resources, onOpen }) {
+function CourseCoverage({ resources, onOpen }) {
   const [expanded, setExpanded] = useState(null);
   const subjects = [...new Map(resources.map((resource) => getResourceSubject(resource)).filter(Boolean).map((subject) => [subject.id, subject])).values()].sort((a,b)=>a.name.localeCompare(b.name));
   return (
@@ -3003,7 +2490,7 @@ function CourseCoverage({ courses, resources, onOpen }) {
   );
 }
 
-function ResourceCard({ resource, onOpen, onAssign, onDelete, onReanalyse, reanalyzing = false }) {
+function ResourceCard({ resource, onOpen, onAssign, onDelete }) {
   const [subjectId, setSubjectId] = useState(resource.subjectId || getResourceSubject(resource)?.id || resource.suggestions?.[0]?.subjectId || "");
   const [assignmentOpen, setAssignmentOpen] = useState(false);
   const [subjectSearch, setSubjectSearch] = useState("");
@@ -3051,14 +2538,7 @@ function ResourceCard({ resource, onOpen, onAssign, onDelete, onReanalyse, reana
               ? <><i className="fa-solid fa-layer-group" /> {currentSubject.name}</>
               : "Needs a subject assignment"}
         </p>
-        {resource.processingError && <small className={styles.cardUpdated} role="status">Analysis needs retry: {resource.processingError}</small>}
         <div className={styles.cardActions}>
-          {onReanalyse && resource.blob && (
-            <button className={styles.openButton} type="button" disabled={reanalyzing} onClick={() => onReanalyse(resource)}>
-              <i className={`fa-solid ${reanalyzing ? "fa-spinner fa-spin" : "fa-rotate"}`} />
-              {reanalyzing ? "Analysing…" : "Retry analysis"}
-            </button>
-          )}
           <button className={styles.openButton} type="button" disabled={!hasOpenSource} onClick={() => onOpen(resource)}>
             <i className="fa-solid fa-file-arrow-up" /> {hasOpenSource ? "Open document" : "Source unavailable"}
           </button>

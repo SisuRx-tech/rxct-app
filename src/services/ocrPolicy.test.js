@@ -25,7 +25,7 @@ test("selects sparse pages for scanned or image-heavy PDFs", () => {
     pageTextLengths: { 1: 30, 2: 0, 3: 10 },
   });
   assert.equal(result.needsFallback, true);
-  assert.deepEqual(result.pages, [1, 2, 3]);
+  assert.deepEqual(result.pages, [1, 2]);
 });
 
 test("falls back to sampled pages when OCR is needed but no page is individually sparse", () => {

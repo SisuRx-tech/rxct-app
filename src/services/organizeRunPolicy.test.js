@@ -1,0 +1,60 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  ORGANIZE_MAX_MS,
+  LAST_REQUEST_START_MS,
+  getForegroundElapsed,
+  getResumedForegroundElapsed,
+  restoreOrganizeCheckpoint,
+  canStartGeminiRequest,
+  hasOrganizeBudget,
+  rankPass2Candidates,
+  canSilentlyPlace,
+} from "./organizeRunPolicy.js";
+
+test("foreground budget excludes paused time", () => {
+  assert.equal(getForegroundElapsed(1_000, 20_000, 61_000), 40_000);
+  assert.equal(hasOrganizeBudget(1_000, 20_000, 111_000), false);
+  assert.equal(ORGANIZE_MAX_MS, 90_000);
+});
+
+test("Gemini cannot start after the 75 second boundary", () => {
+  assert.equal(canStartGeminiRequest(0, 0, LAST_REQUEST_START_MS - 1), true);
+  assert.equal(canStartGeminiRequest(0, 0, LAST_REQUEST_START_MS), false);
+});
+
+test("Pass 2 sorts nearest uncertain candidates first and no-evidence last", () => {
+  const ranked = rankPass2Candidates([
+    { id: "none", confidence: 0 },
+    { id: "far", confidence: 22 },
+    { id: "near", confidence: 84 },
+    { id: "middle", confidence: 63 },
+  ]);
+  assert.deepEqual(ranked.map((item) => item.id), ["near", "middle", "far", "none"]);
+});
+
+test("silent placement requires at least 85 confidence", () => {
+  assert.equal(canSilentlyPlace(84.99), false);
+  assert.equal(canSilentlyPlace(85), true);
+  assert.equal(canSilentlyPlace(100), true);
+});
+
+test("interruption recovery restores the saved foreground budget without counting paused time", () => {
+  const checkpoint = { foregroundElapsedMs: 31_000, completedIds: ["a", "b"], queuedIds: ["c"] };
+  const resumedAt = 100_000;
+  assert.equal(getResumedForegroundElapsed(checkpoint.foregroundElapsedMs, resumedAt, 109_000), 40_000);
+  assert.equal(getResumedForegroundElapsed(checkpoint.foregroundElapsedMs, resumedAt, 159_000), 90_000);
+  assert.deepEqual(checkpoint.completedIds, ["a", "b"]);
+  assert.deepEqual(checkpoint.queuedIds, ["c"]);
+});
+
+test("interruption recovery restores completed, queued and cumulative time from IndexedDB checkpoint", () => {
+  const restored = restoreOrganizeCheckpoint({
+    completedIds: ["doc-a", "doc-b"],
+    queuedIds: ["doc-c", "removed-doc"],
+    foregroundElapsedMs: 42_000,
+  }, ["doc-a", "doc-b", "doc-c", "doc-d"]);
+  assert.deepEqual([...restored.completedIds], ["doc-a", "doc-b"]);
+  assert.deepEqual([...restored.queuedIds], ["doc-c"]);
+  assert.equal(getResumedForegroundElapsed(restored.foregroundElapsedMs, 200_000, 205_000), 47_000);
+});

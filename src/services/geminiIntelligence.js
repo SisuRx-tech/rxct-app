@@ -1,11 +1,35 @@
 import { readAccountStorage, writeAccountStorage } from "./accountStorage";
 import { supabase } from "./supabase";
 import { buildGeminiRequest } from "./geminiIntelligenceCore";
+import { buildGeminiBatchSubjectPayload } from "./subjectRecognition";
+import { getGeminiRetryMaxAttempts } from "./geminiBatchRetry";
 import { logImportEvent, logImportFailure } from "./importDiagnostics";
 
 export const GEMINI_CONSENT_KEY = "gemini-document-intelligence-consent";
 const CACHE_KEY = "gemini-document-intelligence-cache-v1";
 const FUNCTION_NAME = "rxct-document-intelligence";
+const GEMINI_REQUEST_LOCKS = new Map();
+
+async function withAccountGeminiLock(accountId, task) {
+  const key = String(accountId || "anonymous");
+  const run = async () => {
+    const previous = GEMINI_REQUEST_LOCKS.get(key) || Promise.resolve();
+    let release;
+    const current = new Promise((resolve) => { release = resolve; });
+    const queued = previous.then(() => current);
+    GEMINI_REQUEST_LOCKS.set(key, queued);
+    await previous;
+    try { return await task(); }
+    finally {
+      release();
+      if (GEMINI_REQUEST_LOCKS.get(key) === queued) GEMINI_REQUEST_LOCKS.delete(key);
+    }
+  };
+  if (globalThis.navigator?.locks?.request) {
+    return globalThis.navigator.locks.request(`rxct-gemini-${key}`, { mode: "exclusive" }, run);
+  }
+  return run();
+}
 
 export function hasGeminiConsent(accountId) {
   return readAccountStorage(GEMINI_CONSENT_KEY, false, accountId) === true;
@@ -26,7 +50,9 @@ export function readGeminiCache(accountId, contentHash) {
 }
 
 function writeGeminiCache(accountId, contentHash, value) {
-  if (!contentHash || !value) return false;
+  const documentType = String(value?.evidence?.documentType || "uncertain");
+  const confidence = Number(value?.evidence?.confidence ?? value?.confidence) || 0;
+  if (!contentHash || !value || documentType === "uncertain" || confidence < 85) return false;
   const cache = readAccountStorage(CACHE_KEY, {}, accountId);
   const entries = Object.entries(cache || {}).slice(-49);
   entries.push([cacheKey(contentHash), { ...value, cachedAt: new Date().toISOString() }]);
@@ -52,7 +78,7 @@ async function invokeBinaryBatch(payload, signal) {
   if (sessionError || !token) throw new Error("Your session expired. Sign in again to analyze these documents.");
 
   const form = new FormData();
-  const metadata = { action: "understand_batch", documents: [] };
+  const metadata = { action: "understand_batch", pass_level: payload.passLevel || "pass1", documents: [] };
   payload.documents.forEach((doc, docIndex) => {
     const pages = [];
     doc.pages.forEach((page, pageIndex) => {
@@ -77,8 +103,55 @@ async function invokeBinaryBatch(payload, signal) {
   });
   const data = await response.json().catch(() => ({}));
   logImportEvent("gemini.transport.response", { status: response.status, durationMs: Date.now() - requestStartedAt, returnedDocuments: Array.isArray(data?.results) ? data.results.length : 0, traceId: data?.traceId || undefined });
-  if (!response.ok) throw new Error(data?.error || `Batch document analysis failed (${response.status}).`);
+  if (!response.ok) {
+    const error = new Error(data?.error || `Batch document analysis failed (${response.status}).`);
+    error.code = String(data?.code || (response.status === 429 ? "busy" : "request_failed"));
+    error.retryAfterMs = Math.max(0, Number(data?.retryAfterMs) || Number(response.headers.get("Retry-After")) * 1000 || 0);
+    throw error;
+  }
   return data;
+}
+
+function waitForRetry(ms, signal) {
+  throwIfAborted(signal);
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      signal?.removeEventListener("abort", abort);
+      resolve();
+    }, Math.max(0, ms));
+    function abort() {
+      clearTimeout(timeout);
+      signal?.removeEventListener("abort", abort);
+      reject(new DOMException("The document intelligence request was cancelled.", "AbortError"));
+    }
+    signal?.addEventListener("abort", abort, { once: true });
+  });
+}
+
+async function invokeBinaryBatchWithRetry(payload, signal, maxRetryWaitMs = Number.POSITIVE_INFINITY) {
+  let attempt = 0;
+  while (true) {
+    attempt += 1;
+    throwIfAborted(signal);
+    try {
+      return await invokeBinaryBatch(payload, signal);
+    } catch (error) {
+      if (error?.name === "AbortError") throw error;
+      const code = String(error?.code || "");
+      const maxAttempts = getGeminiRetryMaxAttempts(code);
+      if (attempt >= maxAttempts) throw error;
+      const serverWait = Math.max(0, Number(error.retryAfterMs) || 10_500);
+      if (serverWait > maxRetryWaitMs) {
+        error.code = "budget_exhausted";
+        error.retryAfterMs = serverWait;
+        throw error;
+      }
+      const jitter = Math.floor(Math.random() * Math.max(1, serverWait * 0.15));
+      const waitMs = serverWait + jitter;
+      logImportEvent("gemini.chunk.auto-retry", { attempt, maxAttempts, retryAfterMs: waitMs, code }, "warn");
+      await waitForRetry(waitMs, signal);
+    }
+  }
 }
 
 export async function requestGeminiEvidence({
@@ -127,19 +200,15 @@ export async function requestGeminiEvidence({
   return result;
 }
 
-export async function requestGeminiBatchEvidence({ accountId, documents, signal, onProgress }) {
+export async function requestGeminiBatchEvidence({ accountId, documents, signal, onProgress, maxRetryWaitMs = Number.POSITIVE_INFINITY }) {
   if (!hasGeminiConsent(accountId)) throw new Error("Visual document analysis consent is required.");
   const batchStartedAt = Date.now();
   logImportEvent("gemini.batch.start", { candidateDocuments: (documents || []).length });
   const pending = (documents || []).filter((doc) => doc?.id && Array.isArray(doc.pages) && doc.pages.length);
   const results = new Map();
-  const uncached = [];
-  for (const doc of pending) {
-    const cached = readGeminiCache(accountId, doc.contentHash);
-    if (cached) results.set(doc.id, { ...cached, status: "cached" });
-    else uncached.push(doc);
-  }
-  if (!uncached.length) { logImportEvent("gemini.batch.cache-hit", { candidateDocuments: pending.length, cachedDocuments: results.size }); return results; }
+  // Batch classifications are always checked by the server so prompt/subject
+  // cache-version changes can invalidate old results for every student.
+  const uncached = [...pending];
   throwIfAborted(signal);
 
   // Keep each request comfortably below the Edge Function's 18 MiB decoded
@@ -149,7 +218,7 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
   let currentChunk = [];
   let currentBytes = 0;
   for (const doc of uncached) {
-    const pages = doc.pages.slice(0, 2);
+    const pages = doc.pages.slice(0, Math.max(1, Number(doc.maxPages) || 2));
     let pageBytes = pages.reduce((sum, page) =>
       sum + Math.ceil(String(page?.imageData || "").length * 0.75), 0);
     let boundedPages = pages;
@@ -172,7 +241,7 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
     // Keep model output bounded: a single 20-document response can be
     // truncated even when the image payload fits. Small independent chunks
     // let every document receive its own result and isolate failures.
-    if (currentChunk.length >= 5 || (currentChunk.length && currentBytes + pageBytes > MAX_BATCH_IMAGE_BYTES)) {
+    if (currentChunk.length >= 10 || (currentChunk.length && currentBytes + pageBytes > MAX_BATCH_IMAGE_BYTES)) {
       chunks.push(currentChunk);
       currentChunk = [];
       currentBytes = 0;
@@ -189,12 +258,14 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
     logImportEvent("gemini.chunk.start", { chunkIndex, chunkCount: chunks.length, documentCount: chunk.length, pageCount: chunk.reduce((sum, doc) => sum + doc.pages.length, 0) });
     const payload = {
       action: "understand_batch",
+      passLevel: chunk.some((doc) => doc.passLevel === "pass2") ? "pass2" : "pass1",
+      ...buildGeminiBatchSubjectPayload(chunk),
       documents: chunk.map((doc) => ({
         id: String(doc.id),
         filename: String(doc.filename || "document").slice(0, 255),
         content_hash: String(doc.contentHash || ""),
         existing_text: String(doc.existingText || "").slice(0, 2500),
-        pages: doc.pages.slice(0, 2).map((page) => ({
+        pages: doc.pages.slice(0, Number(doc.maxPages) || 2).map((page) => ({
           page_number: page.pageNumber || 1,
           image_data: page.imageData || (page.data
             ? `data:${page.mimeType || "image/jpeg"};base64,${btoa(Array.from(page.data, (byte) => String.fromCharCode(byte)).join(""))}`
@@ -204,7 +275,7 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
     };
     try {
       // Multipart binary transport avoids the ~33% base64 JSON expansion.
-      const data = await invokeBinaryBatch(payload, signal);
+      const data = await withAccountGeminiLock(accountId, () => invokeBinaryBatchWithRetry(payload, signal, maxRetryWaitMs));
       throwIfAborted(signal);
       if (data?.error) throw new Error(data.error);
       const returnedIds = new Set();
@@ -222,7 +293,6 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
         };
         if (result.text || Object.keys(result.evidence).length || result.confidence > 0) {
           results.set(source.id, result);
-          writeGeminiCache(accountId, source.contentHash, result);
         } else {
           results.set(source.id, {
             ...result,
@@ -245,54 +315,16 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
       }
     } catch (error) {
       if (error?.name === "AbortError") throw error;
-      const firstMessage = String(error?.message || "");
-      const retryable = /could not be reached|temporarily busy|network|fetch failed|failed to fetch|gateway|internal server/i.test(firstMessage)
-        && !/rate.?limit|429|quota|scheduler|slot|busy with other requests/i.test(firstMessage);
-      if (retryable) {
-        logImportEvent("gemini.chunk.retry", { chunkIndex, chunkCount: chunks.length, documentCount: chunk.length, reason: firstMessage.slice(0, 160) }, "warn");
-        try {
-          const retryData = await invokeBinaryBatch(payload, signal);
-          const retryReturnedIds = new Set();
-          for (const item of retryData?.results || []) {
-            const source = chunk.find((doc) => doc.id === item.id);
-            if (!source) continue;
-            retryReturnedIds.add(source.id);
-            const result = {
-              status: "completed",
-              text: String(item.text || "").trim(),
-              pages: Array.isArray(item.pages) ? item.pages : [],
-              confidence: Number(item.confidence) || 0,
-              evidence: item.evidence || {},
-              model: retryData.model || null,
-            };
-            if (result.text || Object.keys(result.evidence).length || result.confidence > 0) {
-              results.set(source.id, result);
-              writeGeminiCache(accountId, source.contentHash, result);
-            } else {
-              results.set(source.id, { ...result, status: "failed", error: "No usable visual evidence was returned for this document." });
-            }
-          }
-          for (const doc of chunk) {
-            if (!retryReturnedIds.has(doc.id)) results.set(doc.id, {
-              status: "failed", text: "", pages: [], confidence: 0, evidence: {},
-              error: "The visual analysis service omitted this document from its response.",
-            });
-          }
-        } catch (retryError) {
-          if (retryError?.name === "AbortError") throw retryError;
-          logImportFailure("gemini.chunk.retry-failed", retryError, { chunkIndex, chunkCount: chunks.length, documentCount: chunk.length });
-          for (const doc of chunk) results.set(doc.id, {
-            status: "failed", text: "", pages: [], confidence: 0, evidence: {},
-            error: retryError?.message || firstMessage || "Visual analysis failed after an automatic retry.",
-          });
-        }
-      } else {
-        logImportFailure("gemini.chunk.failed", error, { chunkIndex, chunkCount: chunks.length, documentCount: chunk.length });
-        for (const doc of chunk) results.set(doc.id, {
-          status: "failed", text: "", pages: [], confidence: 0, evidence: {},
-          error: firstMessage || "Visual analysis failed for this document.",
-        });
-      }
+      logImportFailure("gemini.chunk.failed", error, { chunkIndex, chunkCount: chunks.length, documentCount: chunk.length });
+      for (const doc of chunk) results.set(doc.id, {
+        status: "queued",
+        text: "",
+        pages: [],
+        confidence: 0,
+        evidence: {},
+        retryAfterMs: Math.max(10_500, Number(error?.retryAfterMs) || 30_000),
+        error: String(error?.message || "Visual analysis is queued for background processing.").slice(0, 240),
+      });
     }
     logImportEvent("gemini.chunk.complete", { chunkIndex, chunkCount: chunks.length, chunkDocuments: chunk.length, resultsSoFar: results.size });
     completedDocuments += chunk.length;

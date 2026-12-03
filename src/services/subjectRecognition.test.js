@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { recognizeSubject } from "./subjectRecognition.js";
+import { buildGeminiBatchSubjectPayload, buildSubjectCatalog, recognizeSubject } from "./subjectRecognition.js";
 
 test("recognizes Anatomy as a subject without requiring an ANA course code", () => {
   const result = recognizeSubject({
@@ -60,4 +60,59 @@ test("keeps an unlisted academic subject as an external reference instead of for
   assert.equal(result.best?.subjectId, "external-molecular-biology");
   assert.equal(result.best?.curriculumStatus, "external-reference");
   assert.equal(result.highConfidence, true);
+});
+
+
+test("uses visual titles, topics, and subject candidates when transcription is empty", () => {
+  const result = recognizeSubject({
+    filename: "scan-lecture-04.pdf",
+    text: "",
+    visualEvidence: {
+      titles: ["ANATOMY"],
+      topics: ["gross anatomy", "body planes", "musculoskeletal system", "respiratory system"],
+      subjectCandidates: [{ name: "Anatomy", confidence: 92 }],
+    },
+  }, { level: 200, semester: "harmattan" });
+  assert.equal(result.best?.subjectId, "anatomy");
+  assert.equal(result.highConfidence, true);
+});
+
+test("uses structured subject candidates when Gemini returns no transcript or titles", () => {
+  const result = recognizeSubject({
+    filename: "scan-02.jpg",
+    text: "",
+    visualEvidence: {
+      titles: [],
+      topics: ["drug absorption", "bioavailability", "clearance", "volume of distribution"],
+      subjectCandidates: [{ name: "Pharmacokinetics", confidence: 91 }],
+    },
+  });
+  assert.equal(result.best?.subjectId, "pharmacokinetics");
+  assert.equal(result.highConfidence, true);
+});
+
+
+test("builds the canonical subject catalog supplied with Gemini classification requests", () => {
+  const catalog = buildSubjectCatalog([
+    { id: "anatomy", name: "Anatomy" },
+    { id: "pharmaceutics", name: "Pharmaceutics" },
+    { id: "anatomy", name: "Duplicate Anatomy" },
+    { id: "", name: "Invalid" },
+  ]);
+  assert.deepEqual(catalog, [
+    { id: "anatomy", name: "Anatomy" },
+    { id: "pharmaceutics", name: "Pharmaceutics" },
+  ]);
+});
+
+
+test("includes the canonical subject catalog in the Gemini batch request payload", () => {
+  const payload = buildGeminiBatchSubjectPayload([
+    { subjects: [{ id: "anatomy", name: "Anatomy" }, { id: "pharmaceutics", name: "Pharmaceutics" }] },
+    { subjects: [{ id: "anatomy", name: "Anatomy" }] },
+  ]);
+  assert.deepEqual(payload.subjects, [
+    { id: "anatomy", name: "Anatomy" },
+    { id: "pharmaceutics", name: "Pharmaceutics" },
+  ]);
 });

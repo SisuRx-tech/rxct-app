@@ -120,8 +120,7 @@ async function imageBlobToGeminiPage(blob, pageNumber) {
   }
   const bitmap = await createImageBitmap(blob);
   try {
-    const maxPixels = 900_000;
-    const scale = Math.min(1, Math.sqrt(maxPixels / (bitmap.width * bitmap.height)));
+    const scale = Math.min(1, 1024 / Math.max(bitmap.width, bitmap.height));
     const canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.round(bitmap.width * scale));
     canvas.height = Math.max(1, Math.round(bitmap.height * scale));
@@ -158,7 +157,7 @@ async function renderPdfPagesOnMainThread(bytes, pageNumbers, { signal, onProgre
       let canvas;
       try {
         const base = page.getViewport({ scale: 1 });
-        const scale = Math.min(1.5, Math.sqrt(900_000 / (base.width * base.height)));
+        const scale = Math.min(1.5, 1024 / Math.max(base.width, base.height));
         const viewport = page.getViewport({ scale });
         canvas = document.createElement("canvas");
         canvas.width = Math.max(1, Math.ceil(viewport.width));
@@ -166,7 +165,7 @@ async function renderPdfPagesOnMainThread(bytes, pageNumbers, { signal, onProgre
         const context = canvas.getContext("2d", { willReadFrequently: false });
         if (!context) throw new Error("PDF page rendering failed.");
         await page.render({ canvasContext: context, viewport }).promise;
-        pages.push({ pageNumber, imageData: canvas.toDataURL("image/jpeg", 0.78) });
+        pages.push({ pageNumber, imageData: canvas.toDataURL("image/jpeg", 0.7) });
         onProgress?.({ stage: "visual-preparing", completed: index + 1, total: pageNumbers.length, pageNumber });
       } finally {
         page.cleanup?.();

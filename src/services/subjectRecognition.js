@@ -149,8 +149,41 @@ function externalSubjectCandidate(document) {
 }
 
 export function recognizeSubject(document, profile = {}) {
+  const visualEvidence = document.visualEvidence || document.evidence || {};
+  const evidenceText = [
+    ...(Array.isArray(visualEvidence.titles) ? visualEvidence.titles : []),
+    ...(Array.isArray(visualEvidence.topics) ? visualEvidence.topics : []),
+    visualEvidence.summary || "",
+  ].filter(Boolean).join("\n");
+  const enrichedDocument = {
+    ...document,
+    text: [document.text || document.content || document.extractedText || "", evidenceText].filter(Boolean).join("\n"),
+  };
+  const candidateMap = new Map(
+    (Array.isArray(visualEvidence.subjectCandidates) ? visualEvidence.subjectCandidates : [])
+      .map((candidate) => {
+        const name = normalize(candidate?.name || candidate?.subject || "");
+        const id = String(candidate?.subjectId || candidate?.id || "").trim();
+        const subject = RXCT_SUBJECTS.find((item) => item.id === id || normalize(item.name) === name);
+        return subject ? [subject.id, Math.max(0, Math.min(1, Number(candidate.confidence) > 1
+          ? Number(candidate.confidence) / 100
+          : Number(candidate.confidence) || 0))] : null;
+      })
+      .filter(Boolean),
+  );
   const ranked = RXCT_SUBJECTS
-    .map((subject) => scoreSubject(subject, document, profile))
+    .map((subject) => {
+      const result = scoreSubject(subject, enrichedDocument, profile);
+      const candidateConfidence = candidateMap.get(subject.id) || 0;
+      if (candidateConfidence > result.score) {
+        return {
+          ...result,
+          score: Math.min(0.98, candidateConfidence * 0.92),
+          evidence: { ...result.evidence, modelSubjectCandidate: true },
+        };
+      }
+      return result;
+    })
     .sort((a, b) => b.score - a.score);
   const bestKnown = ranked[0] || null;
   const best = bestKnown && bestKnown.score >= 0.2
@@ -161,7 +194,8 @@ export function recognizeSubject(document, profile = {}) {
   const highConfidence = Boolean(
     best && best.score >= 0.58 && gap >= 0.09 &&
     (best.evidence.headingMatch || best.evidence.filenameMatch ||
-      best.evidence.matchedTopics.length >= 4),
+      best.evidence.matchedTopics.length >= 4 ||
+      (best.evidence.modelSubjectCandidate && best.score >= 0.72)),
   );
   const suggestions = (best && bestKnown !== best
     ? [best, ...ranked.filter((candidate) => candidate.score >= 0.22)]
@@ -174,5 +208,21 @@ export function recognizeSubject(document, profile = {}) {
     highConfidence,
     ambiguous: Boolean(best && second && second.score >= 0.3 && gap < 0.09),
     noMatch: !best || best.score < 0.2,
+  };
+}
+
+export function buildSubjectCatalog(subjects = RXCT_SUBJECTS) {
+  const catalog = new Map();
+  for (const subject of subjects || []) {
+    const id = String(subject?.id || "").trim();
+    const name = String(subject?.name || "").trim();
+    if (id && name && !catalog.has(id)) catalog.set(id, { id, name });
+  }
+  return [...catalog.values()];
+}
+
+export function buildGeminiBatchSubjectPayload(documents = []) {
+  return {
+    subjects: buildSubjectCatalog((documents || []).flatMap((document) => document?.subjects || [])),
   };
 }

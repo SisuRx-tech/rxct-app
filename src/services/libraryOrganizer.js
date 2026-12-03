@@ -1,0 +1,397 @@
+import { getResources, saveResource } from "./resourceLibrary";
+import { RXCT_SUBJECTS } from "../data/rxctSubjects.js";
+import { recognizeSubject, buildSubjectCatalog } from "./subjectRecognition";
+import { hasGeminiConsent, requestGeminiBatchEvidence } from "./geminiIntelligence";
+import {
+  createBackgroundJob,
+  updateBackgroundJob,
+  completeBackgroundJob,
+  getBackgroundJobs,
+} from "./backgroundJobs";
+import { logImportEvent, logImportFailure } from "./importDiagnostics";
+import { runLibraryPass2 } from "./libraryOrganizerPass2";
+import {
+  ORGANIZE_MAX_MS,
+  LAST_REQUEST_START_MS,
+  ORGANIZE_PROGRESS_INTERVAL_MS,
+  ORGANIZE_DOCUMENT_WATCHDOG_MS,
+  canSilentlyPlace,
+  getResumedForegroundElapsed,
+  restoreOrganizeCheckpoint,
+} from "./organizeRunPolicy.js";
+
+const chunksOf = (items, size = 10) => {
+  const chunks = [];
+  for (let i = 0; i < items.length; i += size) chunks.push(items.slice(i, i + size));
+  return chunks;
+};
+
+function getVisualDocuments(resources) {
+  return resources.filter((resource) =>
+    resource.preparedIntelligence?.kind === "visual" &&
+    Array.isArray(resource.preparedIntelligence.pages) &&
+    resource.preparedIntelligence.pages.length,
+  );
+}
+
+function classifyPrepared(resource, profile, visualEvidence = null) {
+  const prepared = resource.preparedIntelligence || {};
+  const recognition = recognizeSubject({
+    filename: resource.name,
+    text: prepared.textSample || "",
+    visualEvidence: visualEvidence || {},
+  }, profile);
+  const documentType = visualEvidence?.documentType === "past-question" ||
+    visualEvidence?.isQuestionHeavy === true
+    ? "past-question"
+    : resource.documentType || "lecture-material";
+  const assigned = Boolean(canSilentlyPlace(recognition.confidence) && recognition.best);
+  return {
+    ...resource,
+    ...(assigned ? {
+      subjectId: recognition.best.subjectId,
+      subject: recognition.best.name,
+      assignmentStatus: "auto",
+      recognitionStatus: "classified",
+      publicationStatus: "published",
+      confidence: recognition.confidence,
+    } : {
+      subjectId: null,
+      subject: null,
+      assignmentStatus: "unassigned",
+      recognitionStatus: "awaiting-classification",
+      publicationStatus: "published",
+      confidence: recognition.confidence,
+    }),
+    documentType,
+    suggestions: recognition.suggestions.slice(0, 5).map((item) => ({
+      subjectId: item.subjectId,
+      subject: item.name,
+      score: item.score,
+      suggestionStrength: item.score >= 0.62 ? "strong" : "moderate",
+    })),
+    visualEvidence: visualEvidence || null,
+    organizationStatus: assigned ? "organized" : "needs-assignment",
+    organizationError: null,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * The single V1 organization entry point. It classifies prepared text locally,
+ * batches only scans/images through the shared Gemini queue, persists every
+ * document independently, and checkpoints queued work for automatic resumption.
+ */
+export async function organizeLibrary({
+  accountId,
+  profile = {},
+  signal,
+  onProgress,
+  onUncertain,
+  onJob,
+  resumeJobId = null,
+  skipVisual = false,
+} = {}) {
+  if (!accountId) throw new Error("A signed-in account is required.");
+  const activeStartedAt = Date.now();
+  let foregroundBaseMs = 0;
+  let lastProgressAt = 0;
+  let peakMemoryBytes = null;
+  let longestMainThreadTaskMs = 0;
+  let longTaskObserver = null;
+  const sampleMemory = () => {
+    const used = Number(globalThis.performance?.memory?.usedJSHeapSize);
+    if (Number.isFinite(used) && used > 0) peakMemoryBytes = Math.max(peakMemoryBytes || 0, used);
+  };
+  try {
+    if (typeof globalThis.PerformanceObserver === "function") {
+      longTaskObserver = new globalThis.PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) longestMainThreadTaskMs = Math.max(longestMainThreadTaskMs, Number(entry.duration) || 0);
+      });
+      longTaskObserver.observe({ type: "longtask", buffered: true });
+    }
+  } catch { longTaskObserver = null; }
+  const stopLongTaskObserver = () => { try { longTaskObserver?.disconnect(); } catch { /* unsupported observer */ } };
+  signal?.addEventListener("abort", stopLongTaskObserver, { once: true });
+  sampleMemory();
+  const emitProgress = (progress) => {
+    const now = Date.now();
+    if (now - lastProgressAt < ORGANIZE_PROGRESS_INTERVAL_MS && progress.stage !== "complete") return;
+    lastProgressAt = now;
+    sampleMemory();
+    onProgress?.(progress);
+  };
+  const elapsed = () => getResumedForegroundElapsed(foregroundBaseMs, activeStartedAt, Date.now());
+  const budgetRemaining = () => Math.max(0, ORGANIZE_MAX_MS - elapsed());
+  const all = await getResources(accountId);
+  const organizedHashes = new Set(all.filter((item) => item.organizationStatus === "organized" && item.contentHash).map((item) => item.contentHash));
+  const eligible = all.filter((resource) =>
+    !resource.subjectId &&
+    !resource.courseId &&
+    resource.assignmentStatus !== "skipped" &&
+    resource.organizationStatus !== "organized" &&
+    !resource.pass2Completed &&
+    !(resource.contentHash && organizedHashes.has(resource.contentHash)),
+  );
+  const prepared = eligible.filter((resource) => resource.preparedIntelligence);
+  const waitingPreparation = eligible.length - prepared.length;
+  const visual = getVisualDocuments(prepared);
+  if (visual.length && !hasGeminiConsent(accountId) && !skipVisual) {
+    return { consentRequired: true, waitingPreparation, waiting: visual.length, organized: 0, uncertain: [] };
+  }
+
+  const previousJobs = await getBackgroundJobs(accountId, { includeCompleted: false }).catch(() => []);
+  const existingJob = resumeJobId
+    ? previousJobs.find((job) => job.id === resumeJobId)
+    : previousJobs.find((job) => job.type === "organize" && job.status !== "completed");
+  const job = existingJob || await createBackgroundJob({
+    accountId,
+    type: "organize",
+    totalItems: prepared.length,
+    totalBytes: prepared.reduce((sum, item) => sum + (Number(item.size) || 0), 0),
+    checkpoint: { queuedIds: [], resourceIds: prepared.map((item) => item.id) },
+  });
+
+  foregroundBaseMs = Math.max(0, Number(job.checkpoint?.foregroundElapsedMs) || 0);
+  const persistPauseCheckpoint = () => {
+    const checkpoint = {
+      ...(job.checkpoint || {}),
+      foregroundElapsedMs: elapsed(),
+      resourceIds: prepared.map((item) => item.id),
+      completedIds: [...completedIds],
+      queuedIds: [...queuedIds],
+    };
+    void updateBackgroundJob(accountId, job.id, { status: "paused", stage: "paused", checkpoint }).catch(() => {});
+  };
+  signal?.addEventListener("abort", persistPauseCheckpoint, { once: true });
+  onJob?.(job);
+  let organized = 0;
+  let uncertain = [];
+  const eligibleIds = new Set(eligible.map((resource) => resource.id));
+  const restoredCheckpoint = restoreOrganizeCheckpoint(job.checkpoint, [...eligibleIds]);
+  const completedIds = restoredCheckpoint.completedIds;
+  const queuedIds = restoredCheckpoint.queuedIds;
+  foregroundBaseMs = Math.max(foregroundBaseMs, restoredCheckpoint.foregroundElapsedMs);
+  const textItems = prepared.filter((item) =>
+    item.preparedIntelligence.kind !== "visual" && !completedIds.has(item.id),
+  );
+
+  for (const resource of textItems) {
+    if (signal?.aborted || budgetRemaining() <= 0) break;
+    try {
+      const localStartedAt = Date.now();
+      const result = await Promise.race([
+        Promise.resolve().then(() => classifyPrepared(resource, profile)),
+        new Promise((_, reject) => globalThis.setTimeout(() => reject(new Error("Document classification exceeded its safety window.")), ORGANIZE_DOCUMENT_WATCHDOG_MS)),
+      ]);
+      if (signal?.aborted) throw new DOMException("Organization was paused.", "AbortError");
+      if (Date.now() - localStartedAt > ORGANIZE_DOCUMENT_WATCHDOG_MS) throw new Error("Document classification exceeded its safety window.");
+      await saveResource(result);
+      if (result.organizationStatus === "organized") organized += 1;
+      else uncertain.push(result);
+    } catch (error) {
+      if (error?.name === "AbortError") throw error;
+      logImportFailure("library.organize.document-isolated", error, { documentId: resource.id });
+      await saveResource({ ...resource, organizationStatus: "unorganized", assignmentStatus: "unassigned", subjectId: null, subject: null, organizationError: null }).catch(() => {});
+    }
+    completedIds.add(resource.id);
+    await updateBackgroundJob(accountId, job.id, {
+      status: "running", stage: "organizing", processedItems: completedIds.size,
+      checkpoint: { resourceIds: prepared.map((item) => item.id), completedIds: [...completedIds], queuedIds: [...queuedIds], foregroundElapsedMs: elapsed() },
+    });
+    emitProgress({ stage: "organizing-local", completed: completedIds.size, total: prepared.length, waiting: waitingPreparation + queuedIds.size });
+  }
+
+  const visualItems = skipVisual ? [] : visual.filter((item) => !completedIds.has(item.id));
+  const visualChunks = chunksOf(visualItems, 10);
+  for (const [chunkIndex, chunk] of visualChunks.entries()) {
+    if (signal?.aborted) throw new DOMException("Organization was paused.", "AbortError");
+    if (budgetRemaining() <= 0 || elapsed() >= LAST_REQUEST_START_MS) {
+      for (const remaining of visualChunks.slice(chunkIndex).flat()) queuedIds.add(remaining.id);
+      break;
+    }
+    const docs = chunk.map((resource) => ({
+      id: resource.id,
+      filename: resource.name,
+      contentHash: resource.contentHash,
+      existingText: resource.preparedIntelligence.textSample || "",
+      pages: resource.preparedIntelligence.pages,
+      subjects: buildSubjectCatalog(RXCT_SUBJECTS),
+    }));
+    let results;
+    try {
+      results = await requestGeminiBatchEvidence({
+        accountId,
+        documents: docs,
+        signal,
+        maxRetryWaitMs: Math.max(0, LAST_REQUEST_START_MS - elapsed()),
+        onProgress: (progress) => emitProgress({
+          ...progress,
+          total: prepared.length,
+          waiting: waitingPreparation + queuedIds.size,
+        }),
+      });
+    } catch (error) {
+      if (error?.name === "AbortError") throw error;
+      logImportFailure("library.organize.visual-batch", error, { documentCount: chunk.length });
+      results = new Map(chunk.map((resource) => [resource.id, {
+        status: "queued",
+        retryAfterMs: 60_000,
+        error: "Visual classification is waiting for the shared queue.",
+      }]));
+    }
+
+    for (const resource of chunk) {
+      const result = results.get(resource.id);
+      if (!result || result.status === "queued" || result.status === "failed") {
+        queuedIds.add(resource.id);
+        await saveResource({
+          ...resource,
+          organizationStatus: "queued",
+          organizationRetryAt: new Date(Date.now() + Math.max(30_000, Number(result?.retryAfterMs) || 60_000)).toISOString(),
+          organizationError: null,
+          updatedAt: new Date().toISOString(),
+        });
+        await updateBackgroundJob(accountId, job.id, {
+          status: "running", stage: "queued", processedItems: completedIds.size,
+          checkpoint: { resourceIds: prepared.map((item) => item.id), completedIds: [...completedIds], queuedIds: [...queuedIds], foregroundElapsedMs: elapsed() },
+        });
+        continue;
+      }
+      const classified = classifyPrepared(resource, profile, result.evidence || {});
+      await saveResource(classified);
+      completedIds.add(resource.id);
+      queuedIds.delete(resource.id);
+      if (classified.organizationStatus === "organized") organized += 1;
+      else uncertain.push(classified);
+      await updateBackgroundJob(accountId, job.id, {
+        stage: "organizing", status: "running", processedItems: completedIds.size,
+        checkpoint: { resourceIds: prepared.map((item) => item.id), completedIds: [...completedIds], queuedIds: [...queuedIds], foregroundElapsedMs: elapsed() },
+      });
+    }
+    await updateBackgroundJob(accountId, job.id, {
+      stage: queuedIds.size ? "queued" : "organizing",
+      status: "running",
+      processedItems: completedIds.size,
+      checkpoint: {
+        resourceIds: prepared.map((item) => item.id),
+        completedIds: [...completedIds],
+        queuedIds: [...queuedIds],
+        foregroundElapsedMs: elapsed(),
+      },
+    });
+    onProgress?.({
+      stage: queuedIds.size ? "queued" : "organizing",
+      completed: completedIds.size,
+      total: prepared.length,
+      waiting: waitingPreparation + queuedIds.size,
+    });
+  }
+
+  // Queued visual work is durable and retried in the background with
+  // exponential backoff. If the tab closes, the IndexedDB job checkpoint is
+  // resumed when the library opens again.
+  if (queuedIds.size) {
+    const retryCount = Math.max(0, Number(job.checkpoint?.retryCount) || 0) + 1;
+    const retryDelayMs = Math.min(15 * 60_000, 60_000 * (2 ** Math.min(4, retryCount - 1)));
+    const retryAt = new Date(Date.now() + retryDelayMs).toISOString();
+    await updateBackgroundJob(accountId, job.id, {
+      status: "running",
+      stage: "queued",
+      processedItems: completedIds.size,
+      checkpoint: {
+        resourceIds: prepared.map((item) => item.id),
+        completedIds: [...completedIds],
+        queuedIds: [...queuedIds],
+        retryCount,
+        retryAfter: retryAt,
+        foregroundElapsedMs: elapsed(),
+      },
+    });
+    onProgress?.({ stage: "queued", completed: completedIds.size, total: prepared.length, waiting: waitingPreparation + queuedIds.size });
+
+  }
+
+  const pass2Candidates = (await getResources(accountId)).filter((item) =>
+    prepared.some((candidate) => candidate.id === item.id) &&
+    item.organizationStatus === "needs-assignment" &&
+    item.assignmentStatus !== "skipped" &&
+    !item.pass2Completed,
+  );
+  let pass2Stats = { fullTextResolved: 0, ocrResolved: 0, geminiResolved: 0, neighborResolved: 0 };
+  if (pass2Candidates.length && budgetRemaining() > 0) {
+    const pass2 = await runLibraryPass2({
+      accountId,
+      resources: pass2Candidates,
+      profile,
+      signal,
+      budgetRemaining,
+      requestBudgetRemaining: () => Math.max(0, LAST_REQUEST_START_MS - elapsed()),
+      onCheckpoint: async ({ resource, stats }) => {
+        if (resource.organizationStatus === "organized") {
+          completedIds.add(resource.id);
+          organized += 1;
+        }
+        pass2Stats = { ...stats };
+        await updateBackgroundJob(accountId, job.id, {
+          status: "running",
+          stage: "pass-2",
+          processedItems: completedIds.size,
+          checkpoint: {
+            resourceIds: prepared.map((item) => item.id),
+            completedIds: [...completedIds],
+            queuedIds: [...queuedIds],
+            pass2Stats,
+            foregroundElapsedMs: elapsed(),
+          },
+        });
+      },
+      onProgress: emitProgress,
+    });
+    pass2Stats = pass2.stats;
+    for (const id of pass2.queuedIds || []) queuedIds.add(id);
+  }
+  logImportEvent("library.organize.pass2.stats", pass2Stats);
+
+  const refreshed = await getResources(accountId);
+  uncertain = refreshed.filter((item) =>
+    prepared.some((candidate) => candidate.id === item.id) &&
+    item.organizationStatus === "needs-assignment" &&
+    item.assignmentStatus !== "skipped",
+  );
+  if (!queuedIds.size) {
+    await completeBackgroundJob(accountId, job.id, {
+      processedItems: completedIds.size,
+      checkpoint: { resourceIds: prepared.map((item) => item.id), completedIds: [...completedIds], queuedIds: [], foregroundElapsedMs: elapsed() },
+    });
+  }
+  onUncertain?.(uncertain);
+  emitProgress({ stage: "complete", completed: completedIds.size, total: prepared.length, waiting: waitingPreparation + queuedIds.size });
+  signal?.removeEventListener("abort", persistPauseCheckpoint);
+  sampleMemory();
+  stopLongTaskObserver();
+  signal?.removeEventListener("abort", stopLongTaskObserver);
+  const elapsedMs = elapsed();
+  const stats = {
+    organized,
+    escalated: pass2Candidates.length,
+    leftOver: uncertain.length + queuedIds.size + waitingPreparation,
+    elapsedMs,
+    peakMemoryBytes,
+    longestMainThreadTaskMs,
+    pass2: { ...pass2Stats },
+  };
+  logImportEvent("library.organize.complete", { ...stats, uncertain: uncertain.length, queued: queuedIds.size, waitingPreparation, jobId: job.id });
+  return {
+    consentRequired: false,
+    organized,
+    uncertain,
+    waiting: waitingPreparation + queuedIds.size,
+    queuedIds: [...queuedIds],
+    jobId: job.id,
+    elapsedMs,
+    stats,
+    paused: Boolean(signal?.aborted),
+    busy: queuedIds.size > 0 && elapsed() >= LAST_REQUEST_START_MS,
+  };
+}
