@@ -506,8 +506,24 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
       && !recognition.ambiguous
       && Number(recognition.best?.score) >= 0.50
     );
+    // Short, clean TXT/DOCX/PPTX files often contain a clear course title in
+    // the heading but too little surrounding material to satisfy the general
+    // multi-signal auto-assignment threshold. Treat an exact title/alias
+    // heading as identity evidence, while rejecting ambiguous or conflicting
+    // external course-code cases.
+    const explicitCourseTitleMatch = Boolean(
+      recognition.best
+      && !recognition.ambiguous
+      && !(recognition.externalCandidates || []).length
+      && Number(recognition.best.score) >= 0.42
+      && (
+        recognition.best.titlePhraseMatch
+        || recognition.best.aliasPhraseMatch
+        || recognition.best.headingTitleMatch
+      )
+    );
     const locallyVerifiedSubject = canClassify && (
-      recognition.highConfidence || explicitCourseCodeMatch
+      recognition.highConfidence || explicitCourseCodeMatch || explicitCourseTitleMatch
     )
       ? getSubjectForCourse(recognition.best?.course)
       : null;
@@ -1178,18 +1194,23 @@ function Resources() {
                 }
                 // Classification needs only the opening and middle page.
                 // Keep the visual payload deliberately small for mobile uploads.
-                const pageNumbers = [...new Set([
-                  1,
-                  Math.max(1, Math.ceil(extracted.pageCount / 2)),
-                ])];
+                const pageNumbers = selection.pages?.length
+                  ? selection.pages.slice(0, 2)
+                  : [...new Set([1, Math.max(1, Math.ceil(extracted.pageCount / 2))])].slice(0, 2);
                 const pages = await renderPdfPagesForGemini(entry.resource.blob, bytes, pageNumbers, { signal });
-                if (pages.length) visualCandidates.push({
-                  id: entry.resource.id,
-                  filename: entry.item.name,
-                  contentHash: entry.resource.contentHash,
-                  existingText: extracted.text,
-                  pages,
-                });
+                if (pages.length) {
+                  visualCandidates.push({
+                    id: entry.resource.id,
+                    filename: entry.item.name,
+                    contentHash: entry.resource.contentHash,
+                    existingText: extracted.text,
+                    pages: pages.slice(0, 2),
+                  });
+                } else {
+                  const message = "RxCT could not render the scanned PDF pages for automatic visual analysis. The original is saved locally; try exporting or scanning the PDF again.";
+                  localContexts.set(entry.resource.id, { localExtracted: extracted, batchError: message });
+                  logImportEvent("pdf.visual-fallback.render-empty", { documentId: entry.resource.id, requestedPages: pageNumbers }, "warn");
+                }
               }
             } else if (format.key !== "pdf") {
               const bytes = entry.bytes || await entry.getBytes?.();
@@ -1269,14 +1290,34 @@ function Resources() {
           await Promise.all(preparationWorkers);
           const visualCandidateIds = new Set(visualCandidates.map((candidate) => candidate.id));
           logImportEvent("visual.preparation.complete", { candidateDocuments: visualCandidates.length, consentEnabled: visualAnalysisAllowed });
-          const visualResults = visualCandidates.length && visualAnalysisAllowed
-            ? await requestGeminiBatchEvidence({
+          let visualResults = new Map();
+          if (visualCandidates.length && visualAnalysisAllowed) {
+            try {
+              visualResults = await requestGeminiBatchEvidence({
                 accountId,
                 documents: visualCandidates,
                 signal,
                 onProgress: (progress) => onProgress?.({ ...progress, total: entries.length }),
-              })
-            : new Map();
+              });
+            } catch (error) {
+              if (error?.name === "AbortError") throw error;
+              // A transport-level batch failure must not terminate the whole
+              // import or prevent the per-document automatic fallback below.
+              logImportFailure("gemini.batch.unhandled-failure", error, {
+                candidateDocuments: visualCandidates.length,
+              });
+              for (const candidate of visualCandidates) {
+                visualResults.set(candidate.id, {
+                  status: "failed",
+                  text: "",
+                  pages: [],
+                  confidence: 0,
+                  evidence: {},
+                  error: error?.message || "The shared visual-analysis request failed.",
+                });
+              }
+            }
+          }
 
           // A successful HTTP response can still contain no usable OCR or
           // classification evidence. Automatically retry those documents

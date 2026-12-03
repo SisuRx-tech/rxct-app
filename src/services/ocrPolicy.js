@@ -1,5 +1,5 @@
-// Visual analysis uses at most three representative pages per document.
-const OCR_PAGE_LIMIT = 3;
+// Visual analysis is deliberately limited to two representative pages per document.
+const OCR_PAGE_LIMIT = 2;
 
 function normalizeForComparison(value) {
   return String(value || "")
@@ -20,7 +20,7 @@ export function selectOcrPages(extraction) {
   const needsFallback = textLength < 180 || sparseRatio >= 0.4;
   const pageCount = Math.max(0, Number(extraction?.pageCount) || 0);
   const representativePages = pageCount > 0
-    ? [...new Set([1, Math.ceil(pageCount / 2), pageCount])]
+    ? [...new Set([1, Math.max(1, Math.ceil(pageCount / 2))])]
     : (sparsePages.length ? sparsePages : sampledPages);
   return {
     needsFallback,
