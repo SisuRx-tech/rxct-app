@@ -16,6 +16,7 @@ import {
   ORGANIZE_PROGRESS_INTERVAL_MS,
   ORGANIZE_DOCUMENT_WATCHDOG_MS,
   canSilentlyPlace,
+  getResumedForegroundElapsed,
 } from "./organizeRunPolicy.js";
 
 const chunksOf = (items, size = 10) => {
@@ -100,7 +101,7 @@ export async function organizeLibrary({
     lastProgressAt = now;
     onProgress?.(progress);
   };
-  const elapsed = () => foregroundBaseMs + Math.max(0, Date.now() - activeStartedAt);
+  const elapsed = () => getResumedForegroundElapsed(foregroundBaseMs, activeStartedAt, Date.now());
   const budgetRemaining = () => Math.max(0, ORGANIZE_MAX_MS - elapsed());
   const all = await getResources(accountId);
   const organizedHashes = new Set(all.filter((item) => item.organizationStatus === "organized" && item.contentHash).map((item) => item.contentHash));
