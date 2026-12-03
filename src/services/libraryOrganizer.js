@@ -235,19 +235,7 @@ export async function organizeLibrary({
     item.organizationStatus === "needs-assignment" &&
     item.assignmentStatus !== "skipped",
   );
-  if (queuedIds.size) {
-    await updateBackgroundJob(accountId, job.id, {
-      status: "running",
-      stage: "queued",
-      processedItems: completedIds.size,
-      checkpoint: {
-        resourceIds: prepared.map((item) => item.id),
-        completedIds: [...completedIds],
-        queuedIds: [...queuedIds],
-        retryAfter: new Date(Date.now() + 60_000).toISOString(),
-      },
-    });
-  } else {
+  if (!queuedIds.size) {
     await completeBackgroundJob(accountId, job.id, {
       processedItems: completedIds.size,
       checkpoint: { resourceIds: prepared.map((item) => item.id), completedIds: [...completedIds], queuedIds: [] },
