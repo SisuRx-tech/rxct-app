@@ -2086,8 +2086,6 @@ if (controller.signal.aborted) return;
               onOpen={openResource}
               onAssign={assignResource}
               onDelete={deleteResource}
-              onReanalyse={reanalyseResource}
-              reanalyzingIds={reanalyzingIds}
             />
           ) : activeTab === "Past Questions" ? (
             <ResourceList
