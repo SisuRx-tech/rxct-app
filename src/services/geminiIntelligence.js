@@ -1,6 +1,7 @@
 import { readAccountStorage, writeAccountStorage } from "./accountStorage";
 import { supabase } from "./supabase";
 import { buildGeminiRequest } from "./geminiIntelligenceCore";
+import { logImportEvent, logImportFailure } from "./importDiagnostics";
 
 export const GEMINI_CONSENT_KEY = "gemini-document-intelligence-consent";
 const CACHE_KEY = "gemini-document-intelligence-cache-v1";
@@ -63,6 +64,8 @@ async function invokeBinaryBatch(payload, signal) {
   });
   form.append("payload", JSON.stringify(metadata));
 
+  const requestStartedAt = Date.now();
+  logImportEvent("gemini.transport.start", { documentCount: payload.documents.length, pageCount: payload.documents.reduce((sum, doc) => sum + doc.pages.length, 0), transport: "multipart" });
   const response = await fetch(`${supabase.supabaseUrl}/functions/v1/${FUNCTION_NAME}`, {
     method: "POST",
     headers: {
@@ -73,6 +76,7 @@ async function invokeBinaryBatch(payload, signal) {
     signal,
   });
   const data = await response.json().catch(() => ({}));
+  logImportEvent("gemini.transport.response", { status: response.status, durationMs: Date.now() - requestStartedAt, returnedDocuments: Array.isArray(data?.results) ? data.results.length : 0, traceId: data?.traceId || undefined });
   if (!response.ok) throw new Error(data?.error || `Batch document analysis failed (${response.status}).`);
   return data;
 }
@@ -125,6 +129,8 @@ export async function requestGeminiEvidence({
 
 export async function requestGeminiBatchEvidence({ accountId, documents, signal, onProgress }) {
   if (!hasGeminiConsent(accountId)) throw new Error("Visual document analysis consent is required.");
+  const batchStartedAt = Date.now();
+  logImportEvent("gemini.batch.start", { candidateDocuments: (documents || []).length });
   const pending = (documents || []).filter((doc) => doc?.id && Array.isArray(doc.pages) && doc.pages.length);
   const results = new Map();
   const uncached = [];
@@ -133,7 +139,7 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
     if (cached) results.set(doc.id, { ...cached, status: "cached" });
     else uncached.push(doc);
   }
-  if (!uncached.length) return results;
+  if (!uncached.length) { logImportEvent("gemini.batch.cache-hit", { candidateDocuments: pending.length, cachedDocuments: results.size }); return results; }
   throwIfAborted(signal);
 
   // Keep each request comfortably below the Edge Function's 18 MiB decoded
@@ -172,6 +178,7 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
     currentBytes += pageBytes;
   }
   if (currentChunk.length) chunks.push(currentChunk);
+  logImportEvent("gemini.batch.chunked", { candidateDocuments: pending.length, uncachedDocuments: uncached.length, cachedDocuments: results.size, chunks: chunks.length, oversizedDocuments: results.size - (pending.length - uncached.length) });
 
   let completedDocuments = results.size;
   for (const chunk of chunks) {
@@ -245,7 +252,7 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
         });
       }
     }
-    completedDocuments += chunk.length;
+    logImportEvent("gemini.chunk.complete", { chunkIndex, chunkCount: chunks.length, chunkDocuments: chunk.length, resultsSoFar: results.size });\n    completedDocuments += chunk.length;
     onProgress?.({
       stage: "visual-analysis",
       completed: Math.min(completedDocuments, pending.length),
