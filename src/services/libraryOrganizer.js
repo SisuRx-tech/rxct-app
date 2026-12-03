@@ -229,6 +229,10 @@ export async function organizeLibrary({
           organizationError: null,
           updatedAt: new Date().toISOString(),
         });
+        await updateBackgroundJob(accountId, job.id, {
+          status: "running", stage: "queued", processedItems: completedIds.size,
+          checkpoint: { resourceIds: prepared.map((item) => item.id), completedIds: [...completedIds], queuedIds: [...queuedIds], foregroundElapsedMs: elapsed() },
+        });
         continue;
       }
       const classified = classifyPrepared(resource, profile, result.evidence || {});
@@ -239,7 +243,7 @@ export async function organizeLibrary({
       else uncertain.push(classified);
       await updateBackgroundJob(accountId, job.id, {
         stage: "organizing", status: "running", processedItems: completedIds.size,
-        checkpoint: { resourceIds: prepared.map((item) => item.id), completedIds: [...completedIds], queuedIds: [...queuedIds] },
+        checkpoint: { resourceIds: prepared.map((item) => item.id), completedIds: [...completedIds], queuedIds: [...queuedIds], foregroundElapsedMs: elapsed() },
       });
     }
     await updateBackgroundJob(accountId, job.id, {
@@ -278,6 +282,7 @@ export async function organizeLibrary({
         queuedIds: [...queuedIds],
         retryCount,
         retryAfter: retryAt,
+        foregroundElapsedMs: elapsed(),
       },
     });
     onProgress?.({ stage: "queued", completed: completedIds.size, total: prepared.length, waiting: waitingPreparation + queuedIds.size });
