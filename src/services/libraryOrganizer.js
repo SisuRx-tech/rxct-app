@@ -10,7 +10,6 @@ import {
 } from "./backgroundJobs";
 import { logImportEvent, logImportFailure } from "./importDiagnostics";
 
-const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const chunksOf = (items, size = 10) => {
   const chunks = [];
   for (let i = 0; i < items.length; i += size) chunks.push(items.slice(i, i + size));
@@ -113,7 +112,6 @@ export async function organizeLibrary({
   let uncertain = [];
   const completedIds = new Set(job.checkpoint?.completedIds || []);
   const queuedIds = new Set(job.checkpoint?.queuedIds || []);
-  const byId = new Map(prepared.map((item) => [item.id, item]));
   const textItems = prepared.filter((item) =>
     item.preparedIntelligence.kind !== "visual" && !completedIds.has(item.id),
   );
@@ -124,7 +122,7 @@ export async function organizeLibrary({
     if (result.organizationStatus === "organized") organized += 1;
     else uncertain.push(result);
     completedIds.add(resource.id);
-    onProgress?.({ stage: "organizing-local", completed: completedIds.size, total: prepared.length, waiting: waitingPreparation + queued.length });
+    onProgress?.({ stage: "organizing-local", completed: completedIds.size, total: prepared.length, waiting: waitingPreparation + queuedIds.size });
   }
 
   const visualItems = skipVisual ? [] : visual.filter((item) => !completedIds.has(item.id));
