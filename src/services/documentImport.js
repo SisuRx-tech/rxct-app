@@ -303,7 +303,10 @@ export async function importDocuments({
     });
     // Persist each result immediately so refresh/recovery never loses the
     // last completed document. A later bad PDF cannot discard earlier work.
-    if (processedResource) await saveResources([processedResource]);
+    if (processedResource) {
+      await saveResources([processedResource]);
+      logImportEvent("document.storage.success", { documentId: processedResource.id, publicationStatus: processedResource.publicationStatus, durationMs: Date.now() - documentStartedAt });
+    }
   };
 
   const workerCount = Math.min(Math.max(1, Number(concurrency) || 1), 2, unique.length);
