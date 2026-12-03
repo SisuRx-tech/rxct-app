@@ -130,11 +130,14 @@ async function understand(body: any) {
 }
 
 
-async function understandBatch(body: any, traceId: string) {\n  const startedAt = Date.now();\n  console.info("[RxCT document intelligence]", { traceId, event: "batch.start", documentCount: Array.isArray(body.documents) ? body.documents.length : 0 });
+async function understandBatch(body: any, traceId: string) {
+  const startedAt = Date.now();
+  console.info("[RxCT document intelligence]", { traceId, event: "batch.start", documentCount: Array.isArray(body.documents) ? body.documents.length : 0 });
   const key = Deno.env.get("GEMINI_API_KEY") || Deno.env.get("GEMINI_API_KEYS") || Deno.env.get("GOOGLE_API_KEY") || Deno.env.get("GOOGLE_GEMINI_API_KEY");
   const model = "gemini-3.5-flash-lite";
   if (!key) throw new Error("Document analysis credentials are not configured.");
-  const documents = Array.isArray(body.documents) ? body.documents.slice(0, 20) : [];\n  console.info("[RxCT document intelligence]", { traceId, event: "batch.validated", documentCount: documents.length });
+  const documents = Array.isArray(body.documents) ? body.documents.slice(0, 20) : [];
+  console.info("[RxCT document intelligence]", { traceId, event: "batch.validated", documentCount: documents.length });
   if (!documents.length) throw new Error("No documents were provided for batch analysis.");
   let totalBytes = 0;
   const parts: any[] = [{
@@ -183,7 +186,10 @@ async function understandBatch(body: any, traceId: string) {\n  const startedAt 
   }
   const raw = payload?.candidates?.[0]?.content?.parts?.map((part: any) => part.text || "").join(" ") || "";
   const parsed = parseModelJson(raw);
-  if (!parsed || !Array.isArray(parsed.results)) {\n    console.error("[RxCT document intelligence]", { traceId, event: "batch.response-parse-failed", finishReason, responseChars: raw.length, durationMs: Date.now() - startedAt });\n    throw new Error("The document analysis service returned an unreadable batch result.");\n  }
+  if (!parsed || !Array.isArray(parsed.results)) {
+    console.error("[RxCT document intelligence]", { traceId, event: "batch.response-parse-failed", finishReason, responseChars: raw.length, durationMs: Date.now() - startedAt });
+    throw new Error("The document analysis service returned an unreadable batch result.");
+  }
   const allowed = new Set(documents.map((doc: any) => String(doc.id)));
   const results = parsed.results.filter((item: any) => allowed.has(String(item.id))).map((item: any) => ({
     id: String(item.id),
@@ -194,7 +200,8 @@ async function understandBatch(body: any, traceId: string) {\n  const startedAt 
       ? documents.find((doc: any) => String(doc.id) === String(item.id)).pages.slice(0, 2).map((page: any) => ({ pageNumber: Number(page.page_number) || 1 }))
       : [{ pageNumber: 1 }],
   }));
-  console.info("[RxCT document intelligence]", { traceId, event: "batch.complete", requestedDocuments: documents.length, returnedDocuments: results.length, omittedDocuments: documents.length - results.length, durationMs: Date.now() - startedAt });\n  return { status: "completed", model, results };
+  console.info("[RxCT document intelligence]", { traceId, event: "batch.complete", requestedDocuments: documents.length, returnedDocuments: results.length, omittedDocuments: documents.length - results.length, durationMs: Date.now() - startedAt });
+  return { status: "completed", model, results };
 }
 
 
@@ -258,16 +265,34 @@ function sanitizeDiagnosticEvent(event: any) {
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  const traceId = crypto.randomUUID();
+  const requestStartedAt = Date.now();
   try {
+    console.info("[RxCT document intelligence]", { traceId, event: "request.received", method: req.method, contentType: req.headers.get("content-type")?.split(";")[0] || "unknown", contentLength: Number(req.headers.get("content-length") || 0) });
     await requireUser(req);
+    console.info("[RxCT document intelligence]", { traceId, event: "request.authenticated", durationMs: Date.now() - requestStartedAt });
     const contentLength = Number(req.headers.get("content-length") || 0);
-    if (contentLength > MAX_ENCODED_REQUEST_BYTES) return reply({ error: "The document analysis request is too large." }, 413);
-    const body = await req.json();
-    if (body.action === "understand_batch") return reply(await understandBatch(body));
-    if (body.action !== "understand") return reply({ error: "Unknown action." }, 400);
-    return reply(await understand(body));
+    if (contentLength > MAX_ENCODED_REQUEST_BYTES) return reply({ error: "The document analysis request is too large.", traceId }, 413);
+    const body = await readRequestBody(req);
+    console.info("[RxCT document intelligence]", { traceId, event: "request.body-parsed", action: String(body.action || "unknown"), documentCount: Array.isArray(body.documents) ? body.documents.length : undefined, durationMs: Date.now() - requestStartedAt });
+    if (body.action === "diagnostics") {
+      const events = Array.isArray(body.events) ? body.events.slice(0, 200).map(sanitizeDiagnosticEvent) : [];
+      if (!events.length) return reply({ error: "No diagnostic events were provided.", traceId }, 400);
+      console.info("[RxCT import diagnostic batch]", { traceId, eventCount: events.length, events });
+      return reply({ accepted: events.length, traceId });
+    }
+    if (body.action === "understand_batch") {
+      const result = await understandBatch(body, traceId);
+      console.info("[RxCT document intelligence]", { traceId, event: "request.complete", status: 200, durationMs: Date.now() - requestStartedAt });
+      return reply({ ...result, traceId });
+    }
+    if (body.action !== "understand") return reply({ error: "Unknown action.", traceId }, 400);
+    const result = await understand(body);
+    console.info("[RxCT document intelligence]", { traceId, event: "request.complete", status: 200, durationMs: Date.now() - requestStartedAt });
+    return reply({ ...result, traceId });
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Visual document analysis failed.";\n    console.error("[RxCT document intelligence]", { traceId, event: "request.failed", durationMs: Date.now() - requestStartedAt, errorName: error instanceof Error ? error.name : "UnknownError", message: message.replace(/(?:key|token|authorization)[^,;]*/gi, "[redacted]").slice(0, 400) });
+    const message = error instanceof Error ? error.message : "Visual document analysis failed.";
+    console.error("[RxCT document intelligence]", { traceId, event: "request.failed", durationMs: Date.now() - requestStartedAt, errorName: error instanceof Error ? error.name : "UnknownError", message: message.replace(/(?:key|token|authorization)[^,;]*/gi, "[redacted]").slice(0, 400) });
     const isProviderFailure = message.startsWith("Document analysis service error ")
       || message.startsWith("Document analysis is temporarily rate-limited")
       || message.startsWith("Document analysis is temporarily busy")
@@ -285,4 +310,3 @@ Deno.serve(async (req) => {
     return reply({ error: message, stage: isProviderFailure ? "gemini-provider" : isConfigurationFailure ? "configuration" : "request-validation", traceId }, status);
   }
 });
-
