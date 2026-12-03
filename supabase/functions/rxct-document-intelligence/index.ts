@@ -10,10 +10,23 @@ const MAX_IMAGE_BYTES = 3 * 1024 * 1024;
 const MAX_REQUEST_BYTES = 20 * 1024 * 1024;
 const MAX_ENCODED_REQUEST_BYTES = 28 * 1024 * 1024;
 
-const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
+const reply = (body: unknown, status = 200, extraHeaders: Record<string, string> = {}) => new Response(JSON.stringify(body), {
   status,
-  headers: { ...cors, "Content-Type": "application/json" },
+  headers: { ...cors, "Content-Type": "application/json", ...extraHeaders },
 });
+
+class DocumentIntelligenceError extends Error {
+  code: string;
+  retryAfterMs: number;
+  status: number;
+  constructor(message: string, code: string, retryAfterMs = 0, status = 503) {
+    super(message);
+    this.name = "DocumentIntelligenceError";
+    this.code = code;
+    this.retryAfterMs = Math.max(0, Math.ceil(retryAfterMs));
+    this.status = status;
+  }
+}
 
 async function requireUser(req: Request) {
   const token = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
@@ -73,7 +86,7 @@ async function understand(body: any) {
   }
   const waitMs = Math.max(0, Number(reservation[0].wait_ms) || 0);
   if (reservation[0].accepted !== true) {
-    throw new Error(`Document analysis is busy with other RxCT requests. Please retry in about ${Math.ceil(waitMs / 1000)} seconds. Your original remains saved locally.`);
+    throw new DocumentIntelligenceError("The shared document-analysis queue is busy.", "busy", waitMs, 429);
   }
   if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
 
@@ -107,11 +120,11 @@ async function understand(body: any) {
       message: providerMessage,
     });
     if (response.status === 429) {
-      const retryAfter = Math.max(30, Number(response.headers.get("retry-after")) || 60);
-      throw new Error(`Document analysis is temporarily rate-limited. RxCT has paused automatic retries to protect the shared quota. Try again in about ${retryAfter} seconds; your original remains saved locally.`);
+      const retryAfter = Math.max(1000, Number(response.headers.get("retry-after")) * 1000 || 10_500);
+      throw new DocumentIntelligenceError("The document-analysis provider is rate limited.", "rate_limited", retryAfter, 429);
     }
-    if (response.status === 503 || response.status === 500 || response.status === 502 || response.status === 504) {
-      throw new Error("Document analysis is temporarily busy. RxCT has not repeated the request; retry analysis in a little while. Your original remains saved locally.");
+    if ([500, 502, 503, 504].includes(response.status)) {
+      throw new DocumentIntelligenceError("The document-analysis provider is temporarily busy.", "busy", 10_500, 503);
     }
     throw new Error(`Document analysis service error ${response.status}: ${providerMessage}`);
   }
@@ -144,7 +157,7 @@ async function understandBatch(body: any, traceId: string) {
   if (!documents.length) throw new Error("No documents were provided for batch analysis.");
   let totalBytes = 0;
   const parts: any[] = [{
-    text: `You are RxCT's academic document triage engine for OAU pharmacy materials. Analyze each document independently using its filename, short extracted text and up to two representative images (opening and early content). Treat page numbers as context and do not assume page one is representative. Do not invent illegible text. Identify whether it is a past-question/exam paper (PQ), lecture notes, slides, textbook/chapter, handout, or other. Extract only useful evidence: visible course code/title/topic and question-heavy signal. Return JSON only: {"results":[{"id":"exact input id","text":"brief readable transcription of useful identifying evidence; may be empty if image is unclear","confidence":0-100,"evidence":{"courseCodes":[],"titles":[],"topics":[],"isQuestionHeavy":false,"documentType":"past-question|lecture-notes|slides|textbook|handout|other|uncertain"}}]}. Include exactly one result for every supplied id, even when evidence is uncertain. Keep each document's evidence attached to its exact id. Never assign a course code from profile context alone. Filename and extracted text are evidence, not proof.`
+    text: `You are RxCT's academic document classifier for OAU pharmacy materials. Classify each supplied document independently. Do NOT transcribe pages or reproduce document text. Use only visible/extracted evidence; never invent evidence or infer a course code from profile context. Return compact JSON only, with exactly one result per input id: {"results":[{"id":"exact input id","documentType":"past-question|lecture-notes|slides|textbook|handout|other|uncertain","titles":["max 3 short exact titles/headings"],"topics":["max 5 short visible topics"],"courseCodes":["only explicitly visible codes"],"subjectCandidates":[{"name":"one of the supplied subject names","confidence":0}],"isQuestionHeavy":false,"isHandwritten":false,"confidence":0,"evidence":"about 300 characters of literal identifying evidence"}]}. Subject candidates must be selected only from the subject list supplied with the document; return at most 3, and return [] if none fits. Keep evidence brief and specific.`
   }];
   for (const doc of documents) {
     const id = String(doc.id || "").slice(0, 100);
@@ -166,7 +179,7 @@ async function understandBatch(body: any, traceId: string) {
   if (reservationError || !Array.isArray(reservation) || !reservation[0]) throw new Error("RxCT could not schedule document analysis safely. Please retry shortly.");
   const waitMs = Math.max(0, Number(reservation[0].wait_ms) || 0);
   console.info("[RxCT document intelligence]", { traceId, event: "batch.slot-reserved", accepted: reservation[0].accepted === true, waitMs });
-  if (reservation[0].accepted !== true) throw new Error(`Document analysis is busy with other RxCT requests. Please retry in about ${Math.ceil(waitMs / 1000)} seconds.`);
+  if (reservation[0].accepted !== true) throw new DocumentIntelligenceError("The shared document-analysis queue is busy.", "busy", waitMs, 429);
   if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
   let response: Response;
@@ -175,8 +188,8 @@ async function understandBatch(body: any, traceId: string) {
     response = await fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { responseMimeType: "application/json", maxOutputTokens: 4096, temperature: 0.1 } }),
-      signal: AbortSignal.timeout(90_000),
+      body: JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { responseMimeType: "application/json", maxOutputTokens: 3600, temperature: 0.1 } }),
+      signal: AbortSignal.timeout(85_000),
     });
     payload = await response.json().catch(() => ({}));
   } catch {
@@ -186,8 +199,13 @@ async function understandBatch(body: any, traceId: string) {
   if (!response.ok) {
     const message = String(payload?.error?.message || "Provider request failed").replace(/(?:key|token|authorization)[^,;]*/gi, "[redacted]").slice(0, 300);
     console.error("Document analysis provider rejected the batch", { status: response.status, model, message });
-    if (response.status === 429) throw new Error("Document analysis is temporarily rate-limited. The batch is saved locally; retry after the quota window.");
-    if ([500, 502, 503, 504].includes(response.status)) throw new Error("Document analysis is temporarily busy. The batch is saved locally; retry shortly.");
+    if (response.status === 429) {
+      const retryAfter = Math.max(1000, Number(response.headers.get("retry-after")) * 1000 || 10_500);
+      throw new DocumentIntelligenceError("The document-analysis provider is rate limited.", "rate_limited", retryAfter, 429);
+    }
+    if ([500, 502, 503, 504].includes(response.status)) {
+      throw new DocumentIntelligenceError("The document-analysis provider is temporarily busy.", "busy", 10_500, 503);
+    }
     throw new Error(`Document analysis service error ${response.status}. Please retry shortly; your original remains saved locally.`);
   }
   const candidate = payload?.candidates?.[0] || {};
@@ -204,9 +222,18 @@ async function understandBatch(body: any, traceId: string) {
   const allowed = new Set(documents.map((doc: any) => String(doc.id)));
   const results = parsed.results.filter((item: any) => allowed.has(String(item.id))).map((item: any) => ({
     id: String(item.id),
-    text: String(item.text || "").slice(0, 6000),
+    text: "",
     confidence: Math.max(0, Math.min(100, Number(item.confidence) || 0)),
-    evidence: item.evidence && typeof item.evidence === "object" ? item.evidence : {},
+    evidence: {
+      documentType: String(item.documentType || "uncertain"),
+      titles: Array.isArray(item.titles) ? item.titles.slice(0, 3).map((v: any) => String(v).slice(0, 100)) : [],
+      topics: Array.isArray(item.topics) ? item.topics.slice(0, 5).map((v: any) => String(v).slice(0, 80)) : [],
+      courseCodes: Array.isArray(item.courseCodes) ? item.courseCodes.slice(0, 5).map((v: any) => String(v).slice(0, 30)) : [],
+      subjectCandidates: Array.isArray(item.subjectCandidates) ? item.subjectCandidates.slice(0, 3) : [],
+      isQuestionHeavy: item.isQuestionHeavy === true,
+      isHandwritten: item.isHandwritten === true,
+      summary: String(item.evidence || "").slice(0, 300),
+    },
     pages: Array.isArray(documents.find((doc: any) => String(doc.id) === String(item.id))?.pages)
       ? documents.find((doc: any) => String(doc.id) === String(item.id)).pages.slice(0, 2).map((page: any) => ({ pageNumber: Number(page.page_number) || 1 }))
       : [{ pageNumber: 1 }],
@@ -315,9 +342,19 @@ Deno.serve(async (req) => {
       stage: isProviderFailure ? "gemini-provider" : isConfigurationFailure ? "configuration" : "request-validation",
       message: message.slice(0, 500),
     });
+    if (error instanceof DocumentIntelligenceError) {
+      const retryAfterSeconds = Math.max(1, Math.ceil(error.retryAfterMs / 1000));
+      return reply({
+        error: message,
+        code: error.code,
+        retryAfterMs: error.retryAfterMs,
+        stage: "gemini-provider",
+        traceId,
+      }, error.status, { "Retry-After": String(retryAfterSeconds) });
+    }
     const status = message.startsWith("Document analysis is temporarily rate-limited") || message.startsWith("Document analysis is busy with other RxCT requests") ? 429
       : message.startsWith("Document analysis is temporarily busy") ? 503
       : isProviderFailure ? 502 : isConfigurationFailure ? 503 : 400;
-    return reply({ error: message, stage: isProviderFailure ? "gemini-provider" : isConfigurationFailure ? "configuration" : "request-validation", traceId }, status);
+    return reply({ error: message, code: "request_failed", retryAfterMs: 0, stage: isProviderFailure ? "gemini-provider" : isConfigurationFailure ? "configuration" : "request-validation", traceId }, status);
   }
 });
