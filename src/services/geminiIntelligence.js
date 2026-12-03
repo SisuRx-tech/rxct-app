@@ -8,6 +8,21 @@ import { logImportEvent, logImportFailure } from "./importDiagnostics";
 export const GEMINI_CONSENT_KEY = "gemini-document-intelligence-consent";
 const CACHE_KEY = "gemini-document-intelligence-cache-v1";
 const FUNCTION_NAME = "rxct-document-intelligence";
+const GEMINI_REQUEST_LOCKS = new Map();
+
+async function withAccountGeminiLock(accountId, task) {
+  const key = String(accountId || "anonymous");
+  const previous = GEMINI_REQUEST_LOCKS.get(key) || Promise.resolve();
+  let release;
+  const current = new Promise((resolve) => { release = resolve; });
+  GEMINI_REQUEST_LOCKS.set(key, previous.then(() => current));
+  await previous;
+  try { return await task(); }
+  finally {
+    release();
+    if (GEMINI_REQUEST_LOCKS.get(key) === current) GEMINI_REQUEST_LOCKS.delete(key);
+  }
+}
 
 export function hasGeminiConsent(accountId) {
   return readAccountStorage(GEMINI_CONSENT_KEY, false, accountId) === true;
@@ -117,7 +132,7 @@ async function invokeBinaryBatchWithRetry(payload, signal) {
       const maxAttempts = getGeminiRetryMaxAttempts(code);
       if (attempt >= maxAttempts) throw error;
       const serverWait = Math.max(0, Number(error.retryAfterMs) || 10_500);
-      const jitter = Math.floor(Math.random() * 1200) + 250;
+      const jitter = Math.floor(Math.random() * Math.max(1, serverWait * 0.15));
       const waitMs = serverWait + jitter;
       logImportEvent("gemini.chunk.auto-retry", { attempt, maxAttempts, retryAfterMs: waitMs, code }, "warn");
       await waitForRetry(waitMs, signal);
@@ -239,7 +254,8 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
         filename: String(doc.filename || "document").slice(0, 255),
         content_hash: String(doc.contentHash || ""),
         existing_text: String(doc.existingText || "").slice(0, 2500),
-        pages: doc.pages.slice(0, 2).map((page) => ({
+        content_hash: String(doc.contentHash || ""),
+        pages: doc.pages.slice(0, Number(doc.maxPages) || 2).map((page) => ({
           page_number: page.pageNumber || 1,
           image_data: page.imageData || (page.data
             ? `data:${page.mimeType || "image/jpeg"};base64,${btoa(Array.from(page.data, (byte) => String.fromCharCode(byte)).join(""))}`
@@ -249,7 +265,7 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
     };
     try {
       // Multipart binary transport avoids the ~33% base64 JSON expansion.
-      const data = await invokeBinaryBatchWithRetry(payload, signal);
+      const data = await withAccountGeminiLock(accountId, () => invokeBinaryBatchWithRetry(payload, signal));
       throwIfAborted(signal);
       if (data?.error) throw new Error(data.error);
       const returnedIds = new Set();
