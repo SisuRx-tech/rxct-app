@@ -91,7 +91,8 @@ export async function organizeLibrary({
   skipVisual = false,
 } = {}) {
   if (!accountId) throw new Error("A signed-in account is required.");
-  const startedAt = Date.now();
+  const activeStartedAt = Date.now();
+  let foregroundBaseMs = 0;
   let lastProgressAt = 0;
   const emitProgress = (progress) => {
     const now = Date.now();
@@ -99,7 +100,7 @@ export async function organizeLibrary({
     lastProgressAt = now;
     onProgress?.(progress);
   };
-  const elapsed = () => Date.now() - startedAt;
+  const elapsed = () => foregroundBaseMs + Math.max(0, Date.now() - activeStartedAt);
   const budgetRemaining = () => Math.max(0, ORGANIZE_MAX_MS - elapsed());
   const all = await getResources(accountId);
   const organizedHashes = new Set(all.filter((item) => item.organizationStatus === "organized" && item.contentHash).map((item) => item.contentHash));
@@ -130,6 +131,18 @@ export async function organizeLibrary({
     checkpoint: { queuedIds: [], resourceIds: prepared.map((item) => item.id) },
   });
 
+  foregroundBaseMs = Math.max(0, Number(job.checkpoint?.foregroundElapsedMs) || 0);
+  const persistPauseCheckpoint = () => {
+    const checkpoint = {
+      ...(job.checkpoint || {}),
+      foregroundElapsedMs: elapsed(),
+      resourceIds: prepared.map((item) => item.id),
+      completedIds: [...completedIds],
+      queuedIds: [...queuedIds],
+    };
+    void updateBackgroundJob(accountId, job.id, { status: "paused", stage: "paused", checkpoint }).catch(() => {});
+  };
+  signal?.addEventListener("abort", persistPauseCheckpoint, { once: true });
   onJob?.(job);
   let organized = 0;
   let uncertain = [];
@@ -160,7 +173,7 @@ export async function organizeLibrary({
     completedIds.add(resource.id);
     await updateBackgroundJob(accountId, job.id, {
       status: "running", stage: "organizing", processedItems: completedIds.size,
-      checkpoint: { resourceIds: prepared.map((item) => item.id), completedIds: [...completedIds], queuedIds: [...queuedIds] },
+      checkpoint: { resourceIds: prepared.map((item) => item.id), completedIds: [...completedIds], queuedIds: [...queuedIds], foregroundElapsedMs: elapsed() },
     });
     emitProgress({ stage: "organizing-local", completed: completedIds.size, total: prepared.length, waiting: waitingPreparation + queuedIds.size });
   }
@@ -236,6 +249,7 @@ export async function organizeLibrary({
         resourceIds: prepared.map((item) => item.id),
         completedIds: [...completedIds],
         queuedIds: [...queuedIds],
+        foregroundElapsedMs: elapsed(),
       },
     });
     onProgress?.({
@@ -299,6 +313,7 @@ export async function organizeLibrary({
             completedIds: [...completedIds],
             queuedIds: [...queuedIds],
             pass2Stats,
+            foregroundElapsedMs: elapsed(),
           },
         });
       },
@@ -318,11 +333,12 @@ export async function organizeLibrary({
   if (!queuedIds.size) {
     await completeBackgroundJob(accountId, job.id, {
       processedItems: completedIds.size,
-      checkpoint: { resourceIds: prepared.map((item) => item.id), completedIds: [...completedIds], queuedIds: [] },
+      checkpoint: { resourceIds: prepared.map((item) => item.id), completedIds: [...completedIds], queuedIds: [], foregroundElapsedMs: elapsed() },
     });
   }
   onUncertain?.(uncertain);
   emitProgress({ stage: "complete", completed: completedIds.size, total: prepared.length, waiting: waitingPreparation + queuedIds.size });
+  signal?.removeEventListener("abort", persistPauseCheckpoint);
   logImportEvent("library.organize.complete", { organized, uncertain: uncertain.length, queued: queuedIds.size, waitingPreparation, elapsedMs: elapsed(), jobId: job.id });
   return {
     consentRequired: false,
