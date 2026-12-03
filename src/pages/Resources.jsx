@@ -24,6 +24,8 @@ import {
 } from "../services/resourceLibrary";
 import { hasMeaningfulDocumentText } from "../services/documentIdentity";
 import { importDocuments } from "../services/documentImport";
+import { prepareLibraryDocuments } from "../services/libraryPreparation";
+import { organizeLibrary } from "../services/libraryOrganizer";
 import { startImportTrace, logImportEvent, logImportFailure, endImportTrace } from "../services/importDiagnostics";
 import { MAX_IMPORT_FILES } from "../services/importLimits";
 import {
@@ -82,7 +84,7 @@ import {
   downloadPortableDocument,
   resolvePortableExport,
 } from "../services/portableLibrary";
-import { hasGeminiConsent, readGeminiCache, requestGeminiEvidence, requestGeminiBatchEvidence } from "../services/geminiIntelligence";
+import { hasGeminiConsent, setGeminiConsent, readGeminiCache, requestGeminiEvidence, requestGeminiBatchEvidence } from "../services/geminiIntelligence";
 import styles from "./Resources.module.css";
 import "./ResourcesOverrides.css";
 
@@ -575,6 +577,10 @@ function Resources() {
   const [toastPosition, setToastPosition] = useState(null);
   const toastTouchStart = useRef(null);
   const [uploading, setUploading] = useState(false);
+  const [organizing, setOrganizing] = useState(false);
+  const [organizeProgress, setOrganizeProgress] = useState(null);
+  const [consentOpen, setConsentOpen] = useState(false);
+  const [preparationWaiting, setPreparationWaiting] = useState(0);
   const [reanalyzingIds, setReanalyzingIds] = useState([]);
   const [pendingResources, setPendingResources] = useState([]);
   const [pendingCourseId, setPendingCourseId] = useState("");
