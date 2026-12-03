@@ -230,37 +230,6 @@ export async function organizeLibrary({
   }
 
   const refreshed = await getResources(accountId);
-    const retryDocs = refreshed.filter((item) => queuedIds.has(item.id) && item.preparedIntelligence);
-    if (retryDocs.length && !signal?.aborted) {
-      const retryResults = await requestGeminiBatchEvidence({
-        accountId,
-        documents: retryDocs.map((resource) => ({
-          id: resource.id,
-          filename: resource.name,
-          contentHash: resource.contentHash,
-          existingText: resource.preparedIntelligence.textSample || "",
-          pages: resource.preparedIntelligence.pages,
-          subjects: buildSubjectCatalog(RXCT_SUBJECTS),
-        })),
-        signal,
-        onProgress: (progress) => onProgress?.({ ...progress, total: prepared.length, waiting: waitingPreparation }),
-      }).catch((error) => {
-        if (error?.name === "AbortError") throw error;
-        return new Map();
-      });
-      for (const resource of retryDocs) {
-        const result = retryResults.get(resource.id);
-        if (!result || result.status === "queued" || result.status === "failed") continue;
-        const classified = classifyPrepared(resource, profile, result.evidence || {});
-        await saveResource(classified);
-        queuedIds.delete(resource.id);
-        if (classified.organizationStatus === "organized") organized += 1;
-        else uncertain.push(classified);
-      }
-    }
-  }
-
-  const refreshed = await getResources(accountId);
   uncertain = refreshed.filter((item) =>
     prepared.some((candidate) => candidate.id === item.id) &&
     item.organizationStatus === "needs-assignment" &&
