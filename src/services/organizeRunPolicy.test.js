@@ -4,6 +4,7 @@ import {
   ORGANIZE_MAX_MS,
   LAST_REQUEST_START_MS,
   getForegroundElapsed,
+  getResumedForegroundElapsed,
   canStartGeminiRequest,
   hasOrganizeBudget,
   rankPass2Candidates,
@@ -35,4 +36,13 @@ test("silent placement requires at least 85 confidence", () => {
   assert.equal(canSilentlyPlace(84.99), false);
   assert.equal(canSilentlyPlace(85), true);
   assert.equal(canSilentlyPlace(100), true);
+});
+
+test("interruption recovery restores the saved foreground budget without counting paused time", () => {
+  const checkpoint = { foregroundElapsedMs: 31_000, completedIds: ["a", "b"], queuedIds: ["c"] };
+  const resumedAt = 100_000;
+  assert.equal(getResumedForegroundElapsed(checkpoint.foregroundElapsedMs, resumedAt, 109_000), 40_000);
+  assert.equal(getResumedForegroundElapsed(checkpoint.foregroundElapsedMs, resumedAt, 159_000), 90_000);
+  assert.deepEqual(checkpoint.completedIds, ["a", "b"]);
+  assert.deepEqual(checkpoint.queuedIds, ["c"]);
 });
