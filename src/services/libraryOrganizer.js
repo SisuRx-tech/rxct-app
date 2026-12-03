@@ -95,10 +95,29 @@ export async function organizeLibrary({
   const activeStartedAt = Date.now();
   let foregroundBaseMs = 0;
   let lastProgressAt = 0;
+  let peakMemoryBytes = null;
+  let longestMainThreadTaskMs = 0;
+  let longTaskObserver = null;
+  const sampleMemory = () => {
+    const used = Number(globalThis.performance?.memory?.usedJSHeapSize);
+    if (Number.isFinite(used) && used > 0) peakMemoryBytes = Math.max(peakMemoryBytes || 0, used);
+  };
+  try {
+    if (typeof globalThis.PerformanceObserver === "function") {
+      longTaskObserver = new globalThis.PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) longestMainThreadTaskMs = Math.max(longestMainThreadTaskMs, Number(entry.duration) || 0);
+      });
+      longTaskObserver.observe({ type: "longtask", buffered: true });
+    }
+  } catch { longTaskObserver = null; }
+  const stopLongTaskObserver = () => { try { longTaskObserver?.disconnect(); } catch { /* unsupported observer */ } };
+  signal?.addEventListener("abort", stopLongTaskObserver, { once: true });
+  sampleMemory();
   const emitProgress = (progress) => {
     const now = Date.now();
     if (now - lastProgressAt < ORGANIZE_PROGRESS_INTERVAL_MS && progress.stage !== "complete") return;
     lastProgressAt = now;
+    sampleMemory();
     onProgress?.(progress);
   };
   const elapsed = () => getResumedForegroundElapsed(foregroundBaseMs, activeStartedAt, Date.now());
@@ -346,7 +365,20 @@ export async function organizeLibrary({
   onUncertain?.(uncertain);
   emitProgress({ stage: "complete", completed: completedIds.size, total: prepared.length, waiting: waitingPreparation + queuedIds.size });
   signal?.removeEventListener("abort", persistPauseCheckpoint);
-  logImportEvent("library.organize.complete", { organized, uncertain: uncertain.length, queued: queuedIds.size, waitingPreparation, elapsedMs: elapsed(), jobId: job.id });
+  sampleMemory();
+  stopLongTaskObserver();
+  signal?.removeEventListener("abort", stopLongTaskObserver);
+  const elapsedMs = elapsed();
+  const stats = {
+    organized,
+    escalated: pass2Candidates.length,
+    leftOver: uncertain.length + queuedIds.size + waitingPreparation,
+    elapsedMs,
+    peakMemoryBytes,
+    longestMainThreadTaskMs,
+    pass2: { ...pass2Stats },
+  };
+  logImportEvent("library.organize.complete", { ...stats, uncertain: uncertain.length, queued: queuedIds.size, waitingPreparation, jobId: job.id });
   return {
     consentRequired: false,
     organized,
@@ -354,7 +386,8 @@ export async function organizeLibrary({
     waiting: waitingPreparation + queuedIds.size,
     queuedIds: [...queuedIds],
     jobId: job.id,
-    elapsedMs: elapsed(),
+    elapsedMs,
+    stats,
     paused: Boolean(signal?.aborted),
     busy: queuedIds.size > 0 && elapsed() >= LAST_REQUEST_START_MS,
   };
