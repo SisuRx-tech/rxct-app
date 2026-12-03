@@ -80,6 +80,13 @@ test("low-confidence and uncertain results are never cached", () => {
   ], documents, "v1", "flash");
   assert.equal(rows.length, 0);
   assert.equal(isCacheableClassification({ documentType: "lecture-notes", confidence: 84 }), false);
+  const staleLowConfidenceHit = partitionClassificationCache(
+    [{ id: "low", content_hash: hashA }],
+    [{ content_hash: hashA, cache_version: "v1", classification: { documentType: "lecture-notes", confidence: 84 } }],
+    "v1",
+  );
+  assert.equal(staleLowConfidenceHit.hits.length, 0);
+  assert.equal(staleLowConfidenceHit.misses[0].id, "low");
 });
 
 test("Pass 2 escalation bypasses a Pass 1 cache entry", () => {
