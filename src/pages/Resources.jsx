@@ -497,7 +497,8 @@ function Resources() {
     setResources(items.filter(isLibraryVisibleResource));
 
     // Resume local-only preparation from IndexedDB checkpoints after an app
-    // close. This does not classify documents or contact Gemini.    const preparationJobs = activeJobs.filter((job) => job.type === "document-preparation" && job.status === "running");
+    // close. This does not classify documents or contact Gemini.
+    const preparationJobs = activeJobs.filter((job) => job.type === "document-preparation" && job.status === "running");
     const preparationJob = preparationJobs[0] || null;
     const unpreparedIds = currentLocalItems
       .filter((item) => !getResourceSubject(item) && item.assignmentStatus !== "skipped" && !item.preparedIntelligence)
