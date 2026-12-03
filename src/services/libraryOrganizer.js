@@ -80,6 +80,7 @@ export async function organizeLibrary({
   onProgress,
   onUncertain,
   resumeJobId = null,
+  skipVisual = false,
 } = {}) {
   if (!accountId) throw new Error("A signed-in account is required.");
   const all = await getResources(accountId);
@@ -92,7 +93,7 @@ export async function organizeLibrary({
   const prepared = eligible.filter((resource) => resource.preparedIntelligence);
   const waitingPreparation = eligible.length - prepared.length;
   const visual = getVisualDocuments(prepared);
-  if (visual.length && !hasGeminiConsent(accountId)) {
+  if (visual.length && !hasGeminiConsent(accountId) && !skipVisual) {
     return { consentRequired: true, waitingPreparation, waiting: visual.length, organized: 0, uncertain: [] };
   }
 
@@ -127,7 +128,7 @@ export async function organizeLibrary({
     onProgress?.({ stage: "organizing-local", completed: completedIds.size, total: prepared.length, waiting: waitingPreparation + queued.length });
   }
 
-  const visualItems = visual.filter((item) => !completedIds.has(item.id));
+  const visualItems = skipVisual ? [] : visual.filter((item) => !completedIds.has(item.id));
   for (const chunk of chunksOf(visualItems, 10)) {
     if (signal?.aborted) throw new DOMException("Organization was paused.", "AbortError");
     const docs = chunk.map((resource) => ({
