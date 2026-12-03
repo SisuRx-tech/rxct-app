@@ -27,6 +27,7 @@ import {
   failBackgroundJob,
   getBackgroundJobs,
   updateBackgroundJob,
+  pauseBackgroundJob,
 } from "../services/backgroundJobs";
 import {
   formatConfidence,
@@ -226,6 +227,13 @@ function Resources() {
   const toastTouchStart = useRef(null);
   const [uploading, setUploading] = useState(false);
   const [organizing, setOrganizing] = useState(false);
+  const [organizeProgress, setOrganizeProgress] = useState(null);
+  const [organizeSummary, setOrganizeSummary] = useState(null);
+  const [pausedOrganizeJob, setPausedOrganizeJob] = useState(null);
+  const organizeAbortController = useRef(null);
+  const organizeJobRef = useRef(null);
+  const organizeResumeOnVisible = useRef(false);
+  const wakeLockRef = useRef(null);
   const [consentOpen, setConsentOpen] = useState(false);
   const [preparationWaiting, setPreparationWaiting] = useState(0);
   const [pendingResources, setPendingResources] = useState([]);
@@ -336,17 +344,28 @@ function Resources() {
 
   const runOrganization = useCallback(async ({ resumeJobId = null, skipVisual = false } = {}) => {
     if (!accountId || organizing) return;
+    const controller = new AbortController();
+    organizeAbortController.current = controller;
+    organizeResumeOnVisible.current = true;
     setOrganizing(true);
+    setOrganizeSummary(null);
+    setPausedOrganizeJob(null);
     try {
+      if (navigator.wakeLock?.request && document.visibilityState === "visible") {
+        wakeLockRef.current = await navigator.wakeLock.request("screen").catch(() => null);
+      }
       const consentAlreadyPrompted = readAccountStorage("rxct-visual-consent-prompted-v1", false, accountId) === true;
       const result = await organizeLibrary({
         accountId,
         profile: { level: profileLevel, semester: profileSemester },
         resumeJobId,
+        signal: controller.signal,
+        onProgress: setOrganizeProgress,
         skipVisual: skipVisual || (consentAlreadyPrompted && !hasGeminiConsent(accountId)),
       });
       if (result.consentRequired) {
         setConsentOpen(true);
+        organizeResumeOnVisible.current = false;
         return;
       }
       const updated = await getResources(accountId);
@@ -355,14 +374,67 @@ function Resources() {
         resource,
         suggestedCourseId: resource.suggestions?.[0]?.subjectId || "",
       }));
-      setPendingResources((current) => [...current, ...unresolved.filter((item) => !current.some((existing) => existing.resource.id === item.resource.id))]);
-      setPendingCourseId((current) => current || unresolved[0]?.suggestedCourseId || "");
+      setOrganizeSummary({
+        organized: Number(result.organized) || 0,
+        needYou: unresolved.length,
+        uncertain: unresolved,
+        waiting: Number(result.waiting) || 0,
+        busy: result.busy === true,
+        jobId: result.jobId,
+      });
+      setPausedOrganizeJob(null);
     } catch (error) {
-      if (error?.name !== "AbortError") notify("error", error?.message || "Library organization paused. Your saved documents are unchanged.");
+      if (error?.name === "AbortError" || controller.signal.aborted) {
+        const jobs = await getBackgroundJobs(accountId).catch(() => []);
+        const job = jobs.find((item) => item.type === "organize" && item.id === (resumeJobId || organizeJobRef.current));
+        if (job) {
+          await pauseBackgroundJob(accountId, job.id).catch(() => {});
+          setPausedOrganizeJob({ ...job, status: "paused" });
+        }
+      } else {
+        notify("error", "RxCT paused this run safely. Your documents are still in your library.");
+      }
     } finally {
+      organizeAbortController.current = null;
+      organizeJobRef.current = null;
+      organizeResumeOnVisible.current = false;
+      try { await wakeLockRef.current?.release?.(); } catch { /* ignore */ }
+      wakeLockRef.current = null;
       setOrganizing(false);
     }
   }, [accountId, organizing, notify, profileLevel, profileSemester]);
+
+  useEffect(() => {
+    if (!accountId) return undefined;
+    const pauseRun = () => {
+      if (!organizeAbortController.current) return;
+      organizeResumeOnVisible.current = true;
+      organizeAbortController.current.abort();
+      const jobId = organizeJobRef.current;
+      if (jobId) void pauseBackgroundJob(accountId, jobId).catch(() => {});
+      try { wakeLockRef.current?.release?.(); } catch { /* ignore */ }
+      wakeLockRef.current = null;
+    };
+    const onVisibility = async () => {
+      if (document.visibilityState === "hidden") {
+        pauseRun();
+        return;
+      }
+      if (document.visibilityState === "visible" && organizeAbortController.current && navigator.wakeLock?.request) {
+        wakeLockRef.current = await navigator.wakeLock.request("screen").catch(() => null);
+      }
+      if (document.visibilityState === "visible" && organizeResumeOnVisible.current && !organizeAbortController.current) {
+        organizeResumeOnVisible.current = false;
+        void runOrganization({ resumeJobId: pausedOrganizeJob?.id || null });
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", pauseRun);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", pauseRun);
+    };
+  }, [accountId, pausedOrganizeJob?.id, runOrganization]);
 
   const dismissToast = () => setToastClosing(true);
 
@@ -436,11 +508,10 @@ function Resources() {
       setPreparationWaiting(unpreparedIds.length);
     }
 
-    const organizeJob = activeJobs.find((job) => job.type === "organize" && job.status === "running");
+    const organizeJob = activeJobs.find((job) => job.type === "organize" && ["running", "paused"].includes(job.status));
     if (organizeJob) {
-      const retryAt = Date.parse(organizeJob.checkpoint?.retryAfter || "");
-      const resumeDelay = Number.isFinite(retryAt) ? Math.max(350, retryAt - Date.now()) : 350;
-      globalThis.setTimeout?.(() => runOrganization({ resumeJobId: organizeJob.id }), resumeDelay);
+      if (organizeJob.status === "running") await pauseBackgroundJob(accountId, organizeJob.id).catch(() => {});
+      setPausedOrganizeJob({ ...organizeJob, status: "paused" });
     }
     // Rehydrate the existing assignment queue after a refresh. Skipped items
     // are deliberately excluded so Skip keeps its established meaning.
@@ -1569,6 +1640,31 @@ if (controller.signal.aborted) return;
                 <i className={organizing ? "fa-solid fa-spinner fa-spin" : "fa-solid fa-wand-magic-sparkles"} />
                 {organizing ? "Organizing…" : `Organize library · ${waitingToOrganizeCount} waiting`}
               </button>
+            )}
+            {organizing && organizeProgress && (
+              <span role="status">{organizeProgress.completed || 0}/{organizeProgress.total || 0} · Organizing</span>
+            )}
+            {pausedOrganizeJob && !organizing && (
+              <button className={styles.secondaryButton} type="button" onClick={() => runOrganization({ resumeJobId: pausedOrganizeJob.id })}>
+                Organize paused: {Math.max(0, Number(pausedOrganizeJob.totalItems || 0) - Number(pausedOrganizeJob.processedItems || 0))} left · Resume
+              </button>
+            )}
+            {organizeSummary && (
+              <div role="status" className={styles.courseSuggestion}>
+                <strong>{organizeSummary.organized} organized, {organizeSummary.needYou} need you</strong>
+                {organizeSummary.busy && <small>RxCT is busy, {organizeSummary.waiting} waiting. I'll continue when you reopen.</small>}
+                {organizeSummary.needYou > 0 && (
+                  <button className={styles.secondaryButton} type="button" onClick={() => {
+                    setPendingResources(organizeSummary.uncertain);
+                    setPendingCourseId(organizeSummary.uncertain[0]?.suggestedCourseId || "");
+                  }}>Review documents</button>
+                )}
+                {organizeSummary.waiting > 0 && (
+                  <button className={styles.secondaryButton} type="button" onClick={() => runOrganization()}>
+                    Keep going
+                  </button>
+                )}
+              </div>
             )}
             <span>{preparationWaiting > 0 ? `Preparing ${preparationWaiting} in the background` : levelLabel || "Your course-aware archive"}</span>
           </div>
