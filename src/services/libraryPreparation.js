@@ -1,17 +1,4 @@
-import {
-  extractPdfText,
-  getResources,
-  saveResource,
-} from "./resourceLibrary";
-import {
-  extractDocumentContent,
-  getDocumentFormat,
-} from "./documentExtraction";
-import {
-  prepareImageForGemini,
-  renderPdfPagesForGemini,
-  selectOcrPages,
-} from "./localOcr";
+import { getResources, saveResource } from "./resourceLibrary";
 import {
   createBackgroundJob,
   updateBackgroundJob,
@@ -49,6 +36,10 @@ function waitForVisibleIdle(signal) {
       const onAbort = () => { globalThis.cancelIdleCallback?.(handle); cleanup(); reject(new DOMException("Preparation was paused.", "AbortError")); };
       const cleanup = () => signal?.removeEventListener("abort", onAbort);
       signal?.addEventListener("abort", onAbort, { once: true });
+    }).then(() => {
+      throwIfAborted(signal);
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return waitForVisibleIdle(signal);
+      return undefined;
     });
   }
   return new Promise((resolve, reject) => {
@@ -56,6 +47,10 @@ function waitForVisibleIdle(signal) {
     const onAbort = () => { clearTimeout(handle); cleanup(); reject(new DOMException("Preparation was paused.", "AbortError")); };
     const cleanup = () => signal?.removeEventListener("abort", onAbort);
     signal?.addEventListener("abort", onAbort, { once: true });
+  }).then(() => {
+    throwIfAborted(signal);
+    if (typeof document !== "undefined" && document.visibilityState !== "visible") return waitForVisibleIdle(signal);
+    return undefined;
   });
 }
 
@@ -67,9 +62,7 @@ function getPreparationConcurrency() {
 }
 
 async function prepareInWorker(resource, signal) {
-  if (typeof Worker === "undefined") {
-    return prepareOneFallback(resource, signal);
-  }
+  if (typeof Worker === "undefined") throw new Error("This browser cannot prepare documents in a background worker.");
   throwIfAborted(signal);
   const worker = new Worker(new URL("./libraryPreparation.worker.js", import.meta.url), { type: "module" });
   const id = crypto.randomUUID();
@@ -98,28 +91,6 @@ async function prepareInWorker(resource, signal) {
       finish(reject, error);
     }
   });
-}
-
-// Compatibility fallback for browsers without module Worker support.
-async function prepareOneFallback(resource, signal) {
-  const format = getDocumentFormat(resource.name);
-  const mime = String(resource.mimeType || format.mimeType || "").toLowerCase();
-  const isImage = mime.startsWith("image/") || ["png", "jpg", "jpeg", "webp"].includes(format.key);
-  if (isImage) {
-    const page = await prepareImageForGemini(resource.blob, { pageNumber: 1 });
-    return { kind: "visual", textSample: "", pages: [page], pageCount: 1, preparedAt: new Date().toISOString() };
-  }
-  if (format.key === "pdf") {
-    const extracted = await extractPdfText(resource.blob, null, { maxPages: 6, maxChars: 12_000 });
-    const selection = selectOcrPages({ text: extracted.text, sampledPages: extracted.sampledPages, pageTextLengths: extracted.pageTextLengths, pageCount: extracted.pageCount });
-    const hasUsableText = String(extracted.text || "").trim().length >= 180;
-    const pages = !hasUsableText && selection.needsFallback
-      ? await renderPdfPagesForGemini(resource.blob, null, (selection.pages?.length ? selection.pages : [1, Math.max(1, Math.ceil(extracted.pageCount / 2))]).slice(0, 2), { signal })
-      : [];
-    return { kind: pages.length ? "visual" : "text", textSample: String(extracted.text || "").slice(0, 12_000), pages: pages.slice(0, 2), pageCount: extracted.pageCount, sampledPages: extracted.sampledPages, preparedAt: new Date().toISOString() };
-  }
-  const extracted = await extractDocumentContent(resource.blob, null);
-  return { kind: "text", textSample: String(extracted.text || "").slice(0, 12_000), pages: [], pageCount: Number(extracted.pageCount) || 0, preparedAt: new Date().toISOString() };
 }
 
 async function prepareLibraryDocumentsInternal({ accountId, resourceIds = [], jobId = null, signal, onProgress } = {}) {
