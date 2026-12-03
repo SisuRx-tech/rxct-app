@@ -285,7 +285,7 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
     let extracted = batchGeminiResult?.localExtracted || (cachedVisual
       ? { text: "", pageCount: 1, sampledPages: [], pageTextLengths: {}, truncated: false, extractionStatus: "visual-cache", embeddedImages: [] }
       : format.key === "pdf"
-        ? await extractPdfText(resource.blob, fileBytes, { maxPages: 6, maxChars: 30_000 })
+        ? await extractPdfText(resource.blob, fileBytes, { maxPages: 3, maxChars: 12_000 })
         : await extractDocumentContent(resource.blob, fileBytes));
     let {
       text, pageCount, sampledPages, pageTextLengths, truncated, extractionStatus, embeddedImages,
