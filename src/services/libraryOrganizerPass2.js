@@ -133,9 +133,13 @@ export async function runLibraryPass2({
     resource.preparedIntelligence?.kind === "visual" && !resource.pass2GeminiEscalated,
   );
   const geminiResults = new Map();
+  const queuedIds = new Set();
   for (let offset = 0; offset < visualCandidates.length; offset += ORGANIZE_GEMINI_CHUNK_SIZE) {
     if (signal?.aborted) throw new DOMException("Organization was paused.", "AbortError");
-    if (requestBudgetRemaining() <= 0 || budgetRemaining() <= 0) break;
+    if (requestBudgetRemaining() <= 0 || budgetRemaining() <= 0) {
+      visualCandidates.slice(offset).forEach((item) => queuedIds.add(item.id));
+      break;
+    }
     const chunk = visualCandidates.slice(offset, offset + ORGANIZE_GEMINI_CHUNK_SIZE);
     const documents = [];
     for (const resource of chunk) {
@@ -172,12 +176,17 @@ export async function runLibraryPass2({
       });
       for (const resource of chunk) {
         const result = resultMap.get(resource.id);
-        if (!result || !["completed", "cached"].includes(result.status)) continue;
+        if (!result || !["completed", "cached"].includes(result.status)) {
+          queuedIds.add(resource.id);
+          await saveResource({ ...resource, organizationStatus: "queued", assignmentStatus: "unassigned" });
+          continue;
+        }
         geminiResults.set(resource.id, result);
       }
     } catch (error) {
       if (error?.name === "AbortError") throw error;
       logImportFailure("library.organize.pass2.gemini-queued", error, { documentCount: chunk.length });
+      chunk.forEach((item) => queuedIds.add(item.id));
       break;
     }
   }
@@ -199,7 +208,7 @@ export async function runLibraryPass2({
       promotedIds.add(resource.id);
       await onCheckpoint?.({ resource: promoted, stats, completed });
     } else {
-      await saveResource({ ...resource, visualEvidence: result.evidence || {}, pass2GeminiEscalated: true, pass2LocalAttempted: true });
+      await saveResource({ ...resource, visualEvidence: result.evidence || {}, pass2GeminiEscalated: true, pass2LocalAttempted: true, pass2Completed: true });
     }
   }
 
@@ -220,7 +229,7 @@ export async function runLibraryPass2({
       stem(candidate.name) && stem(candidate.name) === stem(resource.name),
     );
     if (!sibling || Number(resource.confidence) < SILENT_PLACEMENT_THRESHOLD - 5) continue;
-    await saveResource({
+    const promoted = {
       ...resource,
       subjectId: sibling.subjectId,
       subject: sibling.subject,
@@ -232,11 +241,13 @@ export async function runLibraryPass2({
       pass2Completed: true,
       pass2Resolution: "neighbor-corroboration",
       updatedAt: new Date().toISOString(),
-    });
+    };
+    await saveResource(promoted);
     stats.neighborResolved += 1;
     completed += 1;
     promotedIds.add(resource.id);
-    await onCheckpoint?.({ resource, stats, completed });
+    await onCheckpoint?.({ resource: promoted, stats, completed });
   }
-  const remaining = unresolved.filter((resource) => !promotedIds.has(resource.id));  return { stats, unresolved: remaining, completed };
+  const remaining = unresolved.filter((resource) => !promotedIds.has(resource.id));
+  return { stats, unresolved: remaining, completed, queuedIds: [...queuedIds] };
 }
