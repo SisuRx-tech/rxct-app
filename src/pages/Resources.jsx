@@ -184,7 +184,8 @@ const LIBRARY_SUBJECTS = [...new Map(
 function getSubjectRecognition(recognition) {
   const ranked = new Map();
   for (const candidate of recognition?.suggestions || []) {
-    const course = OAU_PHARMD_COURSES.find((item) => item.id === candidate.courseId);
+    // recognizeCourse suggestions contain a full course object; older records may only have courseId.
+    const course = candidate.course || OAU_PHARMD_COURSES.find((item) => item.id === candidate.courseId);
     const subject = getSubjectForCourse(course);
     if (!subject) continue;
     const current = ranked.get(subject.id) || { ...subject, score: 0, evidenceCount: 0 };
@@ -808,9 +809,10 @@ function Resources() {
       await saveResource(updated);
       await refresh();
       succeeded = true;
-      notify(updated.courseId ? "success" : "info", updated.courseId
-        ? `${resource.name} was analysed and organised into ${updated.course?.code || "its course"}.`
-        : `${resource.name} was re-analysed. It still needs a course assignment.`);
+      const updatedSubject = getResourceSubject(updated);
+      notify(updatedSubject ? "success" : "info", updatedSubject
+        ? `${resource.name} was analysed and organised under ${updatedSubject.name}.`
+        : `${resource.name} was re-analysed. It still needs a subject assignment.`);
     } catch (error) {
       notify("error", error.message || `Could not re-analyse ${resource.name}.`);
     } finally {
