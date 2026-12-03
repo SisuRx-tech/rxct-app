@@ -8,6 +8,7 @@ import {
   validateDocumentFile,
 } from "./resourceLibrary";
 import { validateImportBatchSize } from "./importLimits";
+import { logImportEvent, logImportFailure } from "./importDiagnostics";
 
 function throwIfAborted(signal) {
   if (signal?.aborted) throw new DOMException("The operation was cancelled.", "AbortError");
@@ -28,7 +29,10 @@ export async function importDocuments({
   loadItem = async (item) => item,
   concurrency = 2,
 }) {
+  const traceStartedAt = Date.now();
+  logImportEvent("batch.validate.start", { itemCount: items?.length || 0, concurrency });
   validateImportBatchSize(items);
+  logImportEvent("batch.validate.accepted", { itemCount: items.length });
   const prepared = Array(items.length);
   let validationIndex = 0;
   let validatedCount = 0;
@@ -40,12 +44,15 @@ export async function importDocuments({
         const item = items[index];
         try {
           throwIfAborted(signal);
+          const itemStartedAt = Date.now();
+          logImportEvent("file.validation.start", { index, sizeBytes: Number(item?.file?.size) || 0, type: item?.file?.type || "unknown" });
           const loaded = await loadItem(item, signal);
           const bytes = await validateDocumentFile(loaded.file);
           const contentHash = await hashDocumentContent(loaded.file, bytes);
           await validateEntry?.({ item: loaded, bytes, contentHash });
           // Keep only the Blob and digest; large byte buffers are released.
           prepared[index] = { item: loaded, contentHash };
+          logImportEvent("file.validation.success", { index, sizeBytes: Number(loaded?.file?.size) || 0, durationMs: Date.now() - itemStartedAt });
         } catch (error) {
           prepared[index] = { item, error };
         }
@@ -62,7 +69,7 @@ export async function importDocuments({
   );
   await Promise.all(validationWorkers);
 
-  const valid = prepared.filter((entry) => !entry.error);
+  logImportEvent("batch.validation.complete", { valid: prepared.filter((entry) => !entry.error).length, failed: prepared.filter((entry) => entry.error).length, durationMs: Date.now() - traceStartedAt });\n  const valid = prepared.filter((entry) => !entry.error);
   const duplicateByHash = await findDuplicateResources(
     accountId,
     valid.map((entry) => entry.contentHash),
@@ -141,13 +148,13 @@ export async function importDocuments({
             });
           }
         },
-      }) || new Map();
+      }) || new Map();\n      logImportEvent("batch.preflight.success", { documentCount: unique.length, contexts: batchUnderstanding instanceof Map ? batchUnderstanding.size : Object.keys(batchUnderstanding || {}).length });
     } catch (error) {
       if (error?.name === "AbortError") throw error;
       // A failed shared batch must not fan out into one provider request per
       // document. Keep originals durable and mark visual analysis for retry.
       // Readable text documents can still complete through local recognition.
-      batchUnderstanding = new Map(staged.map((resource) => [
+      logImportFailure("batch.preflight.failed", error, { documentCount: unique.length });\n      batchUnderstanding = new Map(staged.map((resource) => [
         resource.id,
         { batchError: error?.message || "Batch document analysis is temporarily unavailable." },
       ]));
@@ -168,7 +175,7 @@ export async function importDocuments({
   const processOne = async (index) => {
     const entry = unique[index];
     throwIfAborted(signal);
-    const stagedResource = staged[index];
+    const stagedResource = staged[index];\n    const documentStartedAt = Date.now();\n    logImportEvent("document.analysis.start", { documentId: stagedResource.id, index, sizeBytes: Number(entry.item?.file?.size) || 0 });
     let processedResource = null;
     try {
       const preprocessed = preprocessedResources.get(stagedResource.id) || null;
@@ -195,7 +202,7 @@ export async function importDocuments({
         signal,
         batchResult,
       );
-      const normalizedDuplicate = resource.normalizedContentHash
+      logImportEvent("document.analysis.result", { documentId: resource.id, subjectAssigned: Boolean(resource.subjectId || resource.subject), documentType: resource.documentType || "unknown", durationMs: Date.now() - documentStartedAt });\n      const normalizedDuplicate = resource.normalizedContentHash
         ? normalizedBatch.get(resource.normalizedContentHash) || await findDuplicateResourceByNormalizedHash(
           accountId,
           resource.normalizedContentHash,
@@ -265,7 +272,7 @@ export async function importDocuments({
         processingError: error?.message || "Document analysis failed; the file was saved for manual review.",
         updatedAt: new Date().toISOString(),
       };
-      await saveResources([retained]);
+      await saveResources([retained]);\n      logImportEvent("document.retained_for_recovery", { documentId: retained.id, hasProcessingError: Boolean(retained.processingError) }, "warn");
       published.push(retained);
       processed.push(retained);
       successfulImports += 1;
