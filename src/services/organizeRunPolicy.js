@@ -1,0 +1,35 @@
+export const ORGANIZE_MAX_MS = 90_000;
+export const LAST_REQUEST_START_MS = 75_000;
+export const SILENT_PLACEMENT_THRESHOLD = 85;
+export const ORGANIZE_PROGRESS_INTERVAL_MS = 250;
+export const ORGANIZE_DOCUMENT_WATCHDOG_MS = 20_000;
+export const ORGANIZE_MAX_AUTOPREP_BYTES = 80 * 1024 * 1024;
+export const ORGANIZE_PASS2_GEMINI_PAGES = 4;
+export const ORGANIZE_GEMINI_CHUNK_SIZE = 10;
+
+export function getForegroundElapsed(startedAt, pausedDuration = 0, now = Date.now()) {
+  return Math.max(0, now - startedAt - Math.max(0, pausedDuration));
+}
+
+export function canStartGeminiRequest(startedAt, pausedDuration = 0, now = Date.now()) {
+  return getForegroundElapsed(startedAt, pausedDuration, now) < LAST_REQUEST_START_MS;
+}
+
+export function hasOrganizeBudget(startedAt, pausedDuration = 0, now = Date.now()) {
+  return getForegroundElapsed(startedAt, pausedDuration, now) < ORGANIZE_MAX_MS;
+}
+
+export function rankPass2Candidates(resources = []) {
+  return [...resources].sort((a, b) => {
+    const aConfidence = Number(a.confidence) || 0;
+    const bConfidence = Number(b.confidence) || 0;
+    const aNoEvidence = aConfidence <= 0 || a.noUsableEvidence === true;
+    const bNoEvidence = bConfidence <= 0 || b.noUsableEvidence === true;
+    if (aNoEvidence !== bNoEvidence) return aNoEvidence ? 1 : -1;
+    return bConfidence - aConfidence;
+  });
+}
+
+export function canSilentlyPlace(confidence) {
+  return Number(confidence) >= SILENT_PLACEMENT_THRESHOLD;
+}
