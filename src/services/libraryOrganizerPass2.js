@@ -176,6 +176,7 @@ export async function runLibraryPass2({
         id: resource.id,
         filename: resource.name,
         contentHash: resource.contentHash,
+        passLevel: "pass2",
         existingText: resource.preparedIntelligence.textSample || "",
         pages,
         maxPages: ORGANIZE_PASS2_GEMINI_PAGES,
