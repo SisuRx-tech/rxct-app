@@ -111,7 +111,10 @@ export async function prepareLibraryDocuments({
     item.assignmentStatus !== "skipped" &&
     !item.preparedIntelligence,
   );
-  if (!pending.length) return { prepared: 0, waiting: 0, jobId };
+  if (!pending.length) {
+    if (jobId) await completeBackgroundJob(accountId, jobId, { processedItems: 0 });
+    return { prepared: 0, waiting: 0, jobId };
+  }
 
   const job = jobId
     ? { id: jobId }
