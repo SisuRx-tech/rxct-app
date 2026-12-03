@@ -56,6 +56,7 @@ import { getAllNotes } from "../services/notes";
 import { normalizeUserProfile } from "../services/userProfile";
 import { getAcademicContext } from "../services/academicContext";
 import { detectDocumentType } from "../services/recognition/documentTypeDetection";
+import { hasReliableVisualEvidence } from "../services/recognition/visualEvidence";
 import { getStudyTasks, interpretStudyIntent, saveStudyTask, completeStudyTask, deleteStudyTask } from "../services/studyBrain";
 import {
   deleteCloudResource,
@@ -459,10 +460,7 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
       || geminiResult.evidence?.isQuestionHeavy === true;
     // A structured PQ signal is itself useful classification evidence; do not
     // discard it just because the model's general confidence score is modest.
-    const visualEvidenceReliable = (
-      Number(geminiResult.confidence) >= 55
-      && (Boolean(String(geminiResult.text || "").trim()) || hasStructuredVisualEvidence)
-    ) || geminiQuestionSignal;
+    const visualEvidenceReliable = hasReliableVisualEvidence(geminiResult);
     documentFingerprint = await fingerprint(resource.blob, text);
     // Structural page markers are useful to recognition, but are not content
     // identity. Do not call sparse/image-only scans duplicates just because
@@ -785,7 +783,6 @@ function Resources() {
     const recoverableAssignments = currentLocalItems
       .filter((item) =>
         !getResourceSubject(item) &&
-        item.documentType !== "past-question" &&
         item.documentType !== "uncertain" &&
         item.assignmentStatus !== "skipped" &&
         ["awaiting-classification", "recognition-uncertain", "recognition-failed"].includes(item.recognitionStatus),
@@ -1323,14 +1320,10 @@ function Resources() {
           // classification evidence. Automatically retry those documents
           // individually with the exact same representative pages so students
           // never need to press Retry just to complete the first analysis.
-          const hasUsableVisualEvidence = (result) => Boolean(
-            String(result?.text || "").trim()
-            || (result?.evidence?.courseCodes || []).length
-            || (result?.evidence?.titles || []).length
-            || (result?.evidence?.topics || []).length
-            || (result?.evidence?.documentType && result.evidence.documentType !== "uncertain")
-            || result?.evidence?.isQuestionHeavy === true
-          );
+          // A non-empty transcript is not proof that Gemini understood the
+          // document. Only accept the batch result when it meets the same
+          // reliability rule used by final classification; otherwise run the
+          // individual request automatically (the same path used by Retry).
           let fallbackIndex = 0;
           const fallbackWorkers = Array.from(
             { length: Math.min(2, visualCandidates.length) },
@@ -1338,7 +1331,7 @@ function Resources() {
               while (fallbackIndex < visualCandidates.length) {
                 const candidate = visualCandidates[fallbackIndex++];
                 const initial = visualResults.get(candidate.id);
-                if (hasUsableVisualEvidence(initial) && initial.status !== "failed") continue;
+                if (hasReliableVisualEvidence(initial) && initial.status !== "failed") continue;
                 try {
                   logImportEvent("gemini.visual-fallback.start", { documentId: candidate.id, pageCount: candidate.pages.length }, "warn");
                   const fallback = await requestGeminiEvidence({
@@ -1351,7 +1344,7 @@ function Resources() {
                     signal,
                     onProgress: (progress) => onProgress?.({ ...progress, total: entries.length }),
                   });
-                  if (hasUsableVisualEvidence(fallback)) {
+                  if (hasReliableVisualEvidence(fallback)) {
                     visualResults.set(candidate.id, fallback);
                     logImportEvent("gemini.visual-fallback.success", { documentId: candidate.id, confidence: Number(fallback.confidence) || 0 });
                   } else {
@@ -1400,7 +1393,7 @@ function Resources() {
 
       logImportEvent("ui.importDocuments.returned", { importId, stored: batch.stored, imported: batch.imported, duplicates: batch.duplicates, failed: batch.failed });
       const newlyCoursePending = batch.resources
-        .filter((resource) => !resource.subjectId && resource.documentType !== "past-question" && resource.assignmentStatus !== "skipped")
+        .filter((resource) => !resource.subjectId && resource.assignmentStatus !== "skipped")
         .map((resource) => ({ resource, suggestedCourseId: resource.suggestions?.[0]?.subjectId || "" }));
       if (newlyCoursePending.length) {
         setPendingResources((current) => [...current, ...newlyCoursePending]);
@@ -3072,7 +3065,7 @@ function ResourceCard({ resource, onOpen, onAssign, onDelete, onReanalyse, reana
         <h4>{resource.name}</h4>
         <p>
           {resource.documentType === "past-question"
-            ? <><i className="fa-solid fa-clipboard-question" /> Past Questions</>
+            ? <><i className="fa-solid fa-clipboard-question" /> Past Questions{currentSubject ? ` · ${currentSubject.name}` : ""}</>
             : currentSubject
               ? <><i className="fa-solid fa-layer-group" /> {currentSubject.name}</>
               : "Needs a subject assignment"}
@@ -3092,8 +3085,7 @@ function ResourceCard({ resource, onOpen, onAssign, onDelete, onReanalyse, reana
             <i className="fa-solid fa-trash" /> Remove
           </button>
         </div>
-        {resource.documentType !== "past-question" && (
-          <div className={styles.assignment} ref={assignmentRef}>
+        <div className={styles.assignment} ref={assignmentRef}>
             <button className={styles.assignmentTrigger} type="button" aria-expanded={assignmentOpen} onClick={() => { setSubjectSearch(""); setAssignmentOpen(true); }}>
               <span>{currentSubject ? "Change subject" : "Assign a subject"}</span>
               <i className="fa-solid fa-chevron-down" aria-hidden="true" />
@@ -3142,8 +3134,7 @@ function ResourceCard({ resource, onOpen, onAssign, onDelete, onReanalyse, reana
                 </section>
               </div>
             )}
-          </div>
-        )}
+        </div>
       </div>
     </article>
   );
