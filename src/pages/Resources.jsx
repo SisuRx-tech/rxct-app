@@ -781,10 +781,9 @@ function Resources() {
     const recoverableAssignments = currentLocalItems
       .filter((item) =>
         !getResourceSubject(item) &&
-        item.documentType !== "uncertain" &&
         item.assignmentStatus !== "skipped" &&
-        item.documentType === "past-question" ||
-        ["awaiting-classification", "recognition-uncertain", "recognition-failed"].includes(item.recognitionStatus),
+        (item.documentType === "past-question" ||
+          ["awaiting-classification", "recognition-uncertain", "recognition-failed", "needs-assignment"].includes(item.recognitionStatus)),
       )
       .map((resource) => ({
         resource,
@@ -1000,6 +999,7 @@ function Resources() {
     if (!validFiles.length) {
       logImportEvent("file-picker.rejected", { importId, reason: "unsupported-files" }, "warn");
       endImportTrace({ importId, outcome: "rejected" });
+      setImportDiagnosticDeliveryEnabled(previousDiagnosticDelivery);
       notify("error", "Please choose supported academic documents.");
       return;
     }
@@ -1070,8 +1070,6 @@ function Resources() {
             checkpoint: { ...job.checkpoint, ...checkpoint },
             processedItems: checkpoint.processed || 0,
           }).catch(() => {});
-          // Staged and partially classified imports stay outside the visible
-          // library until the import pipeline has completed the batch.
         },
         onDuplicate: async ({ item }, duplicate) => {
           await renameDuplicateResource(accountId, duplicate, item.name);
@@ -1219,7 +1217,7 @@ function Resources() {
         ...resource,
         assignmentStatus: "skipped",
         recognitionStatus: "unresolved-skipped",
-        publicationStatus: "staged",
+        publicationStatus: "published",
         updatedAt: new Date().toISOString(),
       })));
     } catch (error) {
