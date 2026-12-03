@@ -15,12 +15,13 @@ async function withAccountGeminiLock(accountId, task) {
   const previous = GEMINI_REQUEST_LOCKS.get(key) || Promise.resolve();
   let release;
   const current = new Promise((resolve) => { release = resolve; });
-  GEMINI_REQUEST_LOCKS.set(key, previous.then(() => current));
+  const queued = previous.then(() => current);
+  GEMINI_REQUEST_LOCKS.set(key, queued);
   await previous;
   try { return await task(); }
   finally {
     release();
-    if (GEMINI_REQUEST_LOCKS.get(key) === current) GEMINI_REQUEST_LOCKS.delete(key);
+    if (GEMINI_REQUEST_LOCKS.get(key) === queued) GEMINI_REQUEST_LOCKS.delete(key);
   }
 }
 
@@ -119,7 +120,7 @@ function waitForRetry(ms, signal) {
   });
 }
 
-async function invokeBinaryBatchWithRetry(payload, signal) {
+async function invokeBinaryBatchWithRetry(payload, signal, maxRetryWaitMs = Number.POSITIVE_INFINITY) {
   let attempt = 0;
   while (true) {
     attempt += 1;
@@ -132,6 +133,11 @@ async function invokeBinaryBatchWithRetry(payload, signal) {
       const maxAttempts = getGeminiRetryMaxAttempts(code);
       if (attempt >= maxAttempts) throw error;
       const serverWait = Math.max(0, Number(error.retryAfterMs) || 10_500);
+      if (serverWait > maxRetryWaitMs) {
+        error.code = "budget_exhausted";
+        error.retryAfterMs = serverWait;
+        throw error;
+      }
       const jitter = Math.floor(Math.random() * Math.max(1, serverWait * 0.15));
       const waitMs = serverWait + jitter;
       logImportEvent("gemini.chunk.auto-retry", { attempt, maxAttempts, retryAfterMs: waitMs, code }, "warn");
@@ -186,7 +192,7 @@ export async function requestGeminiEvidence({
   return result;
 }
 
-export async function requestGeminiBatchEvidence({ accountId, documents, signal, onProgress }) {
+export async function requestGeminiBatchEvidence({ accountId, documents, signal, onProgress, maxRetryWaitMs = Number.POSITIVE_INFINITY }) {
   if (!hasGeminiConsent(accountId)) throw new Error("Visual document analysis consent is required.");
   const batchStartedAt = Date.now();
   logImportEvent("gemini.batch.start", { candidateDocuments: (documents || []).length });
@@ -265,7 +271,7 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
     };
     try {
       // Multipart binary transport avoids the ~33% base64 JSON expansion.
-      const data = await withAccountGeminiLock(accountId, () => invokeBinaryBatchWithRetry(payload, signal));
+      const data = await withAccountGeminiLock(accountId, () => invokeBinaryBatchWithRetry(payload, signal, maxRetryWaitMs));
       throwIfAborted(signal);
       if (data?.error) throw new Error(data.error);
       const returnedIds = new Set();
