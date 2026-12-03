@@ -489,45 +489,13 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
     const rankedSubjects = getSubjectRecognition(recognition);
     const bestSubject = rankedSubjects[0] || null;
     const secondSubject = rankedSubjects[1] || null;
-    const subjectIsConfident = Boolean(
-      canClassify &&
-      bestSubject &&
-      bestSubject.score >= 0.42 &&
-      (!secondSubject || bestSubject.score - secondSubject.score >= 0.04),
-    );
-    // The course recognizer already evaluates independent evidence, code/title
-    // matches, ambiguity and profile context. Trust its explicit auto decision
-    // for ordinary extracted text instead of applying a second, inconsistent
-    // threshold after collapsing course candidates into broader subjects.
-    const explicitCourseCodeMatch = Boolean(
-      recognition.best?.codeMatch
-      && !recognition.ambiguous
-      && Number(recognition.best?.score) >= 0.50
-    );
-    // Short, clean TXT/DOCX/PPTX files often contain a clear course title in
-    // the heading but too little surrounding material to satisfy the general
-    // multi-signal auto-assignment threshold. Treat an exact title/alias
-    // heading as identity evidence, while rejecting ambiguous or conflicting
-    // external course-code cases.
-    const explicitCourseTitleMatch = Boolean(
-      recognition.best
-      && !recognition.ambiguous
-      && !(recognition.externalCandidates || []).length
-      && Number(recognition.best.score) >= 0.42
-      && (
-        recognition.best.titlePhraseMatch
-        || recognition.best.aliasPhraseMatch
-        || recognition.best.headingTitleMatch
-      )
-    );
-    const locallyVerifiedSubject = canClassify && (
-      recognition.highConfidence || explicitCourseCodeMatch || explicitCourseTitleMatch
-    )
+    // Keep one calibrated decision authority. Subject assignment follows a
+    // course identity only when the recognizer has corroborated it; never
+    // bypass its ambiguity/conflict checks with a second, lower threshold.
+    const locallyVerifiedSubject = canClassify && recognition.highConfidence
       ? getSubjectForCourse(recognition.best?.course)
       : null;
-    const assignedSubject = getSubjectForCourse(learnedCourse)
-      || locallyVerifiedSubject
-      || (subjectIsConfident ? bestSubject : null);
+    const assignedSubject = getSubjectForCourse(learnedCourse) || locallyVerifiedSubject;
     // Course and document type are separate dimensions: a past question can
     // belong to a known course. A strong visual PQ signal must not be hidden
     // merely because course recognition also succeeded.
