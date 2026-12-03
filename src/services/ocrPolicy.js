@@ -17,11 +17,21 @@ export function selectOcrPages(extraction) {
     .trim().length;
   const sparsePages = sampledPages.filter((pageNumber) => Number(lengths[pageNumber] || 0) < 80);
   const sparseRatio = sampledPages.length ? sparsePages.length / sampledPages.length : 1;
-  const needsFallback = textLength < 180 || sparseRatio >= 0.4;
   const pageCount = Math.max(0, Number(extraction?.pageCount) || 0);
   const representativePages = pageCount > 0
     ? [...new Set([1, Math.max(1, Math.ceil(pageCount / 2))])]
     : (sparsePages.length ? sparsePages : sampledPages);
+  // The import preflight samples more pages than the single-document Retry
+  // path. A global sparse-page ratio can therefore hide a scanned opening or
+  // middle page when the remaining sampled pages contain selectable text.
+  // Always inspect the same first/middle pages that Gemini will receive.
+  const representativePagesSampled = representativePages.filter((pageNumber) =>
+    Object.prototype.hasOwnProperty.call(lengths, pageNumber),
+  );
+  const representativePageIsSparse = representativePagesSampled.some((pageNumber) =>
+    Number(lengths[pageNumber] || 0) < 80,
+  );
+  const needsFallback = textLength < 180 || sparseRatio >= 0.4 || representativePageIsSparse;
   return {
     needsFallback,
     pages: (needsFallback ? representativePages : []).slice(0, OCR_PAGE_LIMIT),
