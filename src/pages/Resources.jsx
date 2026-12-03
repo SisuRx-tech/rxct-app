@@ -2279,9 +2279,20 @@ if (controller.signal.aborted) return;
           <div className={styles.heroActions}>
             <button className={styles.primaryAction} type="button" onClick={openUpload} disabled={uploading}>
               <i className="fa-solid fa-cloud-arrow-up" />
-              {uploading ? "Reading documents…" : "Upload documents"}
+              {uploading ? "Saving documents…" : "Upload documents"}
             </button>
-            <span>{levelLabel || "Your course-aware archive"}</span>
+            {unorganizedResources.length > 0 && (
+              <button
+                className={styles.secondaryButton}
+                type="button"
+                onClick={() => runOrganization()}
+                disabled={organizing || !resources.some((item) => !getResourceSubject(item) && item.assignmentStatus !== "skipped" && item.preparedIntelligence)}
+              >
+                <i className={organizing ? "fa-solid fa-spinner fa-spin" : "fa-solid fa-wand-magic-sparkles"} />
+                {organizing ? "Organizing…" : `Organize library · ${unorganizedResources.length} waiting`}
+              </button>
+            )}
+            <span>{preparationWaiting > 0 ? `Preparing ${preparationWaiting} in the background` : levelLabel || "Your course-aware archive"}</span>
           </div>
                     <input
             ref={fileInput}
@@ -2527,6 +2538,32 @@ if (controller.signal.aborted) return;
               >
                 Cancel
               </button>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {consentOpen && (
+        <div className={styles.modalBackdrop}>
+          <section className={styles.modal} role="dialog" aria-modal="true" aria-labelledby="visual-consent-title">
+            <div className={styles.modalHeader}>
+              <div><span className={styles.sectionKicker}>VISUAL DOCUMENT ANALYSIS</span><h2 id="visual-consent-title">Read scanned pages?</h2></div>
+            </div>
+            <p className={styles.modalIntro}>
+              Some documents contain scans or photos instead of selectable text. With your permission, RxCT sends only up to two downscaled page images per document to Gemini for subject classification. Your original files remain on this device.
+            </p>
+            <div className={styles.modalActions}>
+              <button type="button" className={styles.secondaryButton} onClick={() => {
+                writeAccountStorage("rxct-visual-consent-prompted-v1", true, accountId);
+                setConsentOpen(false);
+                runOrganization({ skipVisual: true });
+              }}>Not now</button>
+              <button type="button" className={styles.primaryAction} onClick={() => {
+                setGeminiConsent(accountId, true);
+                writeAccountStorage("rxct-visual-consent-prompted-v1", true, accountId);
+                setConsentOpen(false);
+                runOrganization();
+              }}>Allow and organize</button>
             </div>
           </section>
         </div>
