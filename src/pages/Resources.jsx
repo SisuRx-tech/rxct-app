@@ -455,8 +455,14 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
       ocrPages: ocrResult.pages,
       ocrText: ocrResult.text,
     });
-    const visualEvidenceReliable = Number(geminiResult.confidence) >= 70
-      && (Boolean(String(geminiResult.text || "").trim()) || hasStructuredVisualEvidence);
+    const geminiQuestionSignal = geminiResult.evidence?.documentType === "past-question"
+      || geminiResult.evidence?.isQuestionHeavy === true;
+    // A structured PQ signal is itself useful classification evidence; do not
+    // discard it just because the model's general confidence score is modest.
+    const visualEvidenceReliable = (
+      Number(geminiResult.confidence) >= 55
+      && (Boolean(String(geminiResult.text || "").trim()) || hasStructuredVisualEvidence)
+    ) || geminiQuestionSignal;
     documentFingerprint = await fingerprint(resource.blob, text);
     // Structural page markers are useful to recognition, but are not content
     // identity. Do not call sparse/image-only scans duplicates just because
@@ -476,7 +482,10 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
     // Native text formats do not need OCR confidence. Their extracted text
     // (plus filename/profile evidence) is the classification source. Keep the
     // OCR gate only for sparse PDF scans and other OCR-derived evidence.
-    const isNativeTextDocument = !imageFormat && format.key !== "pdf";
+    const isNativeTextDocument = !imageFormat && (
+      format.key !== "pdf"
+      || (extractionStatus === "text" && String(text || "").trim().length >= 120)
+    );
     const canClassify = isNativeTextDocument || ocrEvidence.canAutoClassify || visualEvidenceReliable;
     const learnedCourse = learned ? OAU_PHARMD_COURSES.find((course) => course.id === learned.courseId) : null;
     const rankedSubjects = getSubjectRecognition(recognition);
@@ -492,7 +501,14 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
     // matches, ambiguity and profile context. Trust its explicit auto decision
     // for ordinary extracted text instead of applying a second, inconsistent
     // threshold after collapsing course candidates into broader subjects.
-    const locallyVerifiedSubject = canClassify && recognition.highConfidence
+    const explicitCourseCodeMatch = Boolean(
+      recognition.best?.codeMatch
+      && !recognition.ambiguous
+      && Number(recognition.best?.score) >= 0.50
+    );
+    const locallyVerifiedSubject = canClassify && (
+      recognition.highConfidence || explicitCourseCodeMatch
+    )
       ? getSubjectForCourse(recognition.best?.course)
       : null;
     const assignedSubject = getSubjectForCourse(learnedCourse)
@@ -504,10 +520,6 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
     const detectedDocumentType = canClassify
       ? detectDocumentType({ text, filename: resource.name })
       : { type: "uncertain", confidence: ocrEvidence.confidence, evidence: { reason: "low-confidence-ocr" } };
-    const geminiQuestionSignal = visualEvidenceReliable && (
-      geminiResult.evidence?.documentType === "past-question"
-      || geminiResult.evidence?.isQuestionHeavy === true
-    );
     // Subject and document type are independent: preserve past-question
     // classification even when the subject was confidently recognized.
     documentType = geminiQuestionSignal || detectedDocumentType.type === "past-question"
