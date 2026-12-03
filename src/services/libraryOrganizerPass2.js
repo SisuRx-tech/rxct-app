@@ -127,10 +127,12 @@ export async function runLibraryPass2({
         };
         await saveResource(unresolvedResource);
         unresolved.push(unresolvedResource);
+        await onCheckpoint?.({ resource: unresolvedResource, stats, completed });
       } else {
         const unresolvedResource = { ...resource, pass2LocalAttempted: true, pass2NoUsableEvidence: true };
         await saveResource(unresolvedResource);
         unresolved.push(unresolvedResource);
+        await onCheckpoint?.({ resource: unresolvedResource, stats, completed });
       }
     } catch (error) {
       if (signal?.aborted || error?.name === "AbortError") throw new DOMException("Organization was paused.", "AbortError");
@@ -138,6 +140,7 @@ export async function runLibraryPass2({
       const unresolvedResource = { ...resource, pass2LocalAttempted: true };
       await saveResource(unresolvedResource).catch(() => {});
       unresolved.push(unresolvedResource);
+      await onCheckpoint?.({ resource: unresolvedResource, stats, completed });
     } finally {
       clearTimeout(watchdog);
       signal?.removeEventListener("abort", abortLocal);
@@ -194,10 +197,13 @@ export async function runLibraryPass2({
         const result = resultMap.get(resource.id);
         if (!result || !["completed", "cached"].includes(result.status)) {
           queuedIds.add(resource.id);
-          await saveResource({ ...resource, organizationStatus: "queued", assignmentStatus: "unassigned" });
+          const queuedResource = { ...resource, organizationStatus: "queued", assignmentStatus: "unassigned" };
+          await saveResource(queuedResource);
+          await onCheckpoint?.({ resource: queuedResource, stats, completed });
           continue;
         }
         geminiResults.set(resource.id, result);
+        await onCheckpoint?.({ resource, stats, completed });
       }
     } catch (error) {
       if (error?.name === "AbortError") throw error;
@@ -224,7 +230,9 @@ export async function runLibraryPass2({
       promotedIds.add(resource.id);
       await onCheckpoint?.({ resource: promoted, stats, completed });
     } else {
-      await saveResource({ ...resource, visualEvidence: result.evidence || {}, pass2GeminiEscalated: true, pass2LocalAttempted: true, pass2Completed: true });
+      const reviewedResource = { ...resource, visualEvidence: result.evidence || {}, pass2GeminiEscalated: true, pass2LocalAttempted: true, pass2Completed: true };
+      await saveResource(reviewedResource);
+      await onCheckpoint?.({ resource: reviewedResource, stats, completed });
     }
   }
 
