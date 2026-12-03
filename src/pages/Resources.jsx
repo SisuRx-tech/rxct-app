@@ -1210,24 +1210,7 @@ function Resources() {
     notify("success", `${skippedName} remains in Unorganized. You can assign it later.`);
   };
 
-  const skipAllCourseAssignments = async () => {
-    const count = pendingResources.length;
-    try {
-      await Promise.all(pendingResources.map(({ resource }) => saveResource({
-        ...resource,
-        assignmentStatus: "skipped",
-        recognitionStatus: "unresolved-skipped",
-        publicationStatus: "published",
-        updatedAt: new Date().toISOString(),
-      })));
-    } catch (error) {
-      notify("error", error.message || "Could not skip these documents.");
-      return;
-    }
-    setPendingResources([]);
-    setPendingCourseId("");
-    notify("success", `${count} document${count === 1 ? "" : "s"} left in Unorganized. You can assign them later.`);
-  };
+
 
   const deleteResource = (resource) => setRemoveTarget(resource);
 
