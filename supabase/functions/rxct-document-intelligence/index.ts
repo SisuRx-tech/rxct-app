@@ -1,6 +1,6 @@
 import { createClient } from "npm:@supabase/supabase-js@2.118.0";
-import { assertGeminiBatchNotTruncated, GEMINI_BATCH_MAX_OUTPUT_TOKENS } from "../../../src/services/geminiBatchResponse.js";
-import { buildClassificationCacheVersion, buildClassificationCacheRows, isValidContentHash, sanitizeClassificationForCache } from "../../../src/services/documentClassificationCache.js";
+import { assertGeminiBatchNotTruncated, GEMINI_BATCH_MAX_OUTPUT_TOKENS } from "../_shared/geminiBatchResponse.js";
+import { buildClassificationCacheVersion, buildClassificationCacheRows, isValidContentHash, sanitizeClassificationForCache, isCacheableClassification } from "../_shared/documentClassificationCache.js";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -160,7 +160,8 @@ async function understandBatch(body: any, traceId: string) {
   const subjectBytes = new TextEncoder().encode(JSON.stringify(subjectCatalog));
   const subjectDigest = await crypto.subtle.digest("SHA-256", subjectBytes);
   const subjectVersion = [...new Uint8Array(subjectDigest)].map((byte) => byte.toString(16).padStart(2, "0")).join("").slice(0, 20);
-  const cacheVersion = buildClassificationCacheVersion(PROMPT_VERSION, subjectVersion);
+  const passLevel = String(body.pass_level || "pass1").toLowerCase() === "pass2" ? "pass2" : "pass1";
+  const cacheVersion = buildClassificationCacheVersion(PROMPT_VERSION, subjectVersion, passLevel);
   const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
   if (!serviceRoleKey) throw new Error("RxCT document analysis scheduler is not configured.");
   const admin = createClient(Deno.env.get("SUPABASE_URL")!, serviceRoleKey, { auth: { persistSession: false, autoRefreshToken: false } });
@@ -187,7 +188,7 @@ async function understandBatch(body: any, traceId: string) {
   const misses = documents.filter((doc: any) => {
     const hash = String(doc.content_hash || "").toLowerCase();
     const cached = cacheByHash.get(hash);
-    if (!cached) return true;
+    if (!cached || !isCacheableClassification(cached.classification || {})) return true;
     const classification = cached.classification || {};
     resultsById.set(String(doc.id), {
       id: String(doc.id),
@@ -281,6 +282,7 @@ async function understandBatch(body: any, traceId: string) {
     });
     const result = {
       id: String(item.id),
+      status: "completed",
       text: "",
       confidence: classification.confidence,
       evidence: classification,
