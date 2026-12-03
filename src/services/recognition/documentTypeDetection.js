@@ -65,9 +65,18 @@ export function detectDocumentType({ text = "", filename = "" } = {}) {
   const questionPageCount = splitPages(text).filter((page) => getQuestionCoverage(page).coverage >= 0.55).length;
   // The detector is deliberately conservative: a document must be mostly
   // substantive question content, not merely contain assessment vocabulary.
-  const strongPastQuestionEvidence = coverage.coverage >= 0.80 &&
-    coverage.questionLines >= 2 &&
-    (examStructure || coverage.questionLineRatio >= 0.80 || questionPageCount >= 2);
+  // Exam papers commonly contain a cover/header and instructions that
+  // lower the overall question ratio. Require explicit exam structure plus
+  // repeated question evidence, rather than an unrealistically high 80% ratio.
+  const strongPastQuestionEvidence = (
+    examStructure &&
+    coverage.coverage >= 0.42 &&
+    coverage.questionLines >= 3
+  ) || (
+    coverage.coverage >= 0.72 &&
+    coverage.questionLines >= 3 &&
+    (coverage.questionLineRatio >= 0.65 || questionPageCount >= 2)
+  );
 
   return {
     type: strongPastQuestionEvidence ? "past-question" : "course",
