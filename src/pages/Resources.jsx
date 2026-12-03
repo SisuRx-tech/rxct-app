@@ -1727,14 +1727,14 @@ if (controller.signal.aborted) return;
 
         {hasResources && (
           <ResourceErrorBoundary message="Organization is temporarily unavailable. Your documents remain saved.">
-            <section className={`${styles.organizePanel} ${organizing ? styles.organizePanelRunning : ""}`} aria-label="Organize your library">
-              <div className={styles.organizePanelTop}>
-                <div className={styles.organizePanelIdentity}>
-                  <div className={styles.organizePanelIcon} aria-hidden="true">
+            <section className={`${organizePanel} ${organizing ? organizePanelRunning : ""}`} aria-label="Organize your library">
+              <div className={organizePanelTop}>
+                <div className={organizePanelIdentity}>
+                  <div className={organizePanelIcon} aria-hidden="true">
                     <i className={organizing ? "fa-solid fa-arrows-rotate" : "fa-solid fa-wand-magic-sparkles"} />
                   </div>
-                  <div className={styles.organizePanelCopy}>
-                    <span className={styles.organizePanelEyebrow}>
+                  <div className={organizePanelCopy}>
+                    <span className={organizePanelEyebrow}>
                       {organizing ? "RXCT IS WORKING" : pausedOrganizeJob ? "ORGANIZATION PAUSED" : "SMART ORGANIZATION"}
                     </span>
                     <h3>
@@ -1761,32 +1761,32 @@ if (controller.signal.aborted) return;
                 </div>
 
                 {organizing ? (
-                  <button className={styles.organizeButton} type="button" disabled>
+                  <button className={organizeButton} type="button" disabled>
                     <i className="fa-solid fa-spinner fa-spin" /> Working…
                   </button>
                 ) : preparationWaiting > 0 ? (
-                  <button className={styles.organizeButton} type="button" disabled>
+                  <button className={organizeButton} type="button" disabled>
                     <i className="fa-solid fa-circle-notch fa-spin" /> Preparing…
                   </button>
                 ) : pausedOrganizeJob ? (
-                  <button className={styles.organizeButton} type="button" onClick={() => runOrganization({ resumeJobId: pausedOrganizeJob.id })}>
+                  <button className={organizeButton} type="button" onClick={() => runOrganization({ resumeJobId: pausedOrganizeJob.id })}>
                     <i className="fa-solid fa-play" /> Resume
                   </button>
                 ) : waitingToOrganizeCount > 0 ? (
-                  <button className={styles.organizeButton} type="button" onClick={() => runOrganization()}>
+                  <button className={organizeButton} type="button" onClick={() => runOrganization()}>
                     <i className="fa-solid fa-wand-magic-sparkles" /> Organize all · {waitingToOrganizeCount}
                   </button>
                 ) : (
-                  <span className={styles.organizeComplete}><i className="fa-solid fa-check" /> Up to date</span>
+                  <span className={organizeComplete}><i className="fa-solid fa-check" /> Up to date</span>
                 )}
               </div>
 
               {organizing && (
-                <div className={styles.organizeProgressBlock} role="status" aria-live="polite">
-                  <div className={styles.organizeProgressTrack} role="progressbar" aria-label="Documents organized" aria-valuemin={0} aria-valuemax={organizeProgress?.total || 100} aria-valuenow={organizeProgress?.completed || 0}>
-                    <span className={organizeProgress?.total ? "" : styles.organizeProgressIndeterminate} style={organizeProgress?.total ? { width: `${organizeProgressPercent}%` } : undefined} />
+                <div className={organizeProgressBlock} role="status" aria-live="polite">
+                  <div className={organizeProgressTrack} role="progressbar" aria-label="Documents organized" aria-valuemin={0} aria-valuemax={organizeProgress?.total || 100} aria-valuenow={organizeProgress?.completed || 0}>
+                    <span className={organizeProgress?.total ? "" : organizeProgressIndeterminate} style={organizeProgress?.total ? { width: `${organizeProgressPercent}%` } : undefined} />
                   </div>
-                  <div className={styles.organizeProgressMeta}>
+                  <div className={organizeProgressMeta}>
                     <span>{organizeProgress?.waiting ? `${organizeProgress.waiting} waiting for preparation or retry` : organizeStageLabel}</span>
                     <strong>{organizeProgress?.total ? `${organizeProgress.completed || 0} / ${organizeProgress.total}` : "Starting…"}</strong>
                   </div>
@@ -1794,21 +1794,21 @@ if (controller.signal.aborted) return;
               )}
 
               {preparationWaiting > 0 && !organizing && (
-                <div className={styles.organizePreparation} role="status">
-                  <span className={styles.organizePreparationDot} />
+                <div className={organizePreparation} role="status">
+                  <span className={organizePreparationDot} />
                   Preparing documents in the background · {preparationWaiting} left
                 </div>
               )}
 
               {organizeSummary && (
-                <div className={styles.organizeSummary} role="status">
+                <div className={organizeSummary} role="status">
                   <div>
                     <strong>{organizeSummary.organized} organized</strong>
                     <span>{organizeSummary.needYou} need your review{organizeSummary.waiting ? ` · ${organizeSummary.waiting} waiting` : ""}</span>
                     {organizeSummary.busy && <small>RxCT has saved the remaining work and will retry when capacity is available.</small>}
                     {organizeSummary.stats && <small>{organizeSummary.stats.escalated} escalated · {organizeSummary.stats.leftOver} left · {(organizeSummary.stats.elapsedMs / 1000).toFixed(1)}s</small>}
                   </div>
-                  <div className={styles.organizeSummaryActions}>
+                  <div className={organizeSummaryActions}>
                     {organizeSummary.needYou > 0 && (
                       <button type="button" onClick={() => {
                         setPendingResources(organizeSummary.uncertain);
