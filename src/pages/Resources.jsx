@@ -581,7 +581,6 @@ function Resources() {
   const [organizeProgress, setOrganizeProgress] = useState(null);
   const [consentOpen, setConsentOpen] = useState(false);
   const [preparationWaiting, setPreparationWaiting] = useState(0);
-  const [reanalyzingIds, setReanalyzingIds] = useState([]);
   const [pendingResources, setPendingResources] = useState([]);
   const [pendingCourseId, setPendingCourseId] = useState("");
   const [assigningCourse, setAssigningCourse] = useState(false);
@@ -813,62 +812,7 @@ function Resources() {
     setCourseDescriptions(descriptions);
   }, [accountId, currentCurriculumIds, profileLevel, profileSemester]);
 
-  const reanalyseResource = useCallback(async (resource) => {
-    if (!resource?.blob || !accountId) {
-      notify("error", "The original local file is unavailable for re-analysis.");
-      return;
-    }
-    if (reanalyzingIds.includes(resource.id)) return;
-    setReanalyzingIds((current) => [...current, resource.id]);
-    setUploadStatus({
-      status: "uploading",
-      stage: "analysing",
-      completed: 0,
-      total: 1,
-      activeFiles: [resource.name],
-      message: `Re-analysing ${resource.name} …`,
-    });
-    let succeeded = false;
-    try {
-      const bytes = new Uint8Array(await resource.blob.arrayBuffer());
-      const analysed = await understandImportedResource(
-        resource,
-        bytes,
-        accountId,
-        user,
-        (progress) => setUploadStatus({
-          status: "uploading",
-          stage: progress.stage || "analysing",
-          completed: progress.completed || 0,
-          total: progress.total || 1,
-          activeFiles: [resource.name],
-          message: progress.stage === "visual-analysis"
-            ? `Reading ${resource.name}…`
-            : `Preparing ${resource.name}…`,
-        }),
-      );
-      const updated = { ...analysed, processingError: null };
-      await saveResource(updated);
-      await refresh();
-      succeeded = true;
-      const updatedSubject = getResourceSubject(updated);
-      notify(updatedSubject ? "success" : "info", updatedSubject
-        ? `${resource.name} was analysed and organised under ${updatedSubject.name}.`
-        : `${resource.name} was re-analysed. It still needs a subject assignment.`);
-    } catch (error) {
-      notify("error", error.message || `Could not re-analyse ${resource.name}.`);
-    } finally {
-      setReanalyzingIds((current) => current.filter((id) => id !== resource.id));
-      setUploadStatus({
-        status: succeeded ? "success" : "error",
-        stage: "complete",
-        completed: succeeded ? 1 : 0,
-        total: 1,
-        activeFiles: [],
-        message: succeeded ? "Re-analysis finished." : "Re-analysis failed; the saved original is unchanged.",
-      });
-    }
-  }, [accountId, notify, reanalyzingIds, refresh, setUploadStatus, user]);
+
 
 
   useEffect(() => {
@@ -2769,7 +2713,7 @@ if (controller.signal.aborted) return;
   );
 }
 
-function ResourceList({ resources, emptyTitle, emptyText, onOpen, onAssign, onDelete, onReanalyse, reanalyzingIds = [] }) {
+function ResourceList({ resources, emptyTitle, emptyText, onOpen, onAssign, onDelete }) {
   if (!resources.length) {
     return (
       <div className={styles.empty}>
@@ -2788,8 +2732,6 @@ function ResourceList({ resources, emptyTitle, emptyText, onOpen, onAssign, onDe
           onOpen={onOpen}
           onAssign={onAssign}
           onDelete={onDelete}
-          onReanalyse={onReanalyse}
-          reanalyzing={reanalyzingIds.includes(resource.id)}
         />
       ))}
     </div>
@@ -3080,7 +3022,7 @@ function CourseCoverage({ courses, resources, onOpen }) {
   );
 }
 
-function ResourceCard({ resource, onOpen, onAssign, onDelete, onReanalyse, reanalyzing = false }) {
+function ResourceCard({ resource, onOpen, onAssign, onDelete }) {
   const [subjectId, setSubjectId] = useState(resource.subjectId || getResourceSubject(resource)?.id || resource.suggestions?.[0]?.subjectId || "");
   const [assignmentOpen, setAssignmentOpen] = useState(false);
   const [subjectSearch, setSubjectSearch] = useState("");
