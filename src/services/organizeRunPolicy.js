@@ -37,3 +37,12 @@ export function canSilentlyPlace(confidence) {
 export function getResumedForegroundElapsed(persistedElapsedMs = 0, resumedAt = Date.now(), now = Date.now()) {
   return Math.max(0, Number(persistedElapsedMs) || 0) + Math.max(0, now - resumedAt);
 }
+
+export function restoreOrganizeCheckpoint(checkpoint = {}, eligibleIds = []) {
+  const eligible = new Set(eligibleIds);
+  return {
+    completedIds: new Set((checkpoint.completedIds || []).filter((id) => eligible.has(id))),
+    queuedIds: new Set((checkpoint.queuedIds || []).filter((id) => eligible.has(id))),
+    foregroundElapsedMs: Math.max(0, Number(checkpoint.foregroundElapsedMs) || 0),
+  };
+}
