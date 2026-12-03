@@ -479,7 +479,6 @@ function Resources() {
       // Offline access is expected; local resources are already visible.
     }
     setResources(items.filter(isLibraryVisibleResource));
-    setCourseDescriptions(descriptions);
   }, [accountId, currentCurriculumIds, runOrganization]);
 
 
