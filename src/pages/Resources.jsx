@@ -24,6 +24,7 @@ import {
 } from "../services/resourceLibrary";
 import { hasMeaningfulDocumentText } from "../services/documentIdentity";
 import { importDocuments } from "../services/documentImport";
+import { startImportTrace, logImportEvent, logImportFailure, endImportTrace } from "../services/importDiagnostics";
 import { MAX_IMPORT_FILES } from "../services/importLimits";
 import {
   extractDocumentContent,
@@ -993,9 +994,9 @@ function Resources() {
     const files = Array.from(event.target.files || []);
     event.target.value = "";
 
-    if (!files.length || !accountId) return;
+    if (!files.length || !accountId) return;\n\n    const importId = startImportTrace({ selectedCount: files.length, totalBytes: files.reduce((sum, file) => sum + file.size, 0), source: "file-picker" });\n    logImportEvent("file-picker.selection", { importId, files: files.map((file) => ({ name: String(file.name || "").slice(0, 120), sizeBytes: file.size, mimeType: file.type || "unknown" })) });
 
-    if (files.length > MAX_IMPORT_FILES) {
+    if (files.length > MAX_IMPORT_FILES) {\n      logImportEvent("file-picker.rejected", { importId, reason: "batch-limit", selectedCount: files.length, limit: MAX_IMPORT_FILES }, "warn");\n      endImportTrace({ importId, outcome: "rejected" });
       notify("error", `You selected ${files.length} documents. RxCT allows a maximum of ${MAX_IMPORT_FILES} per import; nothing was imported.`);
       return;
     }
@@ -1003,7 +1004,7 @@ function Resources() {
     const validFiles = files.filter(isSupportedDocumentFile);
     const unsupported = files.length - validFiles.length;
 
-    if (!validFiles.length) {
+    if (!validFiles.length) {\n      logImportEvent("file-picker.rejected", { importId, reason: "unsupported-files" }, "warn");\n      endImportTrace({ importId, outcome: "rejected" });
       notify("error", "Please choose supported academic documents.");
       return;
     }
@@ -1012,7 +1013,7 @@ function Resources() {
     const controller = new AbortController();
     localImportController.current = controller;
     let job = null;
-    const importStartedAt = Date.now();
+    const importStartedAt = Date.now();\n    logImportEvent("background-job.create.start", { importId, validCount: validFiles.length });
     setUploadStatus({
       status: "uploading",
       stage: "hashing",
@@ -1243,7 +1244,7 @@ function Resources() {
           understandImportedResource(resource, pdfBytes, accountId, user, onDocumentProgress, signal, batchResult),
       });
 
-      const newlyCoursePending = batch.resources
+      logImportEvent("ui.importDocuments.returned", { importId, stored: batch.stored, imported: batch.imported, duplicates: batch.duplicates, failed: batch.failed });\n      const newlyCoursePending = batch.resources
         .filter((resource) => !resource.subjectId && resource.documentType !== "past-question" && resource.assignmentStatus !== "skipped")
         .map((resource) => ({ resource, suggestedCourseId: resource.suggestions?.[0]?.subjectId || "" }));
       if (newlyCoursePending.length) {
