@@ -149,23 +149,70 @@ async function understand(body: any) {
 
 async function understandBatch(body: any, traceId: string) {
   const startedAt = Date.now();
-  console.info("[RxCT document intelligence]", { traceId, event: "batch.start", documentCount: Array.isArray(body.documents) ? body.documents.length : 0 });
   const key = Deno.env.get("GEMINI_API_KEY") || Deno.env.get("GEMINI_API_KEYS") || Deno.env.get("GOOGLE_API_KEY") || Deno.env.get("GOOGLE_GEMINI_API_KEY");
   const model = "gemini-3.5-flash-lite";
   if (!key) throw new Error("Document analysis credentials are not configured.");
   const documents = Array.isArray(body.documents) ? body.documents.slice(0, 10) : [];
-  console.info("[RxCT document intelligence]", { traceId, event: "batch.validated", documentCount: documents.length });
   if (!documents.length) throw new Error("No documents were provided for batch analysis.");
-  let totalBytes = 0;
   const subjectCatalog = Array.isArray(body.subjects) ? body.subjects.slice(0, 120) : [];
+  const PROMPT_VERSION = "rxct-classifier-v3";
+  const subjectBytes = new TextEncoder().encode(JSON.stringify(subjectCatalog));
+  const subjectDigest = await crypto.subtle.digest("SHA-256", subjectBytes);
+  const subjectVersion = [...new Uint8Array(subjectDigest)].map((byte) => byte.toString(16).padStart(2, "0")).join("").slice(0, 20);
+  const cacheVersion = `${PROMPT_VERSION}-${subjectVersion}`;
+  const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (!serviceRoleKey) throw new Error("RxCT document analysis scheduler is not configured.");
+  const admin = createClient(Deno.env.get("SUPABASE_URL")!, serviceRoleKey, { auth: { persistSession: false, autoRefreshToken: false } });
+
+  // Classification cache lookup happens before reserving a shared Gemini slot.
+  // Only content hashes and classification metadata are stored; never images,
+  // extracted text, filenames, account IDs, or other identifying information.
+  const validHashes = [...new Set(documents
+    .map((doc: any) => String(doc.content_hash || "").toLowerCase())
+    .filter((hash: string) => /^[a-f0-9]{64}$/.test(hash)))];
+  const cacheByHash = new Map<string, any>();
+  if (validHashes.length) {
+    const { data: cachedRows, error: cacheReadError } = await admin.rpc("rxct_get_document_classification_cache", {
+      p_hashes: validHashes,
+      p_cache_version: cacheVersion,
+    });
+    if (cacheReadError) {
+      console.error("[RxCT document intelligence]", { traceId, event: "classification-cache.read-failed", message: cacheReadError.message });
+    } else {
+      for (const row of cachedRows || []) cacheByHash.set(String(row.content_hash), row);
+    }
+  }
+  const resultsById = new Map<string, any>();
+  const misses = documents.filter((doc: any) => {
+    const hash = String(doc.content_hash || "").toLowerCase();
+    const cached = cacheByHash.get(hash);
+    if (!cached) return true;
+    const classification = cached.classification || {};
+    resultsById.set(String(doc.id), {
+      id: String(doc.id),
+      text: "",
+      confidence: Math.max(0, Math.min(100, Number(classification.confidence) || 0)),
+      evidence: classification,
+      pages: Array.isArray(doc.pages) ? doc.pages.slice(0, 4).map((page: any) => ({ pageNumber: Number(page.page_number) || 1 })) : [],
+      model: cached.model || model,
+      cacheHit: true,
+    });
+    return false;
+  });
+  console.info("[RxCT document intelligence]", { traceId, event: "classification-cache.checked", requested: documents.length, hits: resultsById.size, misses: misses.length, cacheVersion });
+  if (!misses.length) {
+    return { status: "completed", model, results: [...resultsById.values()], cacheHits: resultsById.size, cacheMisses: 0 };
+  }
+
+  let totalBytes = 0;
   const parts: any[] = [{
-    text: `You are RxCT's academic document classifier for OAU pharmacy materials. Classify each supplied document independently. Do NOT transcribe pages or reproduce document text. Use only visible/extracted evidence; never invent evidence or infer a course code from profile context. The allowed subject catalog is: ${JSON.stringify(subjectCatalog)}. Return compact JSON only, with exactly one result per input id: {"results":[{"id":"exact input id","documentType":"past-question|lecture-notes|slides|textbook|handout|other|uncertain","titles":["max 3 short exact titles/headings"],"topics":["max 5 short visible topics"],"courseCodes":["only explicitly visible codes"],"subjectCandidates":[{"name":"one of the supplied subject names","confidence":0}],"isQuestionHeavy":false,"isHandwritten":false,"confidence":0,"evidence":"about 300 characters of literal identifying evidence"}]}. Subject candidates must be selected only from the supplied subject catalog; return at most 3 and use exact subject ids and names when possible. Return [] if none fits. Keep evidence brief and specific.`
+    text: `You are RxCT's academic document classifier for OAU pharmacy materials. Classify each supplied document independently. Do NOT transcribe pages or reproduce document text. Use only visible/extracted evidence; never invent evidence or infer a course code from profile context. The allowed subject catalog is: ${JSON.stringify(subjectCatalog)}. Return compact JSON only, with exactly one result per input id: {"results":[{"id":"exact input id","documentType":"past-question|lecture-notes|slides|textbook|handout|other|uncertain","titles":["max 3 short exact titles/headings"],"topics":["max 5 short visible topics"],"courseCodes":["only explicitly visible codes"],"subjectCandidates":[{"name":"one of the supplied subject names","confidence":0}],"isQuestionHeavy":false,"isHandwritten":false,"confidence":0,"evidence":"about 300 characters of literal identifying evidence"}]}. Subject candidates must be selected only from the supplied subject catalog; return at most 3 and use exact subject ids and names when possible. Return [] if none fits. Keep evidence brief and specific.`,
   }];
-  for (const doc of documents) {
+  for (const doc of misses) {
     const id = String(doc.id || "").slice(0, 100);
     if (!id) continue;
     parts.push({ text: `DOCUMENT id=${id}; filename=${String(doc.filename || "").slice(0, 255)}; extracted_text=${String(doc.existing_text || "").slice(0, 2500)}` });
-    const pages = Array.isArray(doc.pages) ? doc.pages.slice(0, 2) : [];
+    const pages = Array.isArray(doc.pages) ? doc.pages.slice(0, 4) : [];
     for (const page of pages) {
       const image = decodeImage(page.image_data);
       totalBytes += image.bytes;
@@ -173,14 +220,13 @@ async function understandBatch(body: any, traceId: string) {
       parts.push({ inline_data: { mime_type: image.mimeType, data: image.data } });
     }
   }
-  console.info("[RxCT document intelligence]", { traceId, event: "batch.images-decoded", imageBytes: totalBytes, pageCount: parts.filter((part) => Boolean(part.inline_data)).length });
-  const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-  if (!serviceRoleKey) throw new Error("RxCT document analysis scheduler is not configured.");
-  const admin = createClient(Deno.env.get("SUPABASE_URL")!, serviceRoleKey, { auth: { persistSession: false, autoRefreshToken: false } });
+
+  // Reserve only when at least one document missed the cache. The slot-gate
+  // RPC and its 10.5s/45s policy are intentionally unchanged.
   const { data: reservation, error: reservationError } = await admin.rpc("rxct_reserve_gemini_slot");
   if (reservationError || !Array.isArray(reservation) || !reservation[0]) throw new Error("RxCT could not schedule document analysis safely. Please retry shortly.");
   const waitMs = Math.max(0, Number(reservation[0].wait_ms) || 0);
-  console.info("[RxCT document intelligence]", { traceId, event: "batch.slot-reserved", accepted: reservation[0].accepted === true, waitMs });
+  console.info("[RxCT document intelligence]", { traceId, event: "batch.slot-reserved", accepted: reservation[0].accepted === true, waitMs, missCount: misses.length });
   if (reservation[0].accepted !== true) throw new DocumentIntelligenceError("The shared document-analysis queue is busy.", "busy", waitMs, 429);
   if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
@@ -197,7 +243,6 @@ async function understandBatch(body: any, traceId: string) {
   } catch {
     throw new Error("The document analysis service could not be reached. The originals remain saved locally.");
   }
-  console.info("[RxCT document intelligence]", { traceId, event: "batch.provider-response", status: response.status, durationMs: Date.now() - startedAt, model, promptDocumentCount: documents.length });
   if (!response.ok) {
     const message = String(payload?.error?.message || "Provider request failed").replace(/(?:key|token|authorization)[^,;]*/gi, "[redacted]").slice(0, 300);
     console.error("Document analysis provider rejected the batch", { status: response.status, model, message });
@@ -219,29 +264,49 @@ async function understandBatch(body: any, traceId: string) {
     console.error("[RxCT document intelligence]", { traceId, event: "batch.response-parse-failed", finishReason, responseChars: raw.length, durationMs: Date.now() - startedAt });
     throw new Error("The document analysis service returned an unreadable batch result.");
   }
-  const allowed = new Set(documents.map((doc: any) => String(doc.id)));
-  const results = parsed.results.filter((item: any) => allowed.has(String(item.id))).map((item: any) => ({
-    id: String(item.id),
-    text: "",
-    confidence: Math.max(0, Math.min(100, Number(item.confidence) || 0)),
-    evidence: {
+  const allowed = new Set(misses.map((doc: any) => String(doc.id)));
+  const cacheRows: any[] = [];
+  const missResults = parsed.results.filter((item: any) => allowed.has(String(item.id))).map((item: any) => {
+    const source = misses.find((doc: any) => String(doc.id) === String(item.id));
+    const classification = {
       documentType: String(item.documentType || "uncertain"),
       titles: Array.isArray(item.titles) ? item.titles.slice(0, 3).map((v: any) => String(v).slice(0, 100)) : [],
       topics: Array.isArray(item.topics) ? item.topics.slice(0, 5).map((v: any) => String(v).slice(0, 80)) : [],
       courseCodes: Array.isArray(item.courseCodes) ? item.courseCodes.slice(0, 5).map((v: any) => String(v).slice(0, 30)) : [],
-      subjectCandidates: Array.isArray(item.subjectCandidates) ? item.subjectCandidates.slice(0, 3) : [],
+      subjectCandidates: Array.isArray(item.subjectCandidates) ? item.subjectCandidates.slice(0, 3).map((candidate: any) => ({
+        subjectId: String(candidate.subjectId || candidate.id || "").slice(0, 100),
+        name: String(candidate.name || "").slice(0, 100),
+        confidence: Math.max(0, Math.min(100, Number(candidate.confidence) || 0)),
+      })) : [],
       isQuestionHeavy: item.isQuestionHeavy === true,
       isHandwritten: item.isHandwritten === true,
+      confidence: Math.max(0, Math.min(100, Number(item.confidence) || 0)),
       summary: String(item.evidence || "").slice(0, 300),
-    },
-    pages: Array.isArray(documents.find((doc: any) => String(doc.id) === String(item.id))?.pages)
-      ? documents.find((doc: any) => String(doc.id) === String(item.id)).pages.slice(0, 2).map((page: any) => ({ pageNumber: Number(page.page_number) || 1 }))
-      : [{ pageNumber: 1 }],
-  }));
-  console.info("[RxCT document intelligence]", { traceId, event: "batch.complete", requestedDocuments: documents.length, returnedDocuments: results.length, omittedDocuments: documents.length - results.length, durationMs: Date.now() - startedAt });
-  return { status: "completed", model, results };
+    };
+    const result = {
+      id: String(item.id),
+      text: "",
+      confidence: classification.confidence,
+      evidence: classification,
+      pages: Array.isArray(source?.pages) ? source.pages.slice(0, 4).map((page: any) => ({ pageNumber: Number(page.page_number) || 1 })) : [{ pageNumber: 1 }],
+      model,
+      cacheHit: false,
+    };
+    const hash = String(source?.content_hash || "").toLowerCase();
+    if (/^[a-f0-9]{64}$/.test(hash)) {
+      resultsById.set(result.id, result);
+      cacheRows.push({ content_hash: hash, cache_version: cacheVersion, classification, model });
+    }
+    return result;
+  });
+  if (cacheRows.length) {
+    const { error: cacheWriteError } = await admin.rpc("rxct_upsert_document_classification_cache", { p_rows: cacheRows });
+    if (cacheWriteError) console.error("[RxCT document intelligence]", { traceId, event: "classification-cache.write-failed", message: cacheWriteError.message });
+  }
+  const merged = [...resultsById.values(), ...missResults.filter((item) => !resultsById.has(item.id))];
+  console.info("[RxCT document intelligence]", { traceId, event: "batch.complete", requestedDocuments: documents.length, returnedDocuments: merged.length, cacheHits: documents.length - misses.length, cacheMisses: misses.length, durationMs: Date.now() - startedAt });
+  return { status: "completed", model, results: merged, cacheHits: documents.length - misses.length, cacheMisses: misses.length };
 }
-
 
 async function readRequestBody(req: Request) {
   const contentType = req.headers.get("content-type") || "";
