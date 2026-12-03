@@ -372,9 +372,6 @@ function Resources() {
         profile: { level: profileLevel, semester: profileSemester },
         resumeJobId,
         skipVisual: skipVisual || (consentAlreadyPrompted && !hasGeminiConsent(accountId)),
-        onProgress: (progress) => {
-          if (Number.isFinite(Number(progress?.waiting))) setPreparationWaiting(Number(progress.waiting));
-        },
       });
       if (result.consentRequired) {
         setConsentOpen(true);
@@ -388,13 +385,12 @@ function Resources() {
       }));
       setPendingResources((current) => [...current, ...unresolved.filter((item) => !current.some((existing) => existing.resource.id === item.resource.id))]);
       setPendingCourseId((current) => current || unresolved[0]?.suggestedCourseId || "");
-      setPreparationWaiting(result.waiting || 0);
     } catch (error) {
       if (error?.name !== "AbortError") notify("error", error?.message || "Library organization paused. Your saved documents are unchanged.");
     } finally {
       setOrganizing(false);
     }
-  }, [accountId, organizing, notify, profileLevel, profileSemester, startBackgroundPreparation]);
+  }, [accountId, organizing, notify, profileLevel, profileSemester]);
 
   const dismissToast = () => setToastClosing(true);
 
