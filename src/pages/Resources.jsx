@@ -455,8 +455,14 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
       ocrPages: ocrResult.pages,
       ocrText: ocrResult.text,
     });
-    const visualEvidenceReliable = Number(geminiResult.confidence) >= 70
-      && (Boolean(String(geminiResult.text || "").trim()) || hasStructuredVisualEvidence);
+    const geminiQuestionSignal = geminiResult.evidence?.documentType === "past-question"
+      || geminiResult.evidence?.isQuestionHeavy === true;
+    // A structured PQ signal is itself useful classification evidence; do not
+    // discard it just because the model's general confidence score is modest.
+    const visualEvidenceReliable = (
+      Number(geminiResult.confidence) >= 55
+      && (Boolean(String(geminiResult.text || "").trim()) || hasStructuredVisualEvidence)
+    ) || geminiQuestionSignal;
     documentFingerprint = await fingerprint(resource.blob, text);
     // Structural page markers are useful to recognition, but are not content
     // identity. Do not call sparse/image-only scans duplicates just because
@@ -476,7 +482,10 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
     // Native text formats do not need OCR confidence. Their extracted text
     // (plus filename/profile evidence) is the classification source. Keep the
     // OCR gate only for sparse PDF scans and other OCR-derived evidence.
-    const isNativeTextDocument = !imageFormat && format.key !== "pdf";
+    const isNativeTextDocument = !imageFormat && (
+      format.key !== "pdf"
+      || (extractionStatus === "text" && String(text || "").trim().length >= 120)
+    );
     const canClassify = isNativeTextDocument || ocrEvidence.canAutoClassify || visualEvidenceReliable;
     const learnedCourse = learned ? OAU_PHARMD_COURSES.find((course) => course.id === learned.courseId) : null;
     const rankedSubjects = getSubjectRecognition(recognition);
@@ -485,14 +494,21 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
     const subjectIsConfident = Boolean(
       canClassify &&
       bestSubject &&
-      bestSubject.score >= 0.62 &&
-      (!secondSubject || bestSubject.score - secondSubject.score >= 0.10),
+      bestSubject.score >= 0.56 &&
+      (!secondSubject || bestSubject.score - secondSubject.score >= 0.08),
     );
     // The course recognizer already evaluates independent evidence, code/title
     // matches, ambiguity and profile context. Trust its explicit auto decision
     // for ordinary extracted text instead of applying a second, inconsistent
     // threshold after collapsing course candidates into broader subjects.
-    const locallyVerifiedSubject = canClassify && recognition.highConfidence
+    const explicitCourseCodeMatch = Boolean(
+      recognition.best?.codeMatch
+      && !recognition.ambiguous
+      && Number(recognition.best?.score) >= 0.50
+    );
+    const locallyVerifiedSubject = canClassify && (
+      recognition.highConfidence || explicitCourseCodeMatch
+    )
       ? getSubjectForCourse(recognition.best?.course)
       : null;
     const assignedSubject = getSubjectForCourse(learnedCourse)
@@ -504,10 +520,6 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
     const detectedDocumentType = canClassify
       ? detectDocumentType({ text, filename: resource.name })
       : { type: "uncertain", confidence: ocrEvidence.confidence, evidence: { reason: "low-confidence-ocr" } };
-    const geminiQuestionSignal = visualEvidenceReliable && (
-      geminiResult.evidence?.documentType === "past-question"
-      || geminiResult.evidence?.isQuestionHeavy === true
-    );
     // Subject and document type are independent: preserve past-question
     // classification even when the subject was confidently recognized.
     documentType = geminiQuestionSignal || detectedDocumentType.type === "past-question"
@@ -1265,6 +1277,66 @@ function Resources() {
                 onProgress: (progress) => onProgress?.({ ...progress, total: entries.length }),
               })
             : new Map();
+
+          // A successful HTTP response can still contain no usable OCR or
+          // classification evidence. Automatically retry those documents
+          // individually with the exact same representative pages so students
+          // never need to press Retry just to complete the first analysis.
+          const hasUsableVisualEvidence = (result) => Boolean(
+            String(result?.text || "").trim()
+            || (result?.evidence?.courseCodes || []).length
+            || (result?.evidence?.titles || []).length
+            || (result?.evidence?.topics || []).length
+            || (result?.evidence?.documentType && result.evidence.documentType !== "uncertain")
+            || result?.evidence?.isQuestionHeavy === true
+          );
+          let fallbackIndex = 0;
+          const fallbackWorkers = Array.from(
+            { length: Math.min(2, visualCandidates.length) },
+            async () => {
+              while (fallbackIndex < visualCandidates.length) {
+                const candidate = visualCandidates[fallbackIndex++];
+                const initial = visualResults.get(candidate.id);
+                if (hasUsableVisualEvidence(initial) && initial.status !== "failed") continue;
+                try {
+                  logImportEvent("gemini.visual-fallback.start", { documentId: candidate.id, pageCount: candidate.pages.length }, "warn");
+                  const fallback = await requestGeminiEvidence({
+                    accountId,
+                    contentHash: `${candidate.contentHash}:automatic-visual-fallback`,
+                    filename: candidate.filename,
+                    pages: candidate.pages.slice(0, 2),
+                    existingText: candidate.existingText || "",
+                    profile: { level: profileLevel, semester: profileSemester },
+                    signal,
+                    onProgress: (progress) => onProgress?.({ ...progress, total: entries.length }),
+                  });
+                  if (hasUsableVisualEvidence(fallback)) {
+                    visualResults.set(candidate.id, fallback);
+                    logImportEvent("gemini.visual-fallback.success", { documentId: candidate.id, confidence: Number(fallback.confidence) || 0 });
+                  } else {
+                    visualResults.set(candidate.id, {
+                      ...fallback,
+                      status: "failed",
+                      error: "The automatic follow-up returned no readable text or classification evidence.",
+                    });
+                    logImportEvent("gemini.visual-fallback.empty", { documentId: candidate.id }, "warn");
+                  }
+                } catch (error) {
+                  if (error?.name === "AbortError") throw error;
+                  visualResults.set(candidate.id, {
+                    status: "failed",
+                    text: "",
+                    pages: [],
+                    confidence: 0,
+                    evidence: {},
+                    error: error?.message || "Automatic visual follow-up failed.",
+                  });
+                  logImportFailure("gemini.visual-fallback.failed", error, { documentId: candidate.id });
+                }
+              }
+            },
+          );
+          await Promise.all(fallbackWorkers);
           const contexts = new Map();
           for (const entry of entries) {
             const local = localContexts.get(entry.resource.id) || {};

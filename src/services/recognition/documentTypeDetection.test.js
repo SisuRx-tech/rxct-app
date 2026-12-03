@@ -30,6 +30,23 @@ test("detects theory-only examination questions", () => {
   assert.equal(result.type, "past-question");
 });
 
+test("detects repeated numbered questions without an exam heading", () => {
+  const result = detectDocumentType({
+    filename: "PCT 201 2025.pdf",
+    text: [
+      "[PDF_PAGE 1] PCT 201",
+      "1. What is the function of a disintegrant?",
+      "2. Explain the difference between wet and dry granulation?",
+      "3. Which factor affects tablet hardness?",
+      "4. Describe the evaluation of tablets?",
+      "5. State two methods of improving dissolution?",
+      "6. Why are binders added to tablet formulations?",
+    ].join("\n"),
+  });
+
+  assert.equal(result.type, "past-question");
+});
+
 test("keeps lecture notes with a few practice questions as course material", () => {
   const result = detectDocumentType({
     filename: "Introduction to Pharmacognosy notes.pdf",
