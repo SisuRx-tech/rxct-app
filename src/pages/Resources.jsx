@@ -405,7 +405,7 @@ function Resources() {
       setOrganizing(false);
       if (shouldResume) globalThis.setTimeout?.(() => runOrganization({ resumeJobId: pausedOrganizeJob?.id || resumeJobId || null }), 0);
     }
-  }, [accountId, organizing, notify, profileLevel, profileSemester]);
+  }, [accountId, organizing, notify, profileLevel, profileSemester, pausedOrganizeJob?.id]);
 
   useEffect(() => {
     if (!accountId) return undefined;
