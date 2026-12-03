@@ -725,6 +725,20 @@ function Resources() {
   const waitingToOrganizeCount = resources.filter((item) =>
     !getResourceSubject(item) && item.assignmentStatus !== "skipped",
   ).length;
+  const organizeProgressPercent = organizeProgress?.total
+    ? Math.min(100, Math.round(((Number(organizeProgress.completed) || 0) / Number(organizeProgress.total)) * 100))
+    : 0;
+  const organizeStageLabel = organizeProgress?.stage === "queued"
+    ? "Waiting for shared processing capacity"
+    : organizeProgress?.stage === "pass-2"
+      ? "Checking uncertain course matches"
+      : organizeProgress?.stage === "visual-analysis"
+        ? "Reading document pages"
+        : organizeProgress?.stage === "visual-preparing"
+          ? "Preparing visual pages"
+          : organizeProgress?.stage === "organizing-local"
+            ? "Matching document content to courses"
+            : "Organizing your documents";
   const hasResources = resources.length > 0;
   const pastQuestionResources = filteredResources.filter((item) => item.documentType === "past-question");
   const activeSubject = LIBRARY_SUBJECTS.find((subject) => subject.id === activeCourseId);
@@ -1645,52 +1659,13 @@ if (controller.signal.aborted) return;
           <span className={styles.eyebrow}>YOUR STUDY LIBRARY</span>
           <h1>{hasResources ? "Keep the useful close." : "Your library starts here."}</h1>
           <p>{hasResources ? "Upload your course materials and RxCT will help keep them organized." : "Bring your course materials together. RxCT will help arrange them by subject."}</p>
-          <ResourceErrorBoundary message="Organize is temporarily unavailable. Your documents remain saved.">
           <div className={styles.heroActions}>
             <button className={styles.primaryAction} type="button" onClick={openUpload} disabled={uploading}>
               <i className="fa-solid fa-cloud-arrow-up" />
               {uploading ? "Saving documents…" : "Upload documents"}
             </button>
-            {waitingToOrganizeCount > 0 && (
-              <button
-                className={styles.secondaryButton}
-                type="button"
-                onClick={() => runOrganization()}
-                disabled={organizing}
-              >
-                <i className={organizing ? "fa-solid fa-spinner fa-spin" : "fa-solid fa-wand-magic-sparkles"} />
-                {organizing ? "Organizing…" : `Organize all · ${waitingToOrganizeCount} waiting`}
-              </button>
-            )}
-            {organizing && organizeProgress && (
-              <span role="status">{organizeProgress.completed || 0}/{organizeProgress.total || 0} · Organizing</span>
-            )}
-            {pausedOrganizeJob && !organizing && (
-              <button className={styles.secondaryButton} type="button" onClick={() => runOrganization({ resumeJobId: pausedOrganizeJob.id })}>
-                Organize paused: {Math.max(0, Number(pausedOrganizeJob.totalItems || 0) - Number(pausedOrganizeJob.processedItems || 0))} left · Resume
-              </button>
-            )}
-            {organizeSummary && (
-              <div role="status" className={styles.courseSuggestion}>
-                <strong>{organizeSummary.organized} organized, {organizeSummary.needYou} need you</strong>
-                {organizeSummary.busy && <small>RxCT is busy, {organizeSummary.waiting} waiting. I'll continue when you reopen.</small>}
-                {organizeSummary.stats && <small>{organizeSummary.stats.escalated} escalated · {organizeSummary.stats.leftOver} left · {(organizeSummary.stats.elapsedMs / 1000).toFixed(1)}s · {organizeSummary.stats.longestMainThreadTaskMs.toFixed(0)}ms longest task{organizeSummary.stats.peakMemoryBytes ? " · " + formatBytes(organizeSummary.stats.peakMemoryBytes) + " peak memory" : ""}</small>}
-                {organizeSummary.needYou > 0 && (
-                  <button className={styles.secondaryButton} type="button" onClick={() => {
-                    setPendingResources(organizeSummary.uncertain);
-                    setPendingCourseId(organizeSummary.uncertain[0]?.suggestedCourseId || "");
-                  }}>Review documents</button>
-                )}
-                {organizeSummary.waiting > 0 && (
-                  <button className={styles.secondaryButton} type="button" onClick={() => runOrganization()}>
-                    Keep going
-                  </button>
-                )}
-              </div>
-            )}
-            <span>{preparationWaiting > 0 ? `Preparing ${preparationWaiting} in the background` : levelLabel || "Your course-aware archive"}</span>
+            <span>{levelLabel || "Your course-aware archive"}</span>
           </div>
-          </ResourceErrorBoundary>
                     <input
             ref={fileInput}
             type="file"
@@ -1749,6 +1724,106 @@ if (controller.signal.aborted) return;
             />
           </label>
         </div>
+
+        {hasResources && (
+          <ResourceErrorBoundary message="Organization is temporarily unavailable. Your documents remain saved.">
+            <section className={`${styles.organizePanel} ${organizing ? styles.organizePanelRunning : ""}`} aria-label="Organize your library">
+              <div className={styles.organizePanelTop}>
+                <div className={styles.organizePanelIdentity}>
+                  <div className={styles.organizePanelIcon} aria-hidden="true">
+                    <i className={organizing ? "fa-solid fa-arrows-rotate" : "fa-solid fa-wand-magic-sparkles"} />
+                  </div>
+                  <div className={styles.organizePanelCopy}>
+                    <span className={styles.organizePanelEyebrow}>
+                      {organizing ? "RXCT IS WORKING" : pausedOrganizeJob ? "ORGANIZATION PAUSED" : "SMART ORGANIZATION"}
+                    </span>
+                    <h3>
+                      {organizing
+                        ? "Putting your documents in the right place"
+                        : pausedOrganizeJob
+                          ? "Pick up where RxCT paused"
+                          : waitingToOrganizeCount > 0
+                            ? `${waitingToOrganizeCount} documents need a subject`
+                            : "Your library is in order"}
+                    </h3>
+                    <p>
+                      {organizing
+                        ? organizeStageLabel
+                        : preparationWaiting > 0
+                          ? `Preparing ${preparationWaiting} documents locally before organization can begin.`
+                          : pausedOrganizeJob
+                            ? "Your progress is saved on this device. Resume whenever you're ready."
+                            : waitingToOrganizeCount > 0
+                              ? "RxCT checks document content and course context, then places confident matches into your subject folders."
+                              : "New materials will appear here when they need organizing."}
+                    </p>
+                  </div>
+                </div>
+
+                {organizing ? (
+                  <button className={styles.organizeButton} type="button" disabled>
+                    <i className="fa-solid fa-spinner fa-spin" /> Working…
+                  </button>
+                ) : preparationWaiting > 0 ? (
+                  <button className={styles.organizeButton} type="button" disabled>
+                    <i className="fa-solid fa-circle-notch fa-spin" /> Preparing…
+                  </button>
+                ) : pausedOrganizeJob ? (
+                  <button className={styles.organizeButton} type="button" onClick={() => runOrganization({ resumeJobId: pausedOrganizeJob.id })}>
+                    <i className="fa-solid fa-play" /> Resume
+                  </button>
+                ) : waitingToOrganizeCount > 0 ? (
+                  <button className={styles.organizeButton} type="button" onClick={() => runOrganization()}>
+                    <i className="fa-solid fa-wand-magic-sparkles" /> Organize all · {waitingToOrganizeCount}
+                  </button>
+                ) : (
+                  <span className={styles.organizeComplete}><i className="fa-solid fa-check" /> Up to date</span>
+                )}
+              </div>
+
+              {organizing && (
+                <div className={styles.organizeProgressBlock} role="status" aria-live="polite">
+                  <div className={styles.organizeProgressTrack} role="progressbar" aria-label="Documents organized" aria-valuemin={0} aria-valuemax={organizeProgress?.total || 100} aria-valuenow={organizeProgress?.completed || 0}>
+                    <span className={organizeProgress?.total ? "" : styles.organizeProgressIndeterminate} style={organizeProgress?.total ? { width: `${organizeProgressPercent}%` } : undefined} />
+                  </div>
+                  <div className={styles.organizeProgressMeta}>
+                    <span>{organizeProgress?.waiting ? `${organizeProgress.waiting} waiting for preparation or retry` : organizeStageLabel}</span>
+                    <strong>{organizeProgress?.total ? `${organizeProgress.completed || 0} / ${organizeProgress.total}` : "Starting…"}</strong>
+                  </div>
+                </div>
+              )}
+
+              {preparationWaiting > 0 && !organizing && (
+                <div className={styles.organizePreparation} role="status">
+                  <span className={styles.organizePreparationDot} />
+                  Preparing documents in the background · {preparationWaiting} left
+                </div>
+              )}
+
+              {organizeSummary && (
+                <div className={styles.organizeSummary} role="status">
+                  <div>
+                    <strong>{organizeSummary.organized} organized</strong>
+                    <span>{organizeSummary.needYou} need your review{organizeSummary.waiting ? ` · ${organizeSummary.waiting} waiting` : ""}</span>
+                    {organizeSummary.busy && <small>RxCT has saved the remaining work and will retry when capacity is available.</small>}
+                    {organizeSummary.stats && <small>{organizeSummary.stats.escalated} escalated · {organizeSummary.stats.leftOver} left · {(organizeSummary.stats.elapsedMs / 1000).toFixed(1)}s</small>}
+                  </div>
+                  <div className={styles.organizeSummaryActions}>
+                    {organizeSummary.needYou > 0 && (
+                      <button type="button" onClick={() => {
+                        setPendingResources(organizeSummary.uncertain);
+                        setPendingCourseId(organizeSummary.uncertain[0]?.suggestedCourseId || "");
+                      }}>Review documents</button>
+                    )}
+                    {organizeSummary.waiting > 0 && (
+                      <button type="button" onClick={() => runOrganization()}>Keep going</button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </section>
+          </ResourceErrorBoundary>
+        )}
 
         <div ref={tabsRef} className={`${styles.libraryTabs} libraryTabsRoot`} role="tablist" aria-label="Library organization">
           {[
