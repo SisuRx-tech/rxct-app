@@ -5,15 +5,9 @@ import { getSelectedCourses } from "../services/courseSelection";
 import { readAccountStorage, writeAccountStorage } from "../services/accountStorage";
 import { getCoursesForProfile, OAU_PHARMD_COURSES } from "../data/oauPharmdCourses";
 import {
-  extractPdfText,
   fingerprint,
-  hashNormalizedContent,
-  buildContentSignature,
   hashPdfContent,
   renameDuplicateResource,
-  getRememberedCorrection,
-  getAdaptivePatterns,
-  recordRecognitionObservation,
   getResources,
   recoverProcessingResources,
   getCourseDescriptions,
@@ -22,26 +16,15 @@ import {
   removeResource,
   saveResource,
 } from "../services/resourceLibrary";
-import { hasMeaningfulDocumentText } from "../services/documentIdentity";
 import { importDocuments } from "../services/documentImport";
 import { prepareLibraryDocuments } from "../services/libraryPreparation";
 import { organizeLibrary } from "../services/libraryOrganizer";
 import { startImportTrace, logImportEvent, logImportFailure, endImportTrace, setImportDiagnosticDeliveryEnabled } from "../services/importDiagnostics";
 import { MAX_IMPORT_FILES } from "../services/importLimits";
 import {
-  extractDocumentContent,
-  getDocumentFormat,
   getDocumentMimeType,
   isSupportedDocumentFile,
 } from "../services/documentExtraction";
-import {
-  HANDWRITING_SUPPORT,
-  getOcrEvidencePolicy,
-  mergeReliableOcrText,
-  selectOcrPages,
-  prepareImageForGemini,
-  renderPdfPagesForGemini,
-} from "../services/localOcr";
 import {
   completeBackgroundJob,
   createBackgroundJob,
@@ -51,14 +34,11 @@ import {
 } from "../services/backgroundJobs";
 import {
   formatConfidence,
-  getRecognitionFailureSignals,
   recognizeCourse,
 } from "../services/courseRecognition";
 import { getAllNotes } from "../services/notes";
 import { normalizeUserProfile } from "../services/userProfile";
 import { getAcademicContext } from "../services/academicContext";
-import { detectDocumentType } from "../services/recognition/documentTypeDetection";
-import { hasReliableVisualEvidence } from "../services/recognition/visualEvidence";
 import { getStudyTasks, interpretStudyIntent, saveStudyTask, completeStudyTask, deleteStudyTask } from "../services/studyBrain";
 import {
   deleteCloudResource,
@@ -84,7 +64,7 @@ import {
   downloadPortableDocument,
   resolvePortableExport,
 } from "../services/portableLibrary";
-import { hasGeminiConsent, setGeminiConsent, readGeminiCache, requestGeminiEvidence, requestGeminiBatchEvidence } from "../services/geminiIntelligence";
+import { hasGeminiConsent, setGeminiConsent } from "../services/geminiIntelligence";
 import styles from "./Resources.module.css";
 import "./ResourcesOverrides.css";
 
