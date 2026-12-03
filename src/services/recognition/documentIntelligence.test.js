@@ -277,7 +277,8 @@ const conflictingTitleAndBody = rankCourseCandidates(
   [histology, organicChemistry],
 );
 assert.equal(conflictingTitleAndBody.shouldAutoAssign, false);
-\nconst histologyDocument = {
+
+const histologyDocument = {
   text: `
     Histology
     Tissue structure and microscopic tissue identification
