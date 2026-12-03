@@ -85,15 +85,12 @@ test("Pass 2 escalation bypasses a Pass 1 cache entry", () => {
   const pass1 = buildClassificationCacheVersion("prompt-v1", "subjects-v1", "pass1");
   const pass2 = buildClassificationCacheVersion("prompt-v1", "subjects-v1", "pass2");
   assert.notEqual(pass1, pass2);
-  const split = partitionClassificationCache(
-    [{ id: "escalated", content_hash: hashA }],
-    [{ content_hash: hashA, cache_version: pass1, classification: { documentType: "lecture-notes", confidence: 95 } }],
-  );
-  assert.equal(split.hits.length, 1);
-  assert.notEqual(pass1, pass2);
-  // A lookup scoped to the Pass 2 version cannot see the Pass 1 row.
-  const pass2Rows = [];
-  assert.equal(partitionClassificationCache([{ id: "escalated", content_hash: hashA }], pass2Rows).misses.length, 1);
+  const rows = [{ content_hash: hashA, cache_version: pass1, classification: { documentType: "lecture-notes", confidence: 95 } }];
+  const pass1Split = partitionClassificationCache([{ id: "doc", content_hash: hashA }], rows, pass1);
+  const pass2Split = partitionClassificationCache([{ id: "doc", content_hash: hashA }], rows, pass2);
+  assert.equal(pass1Split.hits.length, 1);
+  assert.equal(pass2Split.hits.length, 0);
+  assert.equal(pass2Split.misses.length, 1);
 });
 
 test("a confident shared classification can be served to a second user", () => {
