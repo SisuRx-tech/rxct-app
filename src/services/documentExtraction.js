@@ -1,5 +1,5 @@
 const MAX_DOCUMENT_BYTES = 50 * 1024 * 1024;
-const MAX_EXTRACTED_CHARS = 80_000;
+const MAX_EXTRACTED_CHARS = 16_000;
 
 const FORMATS = {
   pdf: { extension: ".pdf", mimeType: "application/pdf", label: "PDF" },
@@ -104,8 +104,8 @@ async function inflateRaw(bytes) {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-async function readZipEntries(bytes) {
-  const entries = new Map();
+async function readZipEntries(bytes, formatKey) {
+  const descriptors = [];
   let eocd = -1;
   for (let index = bytes.length - 22; index >= Math.max(0, bytes.length - 65_557); index -= 1) {
     if (u32(bytes, index) === 0x06054b50) { eocd = index; break; }
@@ -123,19 +123,46 @@ async function readZipEntries(bytes) {
     const commentLength = u16(bytes, cursor + 32);
     const localOffset = u32(bytes, cursor + 42);
     const name = decode(bytes.slice(cursor + 46, cursor + 46 + nameLength));
-    if (name && !name.endsWith("/")) {
-      if (u32(bytes, localOffset) !== 0x04034b50) throw new Error("The document archive contains an invalid entry.");
-      const localNameLength = u16(bytes, localOffset + 26);
-      const localExtraLength = u16(bytes, localOffset + 28);
-      const start = localOffset + 30 + localNameLength + localExtraLength;
-      const compressed = bytes.slice(start, start + compressedSize);
-      entries.set(name, method === 0 ? compressed : method === 8 ? await inflateRaw(compressed) : null);
-    }
+    if (name && !name.endsWith("/")) descriptors.push({ name, method, compressedSize, localOffset });
     cursor += 46 + nameLength + extraLength + commentLength;
+  }
+
+  // Only inflate content needed for recognition. In particular, do not
+  // decompress every embedded image or every slide in a large presentation.
+  const names = descriptors.map((entry) => entry.name);
+  const selected = new Set();
+  const chooseFirstAndMiddle = (items) => {
+    if (!items.length) return;
+    selected.add(items[0]);
+    selected.add(items[Math.floor(items.length / 2)]);
+  };
+  if (formatKey === "docx") {
+    selected.add("word/document.xml");
+    names.filter((name) => /^word\/(?:header|footer)\d+\.xml$/i.test(name)).slice(0, 2).forEach((name) => selected.add(name));
+    chooseFirstAndMiddle(names.filter((name) => /^word\/media\/[^/]+\.(?:png|jpe?g|webp|bmp)$/i.test(name)));
+  } else if (formatKey === "pptx") {
+    chooseFirstAndMiddle(names.filter((name) => /^ppt\/slides\/slide\d+\.xml$/i.test(name)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })));
+    chooseFirstAndMiddle(names.filter((name) => /^ppt\/media\/[^/]+\.(?:png|jpe?g|webp|bmp)$/i.test(name)));
+  } else if (formatKey === "xlsx") {
+    selected.add("xl/sharedStrings.xml");
+    chooseFirstAndMiddle(names.filter((name) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(name)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })));
+  } else {
+    selected.add("content.xml");
+  }
+
+  const entries = new Map();
+  for (const entry of descriptors) {
+    if (!selected.has(entry.name)) continue;
+    const { name, method, compressedSize, localOffset } = entry;
+    if (u32(bytes, localOffset) !== 0x04034b50) throw new Error("The document archive contains an invalid entry.");
+    const localNameLength = u16(bytes, localOffset + 26);
+    const localExtraLength = u16(bytes, localOffset + 28);
+    const start = localOffset + 30 + localNameLength + localExtraLength;
+    const compressed = bytes.slice(start, start + compressedSize);
+    entries.set(name, method === 0 ? compressed : method === 8 ? await inflateRaw(compressed) : null);
   }
   return entries;
 }
-
 function xmlText(xml, marker = "") {
   return `${marker}${stripXml(xml)}`.trim();
 }
@@ -188,7 +215,7 @@ export async function extractDocumentContent(file, existingBytes = null) {
   else if (format.key === "rtf") text = rtfToText(decode(bytes));
   else if (format.key === "pdf") throw new Error("PDF extraction must use the existing PDF processor.");
   else {
-    const entries = await readZipEntries(bytes);
+    const entries = await readZipEntries(bytes, format.key);
     if (format.key === "docx") text = extractDocx(entries);
     else if (format.key === "pptx") text = extractPptx(entries);
     else if (format.key === "xlsx") text = extractXlsx(entries);
