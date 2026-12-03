@@ -473,7 +473,11 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
       });
     }
     const learned = getRememberedCorrection(accountId, documentFingerprint, text);
-    const canClassify = ocrEvidence.canAutoClassify || visualEvidenceReliable;
+    // Native text formats do not need OCR confidence. Their extracted text
+    // (plus filename/profile evidence) is the classification source. Keep the
+    // OCR gate only for sparse PDF scans and other OCR-derived evidence.
+    const isNativeTextDocument = !imageFormat && format.key !== "pdf";
+    const canClassify = isNativeTextDocument || ocrEvidence.canAutoClassify || visualEvidenceReliable;
     const learnedCourse = learned ? OAU_PHARMD_COURSES.find((course) => course.id === learned.courseId) : null;
     const rankedSubjects = getSubjectRecognition(recognition);
     const bestSubject = rankedSubjects[0] || null;
