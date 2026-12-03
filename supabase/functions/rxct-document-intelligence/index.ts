@@ -124,7 +124,7 @@ async function understand(body: any) {
       throw new DocumentIntelligenceError("The document-analysis provider is rate limited.", "rate_limited", retryAfter, 429);
     }
     if ([500, 502, 503, 504].includes(response.status)) {
-      throw new DocumentIntelligenceError("The document-analysis provider is temporarily busy.", "busy", 10_500, 503);
+      throw new DocumentIntelligenceError("The document-analysis provider is temporarily busy.", "provider_error", 10_500, 503);
     }
     throw new Error(`Document analysis service error ${response.status}: ${providerMessage}`);
   }
@@ -204,7 +204,7 @@ async function understandBatch(body: any, traceId: string) {
       throw new DocumentIntelligenceError("The document-analysis provider is rate limited.", "rate_limited", retryAfter, 429);
     }
     if ([500, 502, 503, 504].includes(response.status)) {
-      throw new DocumentIntelligenceError("The document-analysis provider is temporarily busy.", "busy", 10_500, 503);
+      throw new DocumentIntelligenceError("The document-analysis provider is temporarily busy.", "provider_error", 10_500, 503);
     }
     throw new Error(`Document analysis service error ${response.status}. Please retry shortly; your original remains saved locally.`);
   }
