@@ -346,6 +346,7 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
             // no verbatim transcript. Turn only the returned evidence into a
             // compact recognition hint; do not discard the classification.
             const evidence = geminiResult.evidence || {};
+            const priorTranscript = String(geminiResult.text || "").trim();
             const hints = [
               ...(evidence.courseCodes || []),
               ...(evidence.titles || []),
@@ -356,10 +357,8 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
             // Always feed structured model evidence into the same recognizer,
             // even when Gemini also returned a partial transcript.
             if (hints.length) {
-              geminiResult.text = [String(geminiResult.text || "").trim(), ...hints]
-                .filter(Boolean)
-                .join("\n");
-              geminiResult.evidenceOnly = !String(geminiResult.text || "").trim();
+              geminiResult.text = [priorTranscript, ...hints].filter(Boolean).join("\n");
+              geminiResult.evidenceOnly = !priorTranscript;
             }
             visualPages = (batchGeminiResult.visualResult.pages || [{ pageNumber: 1 }]).map(({ pageNumber }) => ({ pageNumber }));
           } else if (format.key === "pdf") {
@@ -1320,7 +1319,7 @@ function Resources() {
                       if (error?.name === "AbortError") throw error;
                       const busy = /busy with other RxCT requests|could not schedule document analysis safely/i.test(String(error?.message || ""));
                       if (!busy || attempt > 0) throw error;
-                      const advertisedWait = Number(String(error.message).match(/about (\\d+) seconds/i)?.[1]) || 2;
+                      const advertisedWait = Number(String(error.message).match(/about (\d+) seconds/i)?.[1]) || 2;
                       const waitMs = Math.min(15_000, Math.max(1_000, advertisedWait * 1_000 + 350));
                       logImportEvent("gemini.visual-fallback.slot-wait", { documentId: candidate.id, waitMs }, "warn");
                       await new Promise((resolve) => setTimeout(resolve, waitMs));
