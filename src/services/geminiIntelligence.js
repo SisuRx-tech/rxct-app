@@ -77,8 +77,46 @@ async function invokeBinaryBatch(payload, signal) {
   });
   const data = await response.json().catch(() => ({}));
   logImportEvent("gemini.transport.response", { status: response.status, durationMs: Date.now() - requestStartedAt, returnedDocuments: Array.isArray(data?.results) ? data.results.length : 0, traceId: data?.traceId || undefined });
-  if (!response.ok) throw new Error(data?.error || `Batch document analysis failed (${response.status}).`);
+  if (!response.ok) {
+    const error = new Error(data?.error || `Batch document analysis failed (${response.status}).`);
+    error.code = String(data?.code || (response.status === 429 ? "busy" : "request_failed"));
+    error.retryAfterMs = Math.max(0, Number(data?.retryAfterMs) || Number(response.headers.get("Retry-After")) * 1000 || 0);
+    throw error;
+  }
   return data;
+}
+
+function waitForRetry(ms, signal) {
+  throwIfAborted(signal);
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      signal?.removeEventListener("abort", abort);
+      resolve();
+    }, Math.max(0, ms));
+    function abort() {
+      clearTimeout(timeout);
+      signal?.removeEventListener("abort", abort);
+      reject(new DOMException("The document intelligence request was cancelled.", "AbortError"));
+    }
+    signal?.addEventListener("abort", abort, { once: true });
+  });
+}
+
+async function invokeBinaryBatchWithRetry(payload, signal) {
+  const maxAttempts = 4;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    throwIfAborted(signal);
+    try {
+      return await invokeBinaryBatch(payload, signal);
+    } catch (error) {
+      if (error?.name === "AbortError") throw error;
+      if (!["busy", "rate_limited"].includes(String(error?.code || "")) || attempt === maxAttempts) throw error;
+      const waitMs = Math.max(0, Number(error.retryAfterMs) || 10_500) + Math.floor(Math.random() * 1200) + 250;
+      logImportEvent("gemini.chunk.auto-retry", { attempt, maxAttempts, retryAfterMs: waitMs, code: error.code }, "warn");
+      await waitForRetry(waitMs, signal);
+    }
+  }
+  throw new Error("The document analysis queue could not be completed.");
 }
 
 export async function requestGeminiEvidence({
@@ -172,7 +210,7 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
     // Keep model output bounded: a single 20-document response can be
     // truncated even when the image payload fits. Small independent chunks
     // let every document receive its own result and isolate failures.
-    if (currentChunk.length >= 5 || (currentChunk.length && currentBytes + pageBytes > MAX_BATCH_IMAGE_BYTES)) {
+    if (currentChunk.length >= 10 || (currentChunk.length && currentBytes + pageBytes > MAX_BATCH_IMAGE_BYTES)) {
       chunks.push(currentChunk);
       currentChunk = [];
       currentBytes = 0;
@@ -204,7 +242,7 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
     };
     try {
       // Multipart binary transport avoids the ~33% base64 JSON expansion.
-      const data = await invokeBinaryBatch(payload, signal);
+      const data = await invokeBinaryBatchWithRetry(payload, signal);
       throwIfAborted(signal);
       if (data?.error) throw new Error(data.error);
       const returnedIds = new Set();
@@ -246,12 +284,11 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
     } catch (error) {
       if (error?.name === "AbortError") throw error;
       const firstMessage = String(error?.message || "");
-      const retryable = /could not be reached|temporarily busy|network|fetch failed|failed to fetch|gateway|internal server/i.test(firstMessage)
-        && !/rate.?limit|429|quota|scheduler|slot|busy with other requests/i.test(firstMessage);
+      const retryable = false;
       if (retryable) {
         logImportEvent("gemini.chunk.retry", { chunkIndex, chunkCount: chunks.length, documentCount: chunk.length, reason: firstMessage.slice(0, 160) }, "warn");
         try {
-          const retryData = await invokeBinaryBatch(payload, signal);
+          const retryData = await invokeBinaryBatchWithRetry(payload, signal);
           const retryReturnedIds = new Set();
           for (const item of retryData?.results || []) {
             const source = chunk.find((doc) => doc.id === item.id);
@@ -282,15 +319,17 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
           if (retryError?.name === "AbortError") throw retryError;
           logImportFailure("gemini.chunk.retry-failed", retryError, { chunkIndex, chunkCount: chunks.length, documentCount: chunk.length });
           for (const doc of chunk) results.set(doc.id, {
-            status: "failed", text: "", pages: [], confidence: 0, evidence: {},
-            error: retryError?.message || firstMessage || "Visual analysis failed after an automatic retry.",
+            status: "queued", text: "", pages: [], confidence: 0, evidence: {},
+            retryAfterMs: Math.max(10_500, Number(retryError?.retryAfterMs) || 30_000),
+            error: retryError?.message || firstMessage || "Visual analysis is queued for background processing.",
           });
         }
       } else {
         logImportFailure("gemini.chunk.failed", error, { chunkIndex, chunkCount: chunks.length, documentCount: chunk.length });
         for (const doc of chunk) results.set(doc.id, {
-          status: "failed", text: "", pages: [], confidence: 0, evidence: {},
-          error: firstMessage || "Visual analysis failed for this document.",
+          status: "queued", text: "", pages: [], confidence: 0, evidence: {},
+          retryAfterMs: Math.max(10_500, Number(error?.retryAfterMs) || 30_000),
+          error: firstMessage || "Visual analysis is queued for background processing.",
         });
       }
     }
