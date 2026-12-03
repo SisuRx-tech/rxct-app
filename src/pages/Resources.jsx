@@ -257,311 +257,6 @@ function buildImportedResource(item, contentHash, accountId, status = "processin
   };
 }
 
-async function understandImportedResource(resource, fileBytes, accountId, user = null, onProgress = null, signal = null, batchGeminiResult = null) {
-  if (resource.portableIntelligence?.text && resource.portableIntelligence.pageCount) {
-    const intelligence = resource.portableIntelligence;
-    const normalizedContentHash = await hashNormalizedContent(intelligence.text);
-    return {
-      ...resource,
-      ...intelligence,
-      id: resource.id,
-      accountId: resource.accountId,
-      blob: resource.blob,
-      contentHash: resource.contentHash,
-      source: resource.source,
-      portableIntelligence: null,
-      normalizedContentHash,
-      contentSignature: buildContentSignature(intelligence.text),
-      recognitionStatus: intelligence.recognitionStatus || "restored",
-      assignmentStatus: intelligence.assignmentStatus || "unassigned",
-      updatedAt: new Date().toISOString(),
-    };
-  }
-  let documentFingerprint = resource.fingerprint;
-  try {
-    const format = getDocumentFormat(resource.name);
-    const earlyMime = String(resource.mimeType || format.mimeType || "").toLowerCase();
-    const isRasterImage = ["png", "jpg", "jpeg", "webp"].includes(format.key) || earlyMime.startsWith("image/");
-    // A cached visual classification means raster files need no second read
-    // or ZIP/PDF parsing pass during per-document finalization.
-    const cachedVisual = batchGeminiResult?.visualResult && isRasterImage;
-    let extracted = batchGeminiResult?.localExtracted || (cachedVisual
-      ? { text: "", pageCount: 1, sampledPages: [], pageTextLengths: {}, truncated: false, extractionStatus: "visual-cache", embeddedImages: [] }
-      : format.key === "pdf"
-        ? await extractPdfText(resource.blob, fileBytes, { maxPages: 3, maxChars: 12_000 })
-        : await extractDocumentContent(resource.blob, fileBytes));
-    let {
-      text, pageCount, sampledPages, pageTextLengths, truncated, extractionStatus, embeddedImages,
-    } = extracted;
-    let documentType = null;
-    const academic = getAcademicContext(user);
-    const profileLevel = Number(String(academic.level || academic.part || "").match(/\d+/)?.[0]) || null;
-    const profileSemester = /first|harmattan/i.test(academic.semester || "")
-      ? "harmattan"
-      : /second|rain/i.test(academic.semester || "") ? "rain" : "";
-    const recognitionOptions = {
-      accountId,
-      filename: resource.name,
-      profileLevel,
-      profileSemester,
-    };
-    let recognition = recognizeCourse(text, OAU_PHARMD_COURSES, getAdaptivePatterns(accountId), recognitionOptions);
-    // Text-based PDFs use the bounded local text pass only. Visual analysis
-    // is reserved for pages that the text-density check identifies as scans.
-    const extractedTextBeforeOcr = text;
-    let ocrResult = {
-      status: "not-needed",
-      confidence: 0,
-      pages: [],
-      text: "",
-      uncertainText: "",
-      handwriting: HANDWRITING_SUPPORT,
-    };
-    let geminiResult = { status: "not-needed", text: "", pages: [], confidence: 0, evidence: {} };
-    const mimeType = String(resource.mimeType || format.mimeType || "").toLowerCase();
-    const imageFormat = ["png", "jpg", "jpeg", "webp"].includes(format.key)
-      || mimeType.startsWith("image/");
-    const officeVisualFallback = Boolean(
-      embeddedImages?.length && String(text || "").trim().length < 180
-    );
-    const ocrSelection = format.key === "pdf"
-      ? selectOcrPages({ text, sampledPages, pageTextLengths, pageCount })
-      : { needsFallback: imageFormat || officeVisualFallback, pages: [] };
-    const requiresVisualReading = imageFormat || officeVisualFallback
-      || (format.key === "pdf" && ocrSelection.needsFallback);
-
-    // No local OCR pass for scans, photos, screenshots, JPEGs or embedded
-    // images. Prepare visual pages for the external analysis service instead.
-    let hasStructuredVisualEvidence = false;
-    if (requiresVisualReading && batchGeminiResult?.batchError) {
-      throw new Error("Visual analysis is temporarily unavailable. Your original is saved locally; retry later. " + batchGeminiResult.batchError);
-    }
-    if (requiresVisualReading) {
-      if (!hasGeminiConsent(accountId)) {
-        throw new Error("Visual document analysis is required for scanned documents. Enable “Allow visual document analysis” in Settings, then retry this document.");
-      } else {
-        try {
-          let visualPages = [];
-          if (batchGeminiResult?.visualResult) {
-            geminiResult = { ...batchGeminiResult.visualResult };
-            // Some useful classifier responses contain structured evidence but
-            // no verbatim transcript. Turn only the returned evidence into a
-            // compact recognition hint; do not discard the classification.
-            const evidence = geminiResult.evidence || {};
-            const priorTranscript = String(geminiResult.text || "").trim();
-            const hints = [
-              ...(evidence.courseCodes || []),
-              ...(evidence.titles || []),
-              ...(evidence.topics || []),
-              evidence.documentType && evidence.documentType !== "uncertain" ? evidence.documentType : "",
-              evidence.isQuestionHeavy === true ? "question-heavy past-question material" : "",
-            ].filter(Boolean);
-            // Always feed structured model evidence into the same recognizer,
-            // even when Gemini also returned a partial transcript.
-            if (hints.length) {
-              geminiResult.text = [priorTranscript, ...hints].filter(Boolean).join("\n");
-              geminiResult.evidenceOnly = !priorTranscript;
-            }
-            visualPages = (batchGeminiResult.visualResult.pages || [{ pageNumber: 1 }]).map(({ pageNumber }) => ({ pageNumber }));
-          } else if (format.key === "pdf") {
-            // Retry path uses only the first and middle page, matching
-            // the normal batch path. Never render the entire PDF for classification.
-            const pageNumbers = [...new Set([
-              1,
-              Math.max(1, Math.ceil(Math.max(1, pageCount) / 2)),
-            ])];
-            const batchPages = await renderPdfPagesForGemini(
-              resource.blob,
-              fileBytes,
-              pageNumbers.slice(0, 2),
-              { signal, onProgress },
-            );
-            if (!batchPages.length) throw new Error("RxCT could not render representative PDF pages for visual analysis.");
-            geminiResult = await requestGeminiEvidence({
-              accountId,
-              contentHash: `${resource.contentHash}:visual-pages:${pageNumbers.join("-")}`,
-              filename: resource.name,
-              pages: batchPages.slice(0, 2),
-              existingText: text,
-              profile: { level: profileLevel, semester: profileSemester },
-              signal,
-              onProgress,
-            });
-            visualPages.push(...batchPages.map(({ pageNumber }) => ({ pageNumber })));
-          } else {
-            if (imageFormat) {
-              visualPages = [await prepareImageForGemini(resource.blob, { pageNumber: 1 })];
-            } else {
-              const candidates = (embeddedImages || []).slice(0, 3);
-              for (let index = 0; index < candidates.length; index += 1) {
-                const image = candidates[index];
-                visualPages.push(await prepareImageForGemini(
-                  new Blob([image.data], { type: image.mimeType || "image/png" }),
-                  { pageNumber: image.name || index + 1 },
-                ));
-              }
-            }
-            if (visualPages.length) {
-              onProgress?.({ stage: "visual-analysis", completed: 0, total: visualPages.length });
-              geminiResult = await requestGeminiEvidence({
-                accountId,
-                contentHash: resource.contentHash,
-                filename: resource.name,
-                pages: visualPages,
-                existingText: text,
-                profile: { level: profileLevel, semester: profileSemester },
-                signal,
-                onProgress,
-              });
-            }
-          }
-          const visualEvidence = geminiResult.evidence || {};
-          hasStructuredVisualEvidence = Boolean(
-            (visualEvidence.courseCodes || []).length
-            || (visualEvidence.titles || []).length
-            || (visualEvidence.topics || []).length
-            || (visualEvidence.documentType && visualEvidence.documentType !== "uncertain")
-            || visualEvidence.isQuestionHeavy === true
-          );
-          if (visualPages.length) {
-            if (geminiResult.text) {
-              text = mergeReliableOcrText(text, geminiResult.text);
-              extractionStatus = `${extractionStatus}+visual-analysis`;
-              recognition = recognizeCourse(text, OAU_PHARMD_COURSES, getAdaptivePatterns(accountId), recognitionOptions);
-            }
-            ocrResult = {
-              ...ocrResult,
-              status: geminiResult.status === "completed" || geminiResult.status === "cached"
-                ? "delegated-to-visual-analysis"
-                : geminiResult.status,
-              pages: visualPages.map(({ pageNumber }) => ({ pageNumber })),
-            };
-          } else {
-            throw new Error("RxCT could not render any pages from this scanned document for visual analysis. The original file is saved; retry after updating the app.");
-          }
-          if (!String(geminiResult.text || "").trim() && !hasStructuredVisualEvidence) {
-            throw new Error("Visual analysis returned neither readable text nor usable classification evidence. The original file is saved; retry the analysis.");
-          }
-        } catch (visualError) {
-          if (visualError?.name === "AbortError") throw visualError;
-          geminiResult = {
-            ...geminiResult,
-            status: "failed",
-            error: visualError.message || "Visual analysis could not process these pages.",
-          };
-          ocrResult.status = "gemini-failed";
-          ocrResult.error = geminiResult.error;
-          // Preserve the failure instead of silently treating a failed scan as analysed.
-          throw visualError;
-        }
-      }
-    }
-    const ocrEvidence = getOcrEvidencePolicy({
-      existingText: extractedTextBeforeOcr,
-      ocrPages: ocrResult.pages,
-      ocrText: ocrResult.text,
-    });
-    const geminiQuestionSignal = geminiResult.evidence?.documentType === "past-question"
-      || geminiResult.evidence?.isQuestionHeavy === true;
-    // A structured PQ signal is itself useful classification evidence; do not
-    // discard it just because the model's general confidence score is modest.
-    const visualEvidenceReliable = hasReliableVisualEvidence(geminiResult);
-    documentFingerprint = await fingerprint(resource.blob, text);
-    // Structural page markers are useful to recognition, but are not content
-    // identity. Do not call sparse/image-only scans duplicates just because
-    // they have the same number of empty PDF page slots.
-    const normalizedContentHash = hasMeaningfulDocumentText(text)
-      ? await hashNormalizedContent(text)
-      : "";
-    if (!recognition.highConfidence) {
-      recordRecognitionObservation(accountId, {
-        fingerprint: documentFingerprint,
-        failureSignals: getRecognitionFailureSignals(text, recognition),
-        confidence: recognition.confidence,
-        candidateCourseId: recognition.best?.course?.id || null,
-      });
-    }
-    const learned = getRememberedCorrection(accountId, documentFingerprint, text);
-    // Native text formats do not need OCR confidence. Their extracted text
-    // (plus filename/profile evidence) is the classification source. Keep the
-    // OCR gate only for sparse PDF scans and other OCR-derived evidence.
-    const isNativeTextDocument = !imageFormat && (
-      format.key !== "pdf"
-      || (extractionStatus === "text" && String(text || "").trim().length >= 120)
-    );
-    const canClassify = isNativeTextDocument || ocrEvidence.canAutoClassify || visualEvidenceReliable;
-    const learnedCourse = learned ? OAU_PHARMD_COURSES.find((course) => course.id === learned.courseId) : null;
-    // Keep one calibrated decision authority. Subject assignment follows a
-    // course identity only when the recognizer has corroborated it; never
-    // bypass its ambiguity/conflict checks with a second, lower threshold.
-    const locallyVerifiedSubject = canClassify && recognition.highConfidence
-      ? getSubjectForCourse(recognition.best?.course)
-      : null;
-    const assignedSubject = getSubjectForCourse(learnedCourse) || locallyVerifiedSubject;
-    // Course and document type are separate dimensions: a past question can
-    // belong to a known course. A strong visual PQ signal must not be hidden
-    // merely because course recognition also succeeded.
-    const detectedDocumentType = canClassify
-      ? detectDocumentType({ text, filename: resource.name })
-      : { type: "uncertain", confidence: ocrEvidence.confidence, evidence: { reason: "low-confidence-ocr" } };
-    // Subject and document type are independent: preserve past-question
-    // classification even when the subject was confidently recognized.
-    documentType = geminiQuestionSignal || detectedDocumentType.type === "past-question"
-      ? {
-        type: "past-question",
-        confidence: geminiQuestionSignal ? geminiResult.confidence : detectedDocumentType.confidence,
-        evidence: geminiQuestionSignal
-          ? { reason: "visual-question-signal" }
-          : detectedDocumentType.evidence,
-      }
-      : assignedSubject
-        ? { type: "course", confidence: recognition.confidence, evidence: { reason: "confident-subject-recognition" } }
-        : detectedDocumentType;
-    return {
-      ...resource,
-      fingerprint: documentFingerprint,
-      normalizedContentHash,
-      contentSignature: buildContentSignature(text),
-      text,
-      pageCount,
-      courseId: null,
-      course: null,
-      subjectId: assignedSubject?.id || null,
-      subject: assignedSubject?.name || null,
-      assignmentStatus: assignedSubject ? "auto" : "unassigned",
-      recognitionStatus: getDocumentUnderstandingStatus(recognition, assignedSubject),
-      documentType: documentType.type === "unsupported" ? null : documentType.type,
-      documentTypeVersion: documentType.type === "unsupported" ? null : 3,
-      documentTypeConfidence: documentType.confidence,
-      documentTypeEvidence: documentType.evidence,
-      publicationStatus: assignedSubject ? "published" : "staged",
-      confidence: learned ? Math.round(learned.confidence * 100) : recognition.confidence,
-      extraction: {
-        sampledPages,
-        pageTextLengths,
-        truncated,
-        status: extractionStatus,
-        textLength: text.length,
-        ocr: ocrResult,
-        ocrEvidence,
-        gemini: geminiResult,
-      },
-      suggestions: rankedSubjects.map((subject) => ({
-        subjectId: subject.id,
-        subject: subject.name,
-        score: subject.score,
-        suggestionStrength: subject.score >= 0.62 ? "strong" : "moderate",
-      })),
-      updatedAt: new Date().toISOString(),
-    };
-  } catch (error) {
-    recordRecognitionObservation(accountId, {
-      fingerprint: documentFingerprint,
-      failureSignals: ["document-text-extraction-failed", "scanned-or-unreadable-document"],
-    });
-    throw error;
-  }
-}
 
 function Resources() {
   const { user } = useAuth();
@@ -1645,7 +1340,6 @@ if (controller.signal.aborted) return;
             totalBytes: selectedItems.reduce((sum, item) => sum + Number(item.file_size || 0), 0),
             checkpoint: { source: "portable-export", token: importPayload.token, hashes: selectedItems.map((item) => item.content_hash) },
           });
-          const manifestByHash = new Map((importPayload.manifest?.documents || []).map((document) => [document.contentHash, document]));
           const batch = await importDocuments({
             accountId,
             items: selectedItems,
@@ -1674,10 +1368,7 @@ if (controller.signal.aborted) return;
             }).catch(() => {}),
             buildResource: (item, contentHash, status) => ({
               ...buildImportedResource(item, contentHash, accountId, status, "portable-library"),
-              portableIntelligence: manifestByHash.get(contentHash) || null,
             }),
-            understand: (resource, pdfBytes, item, onDocumentProgress, signal) =>
-              understandImportedResource(resource, pdfBytes, accountId, user, onDocumentProgress, signal),
           });
           importedCount = batch.imported;
           failedFiles.push(...batch.failures.map(({ item, error }) => `${item.name}: ${error.message || "could not be imported"}`));
@@ -1752,8 +1443,6 @@ if (controller.signal.aborted) return;
             processedItems: checkpoint.processed || 0,
           }).catch(() => {}),
           buildResource: (item, contentHash, status) => buildImportedResource(item, contentHash, accountId, status, "shared-library"),
-            understand: (resource, pdfBytes, item, onDocumentProgress, signal) =>
-              understandImportedResource(resource, pdfBytes, accountId, user, onDocumentProgress, signal),
         });
         importedCount = batch.imported;
         failedFiles.push(...batch.failures.map(({ item, error }) => `${item.name}: ${error.message || "could not be imported"}`));
@@ -1820,8 +1509,6 @@ if (controller.signal.aborted) return;
           ...buildImportedResource(item, contentHash, accountId, status, "google-drive"),
           folderPath: item.folderPath || "",
         }),
-          understand: (resource, pdfBytes, item, onDocumentProgress, signal) =>
-            understandImportedResource(resource, pdfBytes, accountId, user, onDocumentProgress, signal),
       });
 
       importedCount = batch.imported;
