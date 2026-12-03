@@ -47,15 +47,16 @@ function getQuestionCoverage(text) {
 
 export function detectDocumentType({ text = "", filename = "" } = {}) {
   const extractedText = String(text || "").replace(/\[PDF_PAGE\s+\d+\]/gi, " ").trim();
-  // Do not infer an assessment from image-only/scanned extraction. OCR is not
-  // available yet, so these files follow the established course/manual flow.
+  // A clear filename can identify a past-question document even when a
+  // scanned/cover-page document yields very little local text.
+  const filenameSignalsPastQuestions = /\b(?:past\s+questions?|p\s*\.?\s*q\.?|exam(?:ination)?\s+papers?|test\s+papers?)\b/i.test(String(filename || ""));
   if (extractedText.length < 120) {
     return {
-      type: "unsupported",
-      confidence: 0,
+      type: filenameSignalsPastQuestions ? "past-question" : "unsupported",
+      confidence: filenameSignalsPastQuestions ? 65 : 0,
       assessmentScore: 0,
-      learningScore: 0,
-      evidence: { pages: splitPages(text).length, questionCoverage: 0, questionLines: 0, substantiveLines: 0, examStructure: false },
+      learningScore: filenameSignalsPastQuestions ? 1 : 0,
+      evidence: { pages: splitPages(text).length, questionCoverage: 0, questionLines: 0, substantiveLines: 0, examStructure: filenameSignalsPastQuestions, reason: filenameSignalsPastQuestions ? "past-question-filename" : "insufficient-text" },
     };
   }
 
