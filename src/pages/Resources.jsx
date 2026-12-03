@@ -486,9 +486,6 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
     );
     const canClassify = isNativeTextDocument || ocrEvidence.canAutoClassify || visualEvidenceReliable;
     const learnedCourse = learned ? OAU_PHARMD_COURSES.find((course) => course.id === learned.courseId) : null;
-    const rankedSubjects = getSubjectRecognition(recognition);
-    const bestSubject = rankedSubjects[0] || null;
-    const secondSubject = rankedSubjects[1] || null;
     // Keep one calibrated decision authority. Subject assignment follows a
     // course identity only when the recognizer has corroborated it; never
     // bypass its ambiguity/conflict checks with a second, lower threshold.
