@@ -305,6 +305,7 @@ export async function organizeLibrary({
       onProgress: emitProgress,
     });
     pass2Stats = pass2.stats;
+    for (const id of pass2.queuedIds || []) queuedIds.add(id);
   }
   logImportEvent("library.organize.pass2.stats", pass2Stats);
 
