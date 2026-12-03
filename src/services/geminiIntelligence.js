@@ -76,7 +76,7 @@ async function invokeBinaryBatch(payload, signal) {
   if (sessionError || !token) throw new Error("Your session expired. Sign in again to analyze these documents.");
 
   const form = new FormData();
-  const metadata = { action: "understand_batch", documents: [] };
+  const metadata = { action: "understand_batch", pass_level: payload.passLevel || "pass1", documents: [] };
   payload.documents.forEach((doc, docIndex) => {
     const pages = [];
     doc.pages.forEach((page, pageIndex) => {
@@ -256,6 +256,7 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
     logImportEvent("gemini.chunk.start", { chunkIndex, chunkCount: chunks.length, documentCount: chunk.length, pageCount: chunk.reduce((sum, doc) => sum + doc.pages.length, 0) });
     const payload = {
       action: "understand_batch",
+      passLevel: chunk.some((doc) => doc.passLevel === "pass2") ? "pass2" : "pass1",
       ...buildGeminiBatchSubjectPayload(chunk),
       documents: chunk.map((doc) => ({
         id: String(doc.id),
