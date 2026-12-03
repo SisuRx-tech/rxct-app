@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Component, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useOutletContext } from "react-router-dom";
 import { useAuth } from "../context/useAuth";
 import { getSelectedCourses } from "../services/courseSelection";
@@ -211,6 +211,19 @@ function buildImportedResource(item, contentHash, accountId, status = "processin
   };
 }
 
+
+class ResourceErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { failed: false };
+  }
+  static getDerivedStateFromError() { return { failed: true }; }
+  componentDidCatch(error) { console.error("Resources section failed safely:", error); }
+  render() {
+    if (this.state.failed) return <div role="alert" className="resourceErrorFallback">{this.props.message || "This section could not be displayed. Your saved documents are safe."}</div>;
+    return this.props.children;
+  }
+}
 
 function Resources() {
   const { user } = useAuth();
@@ -1628,6 +1641,7 @@ if (controller.signal.aborted) return;
           <span className={styles.eyebrow}>YOUR STUDY LIBRARY</span>
           <h1>Keep the useful close.</h1>
           <p>Upload your course materials and RxCT will help keep them organized.</p>
+          <ResourceErrorBoundary message="Organize is temporarily unavailable. Your documents remain saved.">
           <div className={styles.heroActions}>
             <button className={styles.primaryAction} type="button" onClick={openUpload} disabled={uploading}>
               <i className="fa-solid fa-cloud-arrow-up" />
@@ -1945,6 +1959,7 @@ if (controller.signal.aborted) return;
       )}
 
       {pendingResource && (
+        <ResourceErrorBoundary message="The assignment window could not be displayed. You can reopen it from Unorganized documents.">
         <CoursePrompt
           key={pendingResource.id}
           resource={pendingResource}
@@ -1956,6 +1971,7 @@ if (controller.signal.aborted) return;
           onAssign={() => assignResource(pendingResource, pendingCourseId)}
           onSkip={skipCourseAssignment}
         />
+        </ResourceErrorBoundary>
       )}
 
 
