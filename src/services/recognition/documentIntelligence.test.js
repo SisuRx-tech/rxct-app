@@ -258,7 +258,7 @@ const titleWithDistinctiveContent = rankCourseCandidates(
       "Epithelial tissue, connective tissue, muscle tissue and nervous tissue",
       "Microscopic tissue identification, histology slides and lymphatic tissue",
       "Reproductive histology and tissue staining",
-    ].join("\\n"),
+    ].join("\n"),
   },
   [histology, organicChemistry],
 );
@@ -272,7 +272,7 @@ const conflictingTitleAndBody = rankCourseCandidates(
       "Histology",
       "Aromaticity, benzene substitution, nucleophilic substitution and stereochemistry",
       "Chiral molecules, racemic mixtures and heterocyclic compounds",
-    ].join("\\n"),
+    ].join("\n"),
   },
   [histology, organicChemistry],
 );
