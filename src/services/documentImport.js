@@ -69,7 +69,8 @@ export async function importDocuments({
   );
   await Promise.all(validationWorkers);
 
-  logImportEvent("batch.validation.complete", { valid: prepared.filter((entry) => !entry.error).length, failed: prepared.filter((entry) => entry.error).length, durationMs: Date.now() - traceStartedAt });\n  const valid = prepared.filter((entry) => !entry.error);
+  logImportEvent("batch.validation.complete", { valid: prepared.filter((entry) => !entry.error).length, failed: prepared.filter((entry) => entry.error).length, durationMs: Date.now() - traceStartedAt });
+  const valid = prepared.filter((entry) => !entry.error);
   const duplicateByHash = await findDuplicateResources(
     accountId,
     valid.map((entry) => entry.contentHash),
@@ -148,13 +149,15 @@ export async function importDocuments({
             });
           }
         },
-      }) || new Map();\n      logImportEvent("batch.preflight.success", { documentCount: unique.length, contexts: batchUnderstanding instanceof Map ? batchUnderstanding.size : Object.keys(batchUnderstanding || {}).length });
+      }) || new Map();
+      logImportEvent("batch.preflight.success", { documentCount: unique.length, contexts: batchUnderstanding instanceof Map ? batchUnderstanding.size : Object.keys(batchUnderstanding || {}).length });
     } catch (error) {
       if (error?.name === "AbortError") throw error;
       // A failed shared batch must not fan out into one provider request per
       // document. Keep originals durable and mark visual analysis for retry.
       // Readable text documents can still complete through local recognition.
-      logImportFailure("batch.preflight.failed", error, { documentCount: unique.length });\n      batchUnderstanding = new Map(staged.map((resource) => [
+      logImportFailure("batch.preflight.failed", error, { documentCount: unique.length });
+      batchUnderstanding = new Map(staged.map((resource) => [
         resource.id,
         { batchError: error?.message || "Batch document analysis is temporarily unavailable." },
       ]));
@@ -175,7 +178,9 @@ export async function importDocuments({
   const processOne = async (index) => {
     const entry = unique[index];
     throwIfAborted(signal);
-    const stagedResource = staged[index];\n    const documentStartedAt = Date.now();\n    logImportEvent("document.analysis.start", { documentId: stagedResource.id, index, sizeBytes: Number(entry.item?.file?.size) || 0 });
+    const stagedResource = staged[index];
+    const documentStartedAt = Date.now();
+    logImportEvent("document.analysis.start", { documentId: stagedResource.id, index, sizeBytes: Number(entry.item?.file?.size) || 0 });
     let processedResource = null;
     try {
       const preprocessed = preprocessedResources.get(stagedResource.id) || null;
@@ -202,7 +207,8 @@ export async function importDocuments({
         signal,
         batchResult,
       );
-      logImportEvent("document.analysis.result", { documentId: resource.id, subjectAssigned: Boolean(resource.subjectId || resource.subject), documentType: resource.documentType || "unknown", durationMs: Date.now() - documentStartedAt });\n      const normalizedDuplicate = resource.normalizedContentHash
+      logImportEvent("document.analysis.result", { documentId: resource.id, subjectAssigned: Boolean(resource.subjectId || resource.subject), documentType: resource.documentType || "unknown", durationMs: Date.now() - documentStartedAt });
+      const normalizedDuplicate = resource.normalizedContentHash
         ? normalizedBatch.get(resource.normalizedContentHash) || await findDuplicateResourceByNormalizedHash(
           accountId,
           resource.normalizedContentHash,
@@ -272,7 +278,8 @@ export async function importDocuments({
         processingError: error?.message || "Document analysis failed; the file was saved for manual review.",
         updatedAt: new Date().toISOString(),
       };
-      await saveResources([retained]);\n      logImportEvent("document.retained_for_recovery", { documentId: retained.id, hasProcessingError: Boolean(retained.processingError) }, "warn");
+      await saveResources([retained]);
+      logImportEvent("document.retained_for_recovery", { documentId: retained.id, hasProcessingError: Boolean(retained.processingError) }, "warn");
       published.push(retained);
       processed.push(retained);
       successfulImports += 1;
