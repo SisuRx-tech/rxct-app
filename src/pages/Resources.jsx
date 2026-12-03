@@ -345,17 +345,20 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
             // Some useful classifier responses contain structured evidence but
             // no verbatim transcript. Turn only the returned evidence into a
             // compact recognition hint; do not discard the classification.
-            if (!String(geminiResult.text || "").trim()) {
-              const evidence = geminiResult.evidence || {};
-              const hints = [
-                ...(evidence.courseCodes || []),
-                ...(evidence.titles || []),
-                ...(evidence.topics || []),
-                evidence.documentType && evidence.documentType !== "uncertain" ? evidence.documentType : "",
-                evidence.isQuestionHeavy === true ? "question-heavy past-question material" : "",
-              ].filter(Boolean);
-              geminiResult.text = hints.join("\n");
-              geminiResult.evidenceOnly = Boolean(hints.length);
+            const evidence = geminiResult.evidence || {};
+            const priorTranscript = String(geminiResult.text || "").trim();
+            const hints = [
+              ...(evidence.courseCodes || []),
+              ...(evidence.titles || []),
+              ...(evidence.topics || []),
+              evidence.documentType && evidence.documentType !== "uncertain" ? evidence.documentType : "",
+              evidence.isQuestionHeavy === true ? "question-heavy past-question material" : "",
+            ].filter(Boolean);
+            // Always feed structured model evidence into the same recognizer,
+            // even when Gemini also returned a partial transcript.
+            if (hints.length) {
+              geminiResult.text = [priorTranscript, ...hints].filter(Boolean).join("\n");
+              geminiResult.evidenceOnly = !priorTranscript;
             }
             visualPages = (batchGeminiResult.visualResult.pages || [{ pageNumber: 1 }]).map(({ pageNumber }) => ({ pageNumber }));
           } else if (format.key === "pdf") {
@@ -368,7 +371,7 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
             const batchPages = await renderPdfPagesForGemini(
               resource.blob,
               fileBytes,
-              pageNumbers.slice(0, 3),
+              pageNumbers.slice(0, 2),
               { signal, onProgress },
             );
             if (!batchPages.length) throw new Error("RxCT could not render representative PDF pages for visual analysis.");
@@ -376,7 +379,7 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
               accountId,
               contentHash: `${resource.contentHash}:visual-pages:${pageNumbers.join("-")}`,
               filename: resource.name,
-              pages: batchPages.slice(0, 3),
+              pages: batchPages.slice(0, 2),
               existingText: text,
               profile: { level: profileLevel, semester: profileSemester },
               signal,
@@ -1287,8 +1290,10 @@ function Resources() {
           // reliability rule used by final classification; otherwise run the
           // individual request automatically (the same path used by Retry).
           let fallbackIndex = 0;
+          // The Edge Function reserves a project-wide Gemini slot. Keep fallback
+          // requests serial so two local workers cannot race for the same slot.
           const fallbackWorkers = Array.from(
-            { length: Math.min(2, visualCandidates.length) },
+            { length: Math.min(1, visualCandidates.length) },
             async () => {
               while (fallbackIndex < visualCandidates.length) {
                 const candidate = visualCandidates[fallbackIndex++];
@@ -1296,16 +1301,30 @@ function Resources() {
                 if (hasReliableVisualEvidence(initial) && initial.status !== "failed") continue;
                 try {
                   logImportEvent("gemini.visual-fallback.start", { documentId: candidate.id, pageCount: candidate.pages.length }, "warn");
-                  const fallback = await requestGeminiEvidence({
-                    accountId,
-                    contentHash: `${candidate.contentHash}:automatic-visual-fallback`,
-                    filename: candidate.filename,
-                    pages: candidate.pages.slice(0, 2),
-                    existingText: candidate.existingText || "",
-                    profile: { level: profileLevel, semester: profileSemester },
-                    signal,
-                    onProgress: (progress) => onProgress?.({ ...progress, total: entries.length }),
-                  });
+                  let fallback = null;
+                  for (let attempt = 0; attempt < 2; attempt += 1) {
+                    try {
+                      fallback = await requestGeminiEvidence({
+                        accountId,
+                        contentHash: `${candidate.contentHash}:automatic-visual-fallback`,
+                        filename: candidate.filename,
+                        pages: candidate.pages.slice(0, 2),
+                        existingText: candidate.existingText || "",
+                        profile: { level: profileLevel, semester: profileSemester },
+                        signal,
+                        onProgress: (progress) => onProgress?.({ ...progress, total: entries.length }),
+                      });
+                      break;
+                    } catch (error) {
+                      if (error?.name === "AbortError") throw error;
+                      const busy = /busy with other RxCT requests|could not schedule document analysis safely/i.test(String(error?.message || ""));
+                      if (!busy || attempt > 0) throw error;
+                      const advertisedWait = Number(String(error.message).match(/about (\d+) seconds/i)?.[1]) || 2;
+                      const waitMs = Math.min(15_000, Math.max(1_000, advertisedWait * 1_000 + 350));
+                      logImportEvent("gemini.visual-fallback.slot-wait", { documentId: candidate.id, waitMs }, "warn");
+                      await new Promise((resolve) => setTimeout(resolve, waitMs));
+                    }
+                  }
                   if (hasReliableVisualEvidence(fallback)) {
                     visualResults.set(candidate.id, fallback);
                     logImportEvent("gemini.visual-fallback.success", { documentId: candidate.id, confidence: Number(fallback.confidence) || 0 });

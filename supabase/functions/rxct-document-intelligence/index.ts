@@ -5,7 +5,7 @@ const cors = {
   "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info, x-supabase-api-version",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
-const MAX_PAGES = 8;
+const MAX_PAGES = 2;
 const MAX_IMAGE_BYTES = 3 * 1024 * 1024;
 const MAX_REQUEST_BYTES = 20 * 1024 * 1024;
 const MAX_ENCODED_REQUEST_BYTES = 28 * 1024 * 1024;
@@ -190,7 +190,12 @@ async function understandBatch(body: any, traceId: string) {
     if ([500, 502, 503, 504].includes(response.status)) throw new Error("Document analysis is temporarily busy. The batch is saved locally; retry shortly.");
     throw new Error(`Document analysis service error ${response.status}. Please retry shortly; your original remains saved locally.`);
   }
-  const raw = payload?.candidates?.[0]?.content?.parts?.map((part: any) => part.text || "").join(" ") || "";
+  const candidate = payload?.candidates?.[0] || {};
+  const finishReason = String(candidate.finishReason || "");
+  const raw = candidate?.content?.parts?.map((part: any) => part.text || "").join(" ") || "";
+  if (finishReason === "MAX_TOKENS") {
+    throw new Error("The document analysis batch response was truncated. RxCT will split the visual batch into smaller requests.");
+  }
   const parsed = parseModelJson(raw);
   if (!parsed || !Array.isArray(parsed.results)) {
     console.error("[RxCT document intelligence]", { traceId, event: "batch.response-parse-failed", finishReason, responseChars: raw.length, durationMs: Date.now() - startedAt });

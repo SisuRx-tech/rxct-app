@@ -29,18 +29,37 @@ test("accepts explicit past-question evidence even with modest confidence", () =
   }), true);
 });
 
-test("requires confidence for ordinary structured course evidence", () => {
+test("does not trust a lone course code without corroboration", () => {
   assert.equal(hasReliableVisualEvidence({
     status: "completed",
     text: "",
-    confidence: 40,
+    confidence: 90,
     evidence: { courseCodes: ["PCT 201"] },
   }), false);
+});
+
+test("accepts a course code corroborated by title and topic evidence at moderate confidence", () => {
   assert.equal(hasReliableVisualEvidence({
     status: "completed",
     text: "",
-    confidence: 65,
-    evidence: { courseCodes: ["PCT 201"] },
+    confidence: 38,
+    evidence: {
+      courseCodes: ["PCT 201"],
+      titles: ["Pharmaceutics"],
+      topics: ["powder flow", "particle size"],
+    },
+  }), true);
+});
+
+test("accepts a title corroborated by multiple distinctive topics", () => {
+  assert.equal(hasReliableVisualEvidence({
+    status: "completed",
+    text: "",
+    confidence: 42,
+    evidence: {
+      titles: ["Histology"],
+      topics: ["epithelial tissue", "connective tissue"],
+    },
   }), true);
 });
 
