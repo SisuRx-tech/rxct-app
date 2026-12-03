@@ -281,7 +281,6 @@ Deno.serve(async (req) => {
   } catch (error) {
     const message = error instanceof Error ? error.message : "Visual document analysis failed.";
     console.error("[RxCT document intelligence]", { traceId, event: "request.failed", durationMs: Date.now() - requestStartedAt, errorName: error instanceof Error ? error.name : "UnknownError", message: message.replace(/(?:key|token|authorization)[^,;]*/gi, "[redacted]").slice(0, 400) });
-    console.error("[RxCT document intelligence]", { traceId, event: "request.failed", durationMs: Date.now() - requestStartedAt, errorName: error instanceof Error ? error.name : "UnknownError", message: message.replace(/(?:key|token|authorization)[^,;]*/gi, "[redacted]").slice(0, 400) });
     const isProviderFailure = message.startsWith("Document analysis service error ")
       || message.startsWith("Document analysis is temporarily rate-limited")
       || message.startsWith("Document analysis is temporarily busy")
