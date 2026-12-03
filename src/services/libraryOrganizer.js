@@ -87,7 +87,8 @@ export async function organizeLibrary({
     !resource.subjectId &&
     !resource.courseId &&
     resource.assignmentStatus !== "skipped" &&
-    resource.organizationStatus !== "organized",
+    resource.organizationStatus !== "organized" &&
+    resource.organizationStatus !== "needs-assignment",
   );
   const prepared = eligible.filter((resource) => resource.preparedIntelligence);
   const waitingPreparation = eligible.length - prepared.length;
