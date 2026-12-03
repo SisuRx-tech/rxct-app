@@ -26,6 +26,9 @@ function substantiveLines(text) {
 
 function getQuestionCoverage(text) {
   const lines = substantiveLines(text);
+  const numberedQuestionLines = lines.filter((line) => QUESTION_LINE.test(line));
+  const optionLines = lines.filter((line) => OPTION_LINE.test(line));
+  const questionMarkLines = lines.filter((line) => /\?\s*$/.test(line));
   const questionLines = lines.filter((line) =>
     OPTION_LINE.test(line) ||
     QUESTION_LINE.test(line) ||
@@ -39,6 +42,9 @@ function getQuestionCoverage(text) {
   return {
     substantiveLines: lines.length,
     questionLines: questionLines.length,
+    numberedQuestionLines: numberedQuestionLines.length,
+    optionLines: optionLines.length,
+    questionMarkLines: questionMarkLines.length,
     questionLineRatio,
     questionCharacterRatio,
     coverage: (questionLineRatio + questionCharacterRatio) / 2,
@@ -77,6 +83,17 @@ export function detectDocumentType({ text = "", filename = "" } = {}) {
     coverage.coverage >= 0.72 &&
     coverage.questionLines >= 3 &&
     (coverage.questionLineRatio >= 0.65 || questionPageCount >= 2)
+  ) || (
+    // Many OAU papers have no "past questions" heading. Repeated numbered
+    // prompts plus answer options or several question-marked prompts are a
+    // strong document-type signal even without an exam cover page.
+    coverage.coverage >= 0.42 &&
+    coverage.numberedQuestionLines >= 4 &&
+    (coverage.optionLines >= 2 || coverage.questionMarkLines >= 2)
+  ) || (
+    coverage.coverage >= 0.50 &&
+    coverage.numberedQuestionLines >= 6 &&
+    coverage.questionLineRatio >= 0.45
   );
 
   return {
