@@ -506,8 +506,24 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
       && !recognition.ambiguous
       && Number(recognition.best?.score) >= 0.50
     );
+    // Short, clean TXT/DOCX/PPTX files often contain a clear course title in
+    // the heading but too little surrounding material to satisfy the general
+    // multi-signal auto-assignment threshold. Treat an exact title/alias
+    // heading as identity evidence, while rejecting ambiguous or conflicting
+    // external course-code cases.
+    const explicitCourseTitleMatch = Boolean(
+      recognition.best
+      && !recognition.ambiguous
+      && !(recognition.externalCandidates || []).length
+      && Number(recognition.best.score) >= 0.42
+      && (
+        recognition.best.titlePhraseMatch
+        || recognition.best.aliasPhraseMatch
+        || recognition.best.headingTitleMatch
+      )
+    );
     const locallyVerifiedSubject = canClassify && (
-      recognition.highConfidence || explicitCourseCodeMatch
+      recognition.highConfidence || explicitCourseCodeMatch || explicitCourseTitleMatch
     )
       ? getSubjectForCourse(recognition.best?.course)
       : null;
