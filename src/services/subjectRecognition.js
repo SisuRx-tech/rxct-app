@@ -212,13 +212,13 @@ export function recognizeSubject(document, profile = {}) {
 }
 
 export function buildSubjectCatalog(subjects = RXCT_SUBJECTS) {
-  return [...new Map((subjects || [])
-    .map((subject) => ({
-      id: String(subject?.id || "").trim(),
-      name: String(subject?.name || "").trim(),
-    }))
-    .filter((subject) => subject.id && subject.name)
-    .map((subject) => [subject.id, subject])).values()];
+  const catalog = new Map();
+  for (const subject of subjects || []) {
+    const id = String(subject?.id || "").trim();
+    const name = String(subject?.name || "").trim();
+    if (id && name && !catalog.has(id)) catalog.set(id, { id, name });
+  }
+  return [...catalog.values()];
 }
 
 export function buildGeminiBatchSubjectPayload(documents = []) {
