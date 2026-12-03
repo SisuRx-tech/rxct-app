@@ -2235,6 +2235,7 @@ if (controller.signal.aborted) return;
 
       {pendingResource && (
         <CoursePrompt
+          key={pendingResource.id}
           resource={pendingResource}
           selectedCourseId={pendingCourseId}
           setSelectedCourseId={setPendingCourseId}
@@ -2243,7 +2244,6 @@ if (controller.signal.aborted) return;
           assigningCourse={assigningCourse}
           onAssign={() => assignResource(pendingResource, pendingCourseId)}
           onSkip={skipCourseAssignment}
-          onSkipAll={skipAllCourseAssignments}
         />
       )}
 
@@ -2675,7 +2675,8 @@ function CourseFolder({ accountId, course, resources, description, onBack, onSav
   );
 }
 
-function CoursePrompt({ resource, selectedCourseId, setSelectedCourseId, suggestions, queueCount, assigningCourse, onAssign, onSkip, onSkipAll }) {
+function CoursePrompt({ resource, selectedCourseId, setSelectedCourseId, suggestions, queueCount, assigningCourse, onAssign, onSkip }) {
+  const [showOther, setShowOther] = useState(() => suggestions.length === 0);
   return (
     <div className={styles.modalBackdrop}>
       <section className={`${styles.modal} resourceCoursePrompt`} role="dialog" aria-modal="true" aria-labelledby="course-prompt-title">
@@ -2704,14 +2705,23 @@ function CoursePrompt({ resource, selectedCourseId, setSelectedCourseId, suggest
             })}
           </div>
         )}
-        <label className="resourceCourseSelectLabel" htmlFor="resource-course-select">Choose subject</label>
-        <select id="resource-course-select" value={selectedCourseId} disabled={assigningCourse} onChange={(event) => setSelectedCourseId(event.target.value)}>
-          <option value="">Select a subject…</option>
-          {LIBRARY_SUBJECTS.map((subject) => <option value={subject.id} key={subject.id}>{subject.name}</option>)}
-        </select>
+        {!showOther && (
+          <button type="button" className={styles.secondaryButton} onClick={() => {
+            setSelectedCourseId("");
+            setShowOther(true);
+          }}>Other</button>
+        )}
+        {showOther && (
+          <>
+            <label className="resourceCourseSelectLabel" htmlFor="resource-course-select">Other subject</label>
+            <select id="resource-course-select" value={selectedCourseId} disabled={assigningCourse} onChange={(event) => setSelectedCourseId(event.target.value)}>
+              <option value="">Select another subject…</option>
+              {LIBRARY_SUBJECTS.map((subject) => <option value={subject.id} key={subject.id}>{subject.name}</option>)}
+            </select>
+          </>
+        )}
         <div className={styles.modalActions}>
-          <button type="button" className={styles.secondaryButton} onClick={onSkip}>Skip this</button>
-          <button type="button" className={styles.secondaryButton} onClick={onSkipAll}>Skip all</button>
+          <button type="button" className={styles.secondaryButton} onClick={onSkip}>Skip</button>
           <button type="button" className={styles.primaryAction} disabled={!selectedCourseId || assigningCourse} aria-busy={assigningCourse} onClick={onAssign}>
             {assigningCourse && <i className="fa-solid fa-spinner fa-spin" aria-hidden="true" />}
             {assigningCourse ? " Assigning…" : "Assign subject"}
