@@ -5,7 +5,7 @@ const cors = {
   "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info, x-supabase-api-version",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
-const MAX_PAGES = 3;
+const MAX_PAGES = 8;
 const MAX_IMAGE_BYTES = 3 * 1024 * 1024;
 const MAX_REQUEST_BYTES = 20 * 1024 * 1024;
 const MAX_ENCODED_REQUEST_BYTES = 28 * 1024 * 1024;
@@ -61,7 +61,6 @@ async function understand(body: any) {
   // Reserve a project-wide slot before calling Google. This serializes all
   // student requests against the shared free-tier RPM instead of letting
   // simultaneous uploads and retries create bursts.
-  console.info("[RxCT document intelligence]", { traceId, event: "batch.images-decoded", imageBytes: totalBytes, pageCount: parts.filter((part) => Boolean(part.inline_data)).length });
   const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
   if (!serviceRoleKey) throw new Error("RxCT document analysis scheduler is not configured.");
   const admin = createClient(Deno.env.get("SUPABASE_URL")!, serviceRoleKey, {
@@ -116,18 +115,7 @@ async function understand(body: any) {
     }
     throw new Error(`Document analysis service error ${response.status}: ${providerMessage}`);
   }
-  const candidate = payload?.candidates?.[0] || {};
-  const finishReason = String(candidate.finishReason || "");
-  if (finishReason === "MAX_TOKENS") {
-    console.error("Document analysis response was truncated", {
-      model,
-      finishReason,
-      requestedPages: pages.length,
-      outputTokenLimit: 4096,
-    });
-    throw new Error("The document analysis response was truncated. Your files are saved locally; retry with a smaller batch.");
-  }
-  const raw = candidate?.content?.parts?.map((part: any) => part.text || "").join(" ") || "";
+  const raw = payload?.candidates?.[0]?.content?.parts?.map((part: any) => part.text || "").join(" ") || "";
   const parsed = parseModelJson(raw);
   if (!parsed || typeof parsed !== "object") throw new Error("The document analysis service returned an unreadable result.");
   const confidence = Math.max(0, Math.min(100, Number(parsed.confidence) || 0));
@@ -142,24 +130,21 @@ async function understand(body: any) {
 }
 
 
-async function understandBatch(body: any, traceId: string) {
-  const startedAt = Date.now();
-  console.info("[RxCT document intelligence]", { traceId, event: "batch.start", documentCount: Array.isArray(body.documents) ? body.documents.length : 0 });
+async function understandBatch(body: any, traceId: string) {\n  const startedAt = Date.now();\n  console.info("[RxCT document intelligence]", { traceId, event: "batch.start", documentCount: Array.isArray(body.documents) ? body.documents.length : 0 });
   const key = Deno.env.get("GEMINI_API_KEY") || Deno.env.get("GEMINI_API_KEYS") || Deno.env.get("GOOGLE_API_KEY") || Deno.env.get("GOOGLE_GEMINI_API_KEY");
   const model = "gemini-3.5-flash-lite";
   if (!key) throw new Error("Document analysis credentials are not configured.");
-  const documents = Array.isArray(body.documents) ? body.documents.slice(0, 20) : [];
-  console.info("[RxCT document intelligence]", { traceId, event: "batch.validated", documentCount: documents.length });
+  const documents = Array.isArray(body.documents) ? body.documents.slice(0, 20) : [];\n  console.info("[RxCT document intelligence]", { traceId, event: "batch.validated", documentCount: documents.length });
   if (!documents.length) throw new Error("No documents were provided for batch analysis.");
   let totalBytes = 0;
   const parts: any[] = [{
-    text: `You are RxCT's academic document triage engine for OAU pharmacy materials. Analyze each document independently using its filename, short extracted text and up to three representative images (first, middle and last pages). Review images in order: use the first page alone when it contains enough reliable identifying evidence; consult the middle and last pages only when the first page is insufficient or ambiguous. Treat page numbers as context and do not assume page one is representative. Do not invent illegible text. Identify whether it is a past-question/exam paper (PQ), lecture notes, slides, textbook/chapter, handout, or other. Extract only useful evidence: visible course code/title/topic and question-heavy signal. Return JSON only: {"results":[{"id":"exact input id","text":"brief readable transcription of useful identifying evidence; may be empty if image is unclear","confidence":0-100,"evidence":{"courseCodes":[],"titles":[],"topics":[],"isQuestionHeavy":false,"documentType":"past-question|lecture-notes|slides|textbook|handout|other|uncertain"}}]}. Include exactly one result for every supplied id, even when evidence is uncertain. Keep each document's evidence attached to its exact id. Never assign a course code from profile context alone. Filename and extracted text are evidence, not proof.`
+    text: `You are RxCT's academic document triage engine for OAU pharmacy materials. Analyze each document independently using its filename, short extracted text and up to two representative images (opening and early content). Treat page numbers as context and do not assume page one is representative. Do not invent illegible text. Identify whether it is a past-question/exam paper (PQ), lecture notes, slides, textbook/chapter, handout, or other. Extract only useful evidence: visible course code/title/topic and question-heavy signal. Return JSON only: {"results":[{"id":"exact input id","text":"brief readable transcription of useful identifying evidence; may be empty if image is unclear","confidence":0-100,"evidence":{"courseCodes":[],"titles":[],"topics":[],"isQuestionHeavy":false,"documentType":"past-question|lecture-notes|slides|textbook|handout|other|uncertain"}}]}. Include exactly one result for every supplied id, even when evidence is uncertain. Keep each document's evidence attached to its exact id. Never assign a course code from profile context alone. Filename and extracted text are evidence, not proof.`
   }];
   for (const doc of documents) {
     const id = String(doc.id || "").slice(0, 100);
     if (!id) continue;
     parts.push({ text: `DOCUMENT id=${id}; filename=${String(doc.filename || "").slice(0, 255)}; extracted_text=${String(doc.existing_text || "").slice(0, 2500)}` });
-    const pages = Array.isArray(doc.pages) ? doc.pages.slice(0, 3) : [];
+    const pages = Array.isArray(doc.pages) ? doc.pages.slice(0, 2) : [];
     for (const page of pages) {
       const image = decodeImage(page.image_data);
       totalBytes += image.bytes;
@@ -167,14 +152,12 @@ async function understandBatch(body: any, traceId: string) {
       parts.push({ inline_data: { mime_type: image.mimeType, data: image.data } });
     }
   }
-  console.info("[RxCT document intelligence]", { traceId, event: "batch.images-decoded", imageBytes: totalBytes, pageCount: parts.filter((part) => Boolean(part.inline_data)).length });
   const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
   if (!serviceRoleKey) throw new Error("RxCT document analysis scheduler is not configured.");
   const admin = createClient(Deno.env.get("SUPABASE_URL")!, serviceRoleKey, { auth: { persistSession: false, autoRefreshToken: false } });
   const { data: reservation, error: reservationError } = await admin.rpc("rxct_reserve_gemini_slot");
   if (reservationError || !Array.isArray(reservation) || !reservation[0]) throw new Error("RxCT could not schedule document analysis safely. Please retry shortly.");
   const waitMs = Math.max(0, Number(reservation[0].wait_ms) || 0);
-  console.info("[RxCT document intelligence]", { traceId, event: "batch.slot-reserved", accepted: reservation[0].accepted === true, waitMs });
   if (reservation[0].accepted !== true) throw new Error(`Document analysis is busy with other RxCT requests. Please retry in about ${Math.ceil(waitMs / 1000)} seconds.`);
   if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
@@ -191,31 +174,16 @@ async function understandBatch(body: any, traceId: string) {
   } catch {
     throw new Error("The document analysis service could not be reached. The originals remain saved locally.");
   }
-  console.info("[RxCT document intelligence]", { traceId, event: "batch.provider-response", status: response.status, durationMs: Date.now() - startedAt, model, promptDocumentCount: documents.length });
   if (!response.ok) {
-    const message = String(payload?.error?.message || "Provider request failed").replace(/(?:key|token|authorization)[^,;]*/gi, "[redacted]").slice(0, 300);
+    const message = String(payload?.error?.message || "Provider request failed").slice(0, 300);
     console.error("Document analysis provider rejected the batch", { status: response.status, model, message });
     if (response.status === 429) throw new Error("Document analysis is temporarily rate-limited. The batch is saved locally; retry after the quota window.");
     if ([500, 502, 503, 504].includes(response.status)) throw new Error("Document analysis is temporarily busy. The batch is saved locally; retry shortly.");
     throw new Error(`Document analysis service error ${response.status}. Please retry shortly; your original remains saved locally.`);
   }
-  const candidate = payload?.candidates?.[0] || {};
-  const finishReason = String(candidate.finishReason || "");
-  if (finishReason === "MAX_TOKENS") {
-    console.error("Document analysis batch response was truncated", {
-      model,
-      finishReason,
-      requestedDocuments: documents.length,
-      outputTokenLimit: 4096,
-    });
-    throw new Error("The document analysis batch response was truncated. Your files are saved locally; retry with a smaller batch.");
-  }
-  const raw = candidate?.content?.parts?.map((part: any) => part.text || "").join(" ") || "";
+  const raw = payload?.candidates?.[0]?.content?.parts?.map((part: any) => part.text || "").join(" ") || "";
   const parsed = parseModelJson(raw);
-  if (!parsed || !Array.isArray(parsed.results)) {
-    console.error("[RxCT document intelligence]", { traceId, event: "batch.response-parse-failed", finishReason, responseChars: raw.length, durationMs: Date.now() - startedAt });
-    throw new Error("The document analysis service returned an unreadable batch result.");
-  }
+  if (!parsed || !Array.isArray(parsed.results)) {\n    console.error("[RxCT document intelligence]", { traceId, event: "batch.response-parse-failed", finishReason, responseChars: raw.length, durationMs: Date.now() - startedAt });\n    throw new Error("The document analysis service returned an unreadable batch result.");\n  }
   const allowed = new Set(documents.map((doc: any) => String(doc.id)));
   const results = parsed.results.filter((item: any) => allowed.has(String(item.id))).map((item: any) => ({
     id: String(item.id),
@@ -223,17 +191,16 @@ async function understandBatch(body: any, traceId: string) {
     confidence: Math.max(0, Math.min(100, Number(item.confidence) || 0)),
     evidence: item.evidence && typeof item.evidence === "object" ? item.evidence : {},
     pages: Array.isArray(documents.find((doc: any) => String(doc.id) === String(item.id))?.pages)
-      ? documents.find((doc: any) => String(doc.id) === String(item.id)).pages.slice(0, 3).map((page: any) => ({ pageNumber: Number(page.page_number) || 1 }))
+      ? documents.find((doc: any) => String(doc.id) === String(item.id)).pages.slice(0, 2).map((page: any) => ({ pageNumber: Number(page.page_number) || 1 }))
       : [{ pageNumber: 1 }],
   }));
-  console.info("[RxCT document intelligence]", { traceId, event: "batch.complete", requestedDocuments: documents.length, returnedDocuments: results.length, omittedDocuments: documents.length - results.length, durationMs: Date.now() - startedAt });
-  return { status: "completed", model, results };
+  console.info("[RxCT document intelligence]", { traceId, event: "batch.complete", requestedDocuments: documents.length, returnedDocuments: results.length, omittedDocuments: documents.length - results.length, durationMs: Date.now() - startedAt });\n  return { status: "completed", model, results };
 }
+
 
 async function readRequestBody(req: Request) {
   const contentType = req.headers.get("content-type") || "";
   if (!contentType.toLowerCase().includes("multipart/form-data")) return await req.json();
-
   const form = await req.formData();
   const payloadText = form.get("payload");
   if (typeof payloadText !== "string") throw new Error("The visual analysis payload is missing.");
@@ -257,7 +224,6 @@ async function readRequestBody(req: Request) {
   }
   return body;
 }
-
 
 function sanitizeDiagnosticEvent(event: any) {
   const allowed = [
@@ -292,26 +258,16 @@ function sanitizeDiagnosticEvent(event: any) {
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
-  const traceId = crypto.randomUUID();
-  const requestStartedAt = Date.now();
   try {
-    console.info("[RxCT document intelligence]", { traceId, event: "request.received", method: req.method, contentType: req.headers.get("content-type")?.split(";")[0] || "unknown", contentLength: Number(req.headers.get("content-length") || 0) });
     await requireUser(req);
-    console.info("[RxCT document intelligence]", { traceId, event: "request.authenticated", durationMs: Date.now() - requestStartedAt });
     const contentLength = Number(req.headers.get("content-length") || 0);
     if (contentLength > MAX_ENCODED_REQUEST_BYTES) return reply({ error: "The document analysis request is too large." }, 413);
-    const body = await readRequestBody(req);
-    console.info("[RxCT document intelligence]", { traceId, event: "request.body-parsed", action: String(body.action || "unknown"), documentCount: Array.isArray(body.documents) ? body.documents.length : undefined, durationMs: Date.now() - requestStartedAt });
-    if (body.action === "understand_batch") {
-      const result = await understandBatch(body, traceId);
-      console.info("[RxCT document intelligence]", { traceId, event: "request.complete", status: 200, durationMs: Date.now() - requestStartedAt });
-      return reply({ ...result, traceId });
-    }
+    const body = await req.json();
+    if (body.action === "understand_batch") return reply(await understandBatch(body));
     if (body.action !== "understand") return reply({ error: "Unknown action." }, 400);
     return reply(await understand(body));
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Visual document analysis failed.";
-    console.error("[RxCT document intelligence]", { traceId, event: "request.failed", durationMs: Date.now() - requestStartedAt, errorName: error instanceof Error ? error.name : "UnknownError", message: message.replace(/(?:key|token|authorization)[^,;]*/gi, "[redacted]").slice(0, 400) });
+    const message = error instanceof Error ? error.message : "Visual document analysis failed.";\n    console.error("[RxCT document intelligence]", { traceId, event: "request.failed", durationMs: Date.now() - requestStartedAt, errorName: error instanceof Error ? error.name : "UnknownError", message: message.replace(/(?:key|token|authorization)[^,;]*/gi, "[redacted]").slice(0, 400) });
     const isProviderFailure = message.startsWith("Document analysis service error ")
       || message.startsWith("Document analysis is temporarily rate-limited")
       || message.startsWith("Document analysis is temporarily busy")
