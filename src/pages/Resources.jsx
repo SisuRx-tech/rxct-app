@@ -26,7 +26,7 @@ import { hasMeaningfulDocumentText } from "../services/documentIdentity";
 import { importDocuments } from "../services/documentImport";
 import { prepareLibraryDocuments } from "../services/libraryPreparation";
 import { organizeLibrary } from "../services/libraryOrganizer";
-import { startImportTrace, logImportEvent, logImportFailure, endImportTrace } from "../services/importDiagnostics";
+import { startImportTrace, logImportEvent, logImportFailure, endImportTrace, setImportDiagnosticDeliveryEnabled } from "../services/importDiagnostics";
 import { MAX_IMPORT_FILES } from "../services/importLimits";
 import {
   extractDocumentContent,
@@ -982,12 +982,14 @@ function Resources() {
 
     if (!files.length || !accountId) return;
 
+    const previousDiagnosticDelivery = setImportDiagnosticDeliveryEnabled(false);
     const importId = startImportTrace({ selectedCount: files.length, totalBytes: files.reduce((sum, file) => sum + file.size, 0), source: "file-picker" });
     logImportEvent("file-picker.selection", { importId, files: files.map((file) => ({ name: String(file.name || "").slice(0, 120), sizeBytes: file.size, mimeType: file.type || "unknown" })) });
 
     if (files.length > MAX_IMPORT_FILES) {
       logImportEvent("file-picker.rejected", { importId, reason: "batch-limit", selectedCount: files.length, limit: MAX_IMPORT_FILES }, "warn");
       endImportTrace({ importId, outcome: "rejected" });
+      setImportDiagnosticDeliveryEnabled(previousDiagnosticDelivery);
       notify("error", `You selected ${files.length} documents. RxCT allows a maximum of ${MAX_IMPORT_FILES} per import; nothing was imported.`);
       return;
     }
@@ -1072,279 +1074,9 @@ function Resources() {
           // library until the import pipeline has completed the batch.
         },
         onDuplicate: async ({ item }, duplicate) => {
-          if (duplicate.cloudItemId) await updateCloudResource(duplicate.cloudItemId, { display_name: item.name });
           await renameDuplicateResource(accountId, duplicate, item.name);
         },
         buildResource: (item, contentHash, status) => buildImportedResource(item, contentHash, accountId, status, "local"),
-        understandBatch: async (entries, signal, { onLocalReady } = {}) => {
-          const visualAnalysisAllowed = hasGeminiConsent(accountId);
-          const visualCandidates = [];
-          const localContexts = new Map();
-          const prepareEntry = async (entry) => {
-            const format = getDocumentFormat(entry.item.name);
-            const mime = String(entry.resource.mimeType || format.mimeType || "").toLowerCase();
-            const isImage = ["png", "jpg", "jpeg", "webp"].includes(format.key) || mime.startsWith("image/");
-            if (isImage) {
-              if (!visualAnalysisAllowed) {
-                localContexts.set(entry.resource.id, {
-                  batchError: "Visual document analysis consent is required for images. Enable it in Settings, then retry.",
-                });
-                return;
-              }
-              const cached = readGeminiCache(accountId, entry.resource.contentHash);
-              if (cached) {
-                localContexts.set(entry.resource.id, { visualResult: { ...cached, status: "cached" } });
-                return;
-              }
-              const page = await prepareImageForGemini(entry.resource.blob, { pageNumber: 1 });
-              visualCandidates.push({ id: entry.resource.id, filename: entry.item.name, contentHash: entry.resource.contentHash, pages: [page] });
-              return;
-            }
-            if (format.key === "pdf") {
-              // Load one PDF buffer inside the bounded worker pool and reuse it
-              // for text extraction and page rendering.
-              const bytes = entry.bytes || await entry.getBytes?.();
-              const extractionStartedAt = Date.now();
-              logImportEvent("pdf.extraction.start", { documentId: entry.resource.id, sizeBytes: entry.resource.size || 0 });
-              const extracted = await extractPdfText(entry.resource.blob, bytes, { maxPages: 6, maxChars: 30000 });
-              logImportEvent("pdf.extraction.complete", { documentId: entry.resource.id, pageCount: extracted.pageCount, sampledPages: extracted.sampledPages?.length || 0, extractedChars: String(extracted.text || "").length, durationMs: Date.now() - extractionStartedAt });
-              localContexts.set(entry.resource.id, { localExtracted: extracted });
-              const selection = selectOcrPages({
-                text: extracted.text,
-                sampledPages: extracted.sampledPages,
-                pageTextLengths: extracted.pageTextLengths,
-                pageCount: extracted.pageCount,
-              });
-              logImportEvent("pdf.visual-fallback.decision", { documentId: entry.resource.id, needsFallback: Boolean(selection.needsFallback), reason: selection.reason || undefined });
-              if (selection.needsFallback) {
-                if (!visualAnalysisAllowed) {
-                  localContexts.set(entry.resource.id, {
-                    localExtracted: extracted,
-                    batchError: "Visual document analysis consent is required for scanned pages. Enable it in Settings, then retry.",
-                  });
-                  return;
-                }
-                const cached = readGeminiCache(accountId, entry.resource.contentHash);
-                if (cached) {
-                  localContexts.set(entry.resource.id, { localExtracted: extracted, visualResult: { ...cached, status: "cached" } });
-                  return;
-                }
-                // Classification needs only the opening and middle page.
-                // Keep the visual payload deliberately small for mobile uploads.
-                const pageNumbers = selection.pages?.length
-                  ? selection.pages.slice(0, 2)
-                  : [...new Set([1, Math.max(1, Math.ceil(extracted.pageCount / 2))])].slice(0, 2);
-                const pages = await renderPdfPagesForGemini(entry.resource.blob, bytes, pageNumbers, { signal });
-                if (pages.length) {
-                  visualCandidates.push({
-                    id: entry.resource.id,
-                    filename: entry.item.name,
-                    contentHash: entry.resource.contentHash,
-                    existingText: extracted.text,
-                    pages: pages.slice(0, 2),
-                  });
-                } else {
-                  const message = "RxCT could not render the scanned PDF pages for automatic visual analysis. The original is saved locally; try exporting or scanning the PDF again.";
-                  localContexts.set(entry.resource.id, { localExtracted: extracted, batchError: message });
-                  logImportEvent("pdf.visual-fallback.render-empty", { documentId: entry.resource.id, requestedPages: pageNumbers }, "warn");
-                }
-              }
-            } else if (format.key !== "pdf") {
-              const bytes = entry.bytes || await entry.getBytes?.();
-              const extractionStartedAt = Date.now();
-              logImportEvent("office.extraction.start", { documentId: entry.resource.id, format: format.key, sizeBytes: entry.resource.size || 0 });
-              const extracted = await extractDocumentContent(entry.resource.blob, bytes);
-              logImportEvent("office.extraction.complete", { documentId: entry.resource.id, format: format.key, extractedChars: String(extracted.text || "").length, embeddedImages: extracted.embeddedImages?.length || 0, durationMs: Date.now() - extractionStartedAt });
-              localContexts.set(entry.resource.id, { localExtracted: extracted });
-              if (extracted.embeddedImages?.length && String(extracted.text || "").trim().length < 180) {
-                if (!visualAnalysisAllowed) {
-                  localContexts.set(entry.resource.id, {
-                    localExtracted: extracted,
-                    batchError: "Visual document analysis consent is required for embedded images. Enable it in Settings, then retry.",
-                  });
-                  return;
-                }
-                const cached = readGeminiCache(accountId, entry.resource.contentHash);
-                if (cached) {
-                  localContexts.set(entry.resource.id, { localExtracted: extracted, visualResult: { ...cached, status: "cached" } });
-                  return;
-                }
-                const pages = [];
-                const embedded = extracted.embeddedImages;
-                const selectedImages = [...new Set([
-                  0,
-                  Math.max(0, Math.ceil(embedded.length / 2) - 1),
-                ])].map((index) => embedded[index]).filter(Boolean);
-                for (const image of selectedImages) {
-                  pages.push(await prepareImageForGemini(
-                    new Blob([image.data], { type: image.mimeType || "image/png" }),
-                    { pageNumber: image.name },
-                  ));
-                }
-                if (pages.length) visualCandidates.push({
-                  id: entry.resource.id,
-                  filename: entry.item.name,
-                  contentHash: entry.resource.contentHash,
-                  existingText: extracted.text,
-                  pages,
-                });
-              }
-            }
-          };
-          // A small worker pool overlaps independent PDF parsing without
-          // flooding a mobile browser with twenty simultaneous render jobs.
-          let preparationIndex = 0;
-          const preparationWorkers = Array.from(
-            { length: Math.min(3, entries.length) },
-            async () => {
-              while (preparationIndex < entries.length) {
-                const index = preparationIndex++;
-                const entry = entries[index];
-                try {
-                  logImportEvent("document.preparation.start", { documentId: entry.resource.id, format: getDocumentFormat(entry.item.name).key, sizeBytes: entry.resource.size || 0 });
-                  await prepareEntry(entry);
-                  logImportEvent("document.preparation.complete", { documentId: entry.resource.id, visualCandidate: visualCandidates.some((candidate) => candidate.id === entry.resource.id), contextAvailable: localContexts.has(entry.resource.id) });
-                  const local = localContexts.get(entry.resource.id) || {};
-                  const isVisualCandidate = visualCandidates.some((candidate) => candidate.id === entry.resource.id);
-                  if (!isVisualCandidate && (local.localExtracted || local.visualResult) && !local.batchError) {
-                    // Start local recognition as soon as this document's local
-                    // extraction completes; do not wait for other PDFs to render.
-                    await onLocalReady?.(entry, local);
-                  }
-                } catch (error) {
-                  if (error?.name === "AbortError") throw error;
-                  logImportFailure("document.preparation.failed", error, { documentId: entry.resource.id, index });
-                  localContexts.set(entry.resource.id, { batchError: error?.message || "Visual preparation failed." });
-                  console.warn("Document visual preparation failed.", {
-                    name: entry.item.name,
-                    message: error?.message || "Preparation failed.",
-                  });
-                }
-                onProgress?.({ stage: "visual-preparing", completed: index + 1, total: entries.length, name: entry.item.name });
-              }
-            },
-          );
-          await Promise.all(preparationWorkers);
-          const visualCandidateIds = new Set(visualCandidates.map((candidate) => candidate.id));
-          logImportEvent("visual.preparation.complete", { candidateDocuments: visualCandidates.length, consentEnabled: visualAnalysisAllowed });
-          let visualResults = new Map();
-          if (visualCandidates.length && visualAnalysisAllowed) {
-            try {
-              visualResults = await requestGeminiBatchEvidence({
-                accountId,
-                documents: visualCandidates,
-                signal,
-                onProgress: (progress) => onProgress?.({ ...progress, total: entries.length }),
-              });
-            } catch (error) {
-              if (error?.name === "AbortError") throw error;
-              // A transport-level batch failure must not terminate the whole
-              // import or prevent the per-document automatic fallback below.
-              logImportFailure("gemini.batch.unhandled-failure", error, {
-                candidateDocuments: visualCandidates.length,
-              });
-              for (const candidate of visualCandidates) {
-                visualResults.set(candidate.id, {
-                  status: "failed",
-                  text: "",
-                  pages: [],
-                  confidence: 0,
-                  evidence: {},
-                  error: error?.message || "The shared visual-analysis request failed.",
-                });
-              }
-            }
-          }
-
-          // A successful HTTP response can still contain no usable OCR or
-          // classification evidence. Automatically retry those documents
-          // individually with the exact same representative pages so students
-          // never need to press Retry just to complete the first analysis.
-          // A non-empty transcript is not proof that Gemini understood the
-          // document. Only accept the batch result when it meets the same
-          // reliability rule used by final classification; otherwise run the
-          // individual request automatically (the same path used by Retry).
-          let fallbackIndex = 0;
-          // The Edge Function reserves a project-wide Gemini slot. Keep fallback
-          // requests serial so two local workers cannot race for the same slot.
-          const fallbackWorkers = Array.from(
-            { length: Math.min(1, visualCandidates.length) },
-            async () => {
-              while (fallbackIndex < visualCandidates.length) {
-                const candidate = visualCandidates[fallbackIndex++];
-                const initial = visualResults.get(candidate.id);
-                if (hasReliableVisualEvidence(initial) && initial.status !== "failed") continue;
-                try {
-                  logImportEvent("gemini.visual-fallback.start", { documentId: candidate.id, pageCount: candidate.pages.length }, "warn");
-                  let fallback = null;
-                  for (let attempt = 0; attempt < 2; attempt += 1) {
-                    try {
-                      fallback = await requestGeminiEvidence({
-                        accountId,
-                        contentHash: `${candidate.contentHash}:automatic-visual-fallback`,
-                        filename: candidate.filename,
-                        pages: candidate.pages.slice(0, 2),
-                        existingText: candidate.existingText || "",
-                        profile: { level: profileLevel, semester: profileSemester },
-                        signal,
-                        onProgress: (progress) => onProgress?.({ ...progress, total: entries.length }),
-                      });
-                      break;
-                    } catch (error) {
-                      if (error?.name === "AbortError") throw error;
-                      const busy = /busy with other RxCT requests|could not schedule document analysis safely/i.test(String(error?.message || ""));
-                      if (!busy || attempt > 0) throw error;
-                      const advertisedWait = Number(String(error.message).match(/about (\d+) seconds/i)?.[1]) || 2;
-                      const waitMs = Math.min(15_000, Math.max(1_000, advertisedWait * 1_000 + 350));
-                      logImportEvent("gemini.visual-fallback.slot-wait", { documentId: candidate.id, waitMs }, "warn");
-                      await new Promise((resolve) => setTimeout(resolve, waitMs));
-                    }
-                  }
-                  if (hasReliableVisualEvidence(fallback)) {
-                    visualResults.set(candidate.id, fallback);
-                    logImportEvent("gemini.visual-fallback.success", { documentId: candidate.id, confidence: Number(fallback.confidence) || 0 });
-                  } else {
-                    visualResults.set(candidate.id, {
-                      ...fallback,
-                      status: "failed",
-                      error: "The automatic follow-up returned no readable text or classification evidence.",
-                    });
-                    logImportEvent("gemini.visual-fallback.empty", { documentId: candidate.id }, "warn");
-                  }
-                } catch (error) {
-                  if (error?.name === "AbortError") throw error;
-                  visualResults.set(candidate.id, {
-                    status: "failed",
-                    text: "",
-                    pages: [],
-                    confidence: 0,
-                    evidence: {},
-                    error: error?.message || "Automatic visual follow-up failed.",
-                  });
-                  logImportFailure("gemini.visual-fallback.failed", error, { documentId: candidate.id });
-                }
-              }
-            },
-          );
-          await Promise.all(fallbackWorkers);
-          const contexts = new Map();
-          for (const entry of entries) {
-            const local = localContexts.get(entry.resource.id) || {};
-            const visualResult = visualResults.get(entry.resource.id) || null;
-            if (visualResult) logImportEvent("visual.result.attached", { documentId: entry.resource.id, status: visualResult.status || "unknown", confidence: Number(visualResult.confidence) || 0, evidenceKeys: Object.keys(visualResult.evidence || {}) });
-            const missingBatchResult = visualCandidateIds.has(entry.resource.id) && !visualResult;
-            if (local.localExtracted || local.batchError || visualResult || missingBatchResult) {
-              contexts.set(entry.resource.id, {
-                ...local,
-                ...(visualResult ? { visualResult } : {}),
-                ...(missingBatchResult ? { batchError: "No classification result was returned for this document in the shared analysis batch." } : {}),
-              });
-            }
-          }
-          return contexts;
-        },
-        understand: (resource, pdfBytes, item, onDocumentProgress, signal, batchResult) =>
-          understandImportedResource(resource, pdfBytes, accountId, user, onDocumentProgress, signal, batchResult),
       });
 
       logImportEvent("ui.importDocuments.returned", { importId, stored: batch.stored, imported: batch.imported, duplicates: batch.duplicates, failed: batch.failed });
@@ -1420,6 +1152,7 @@ function Resources() {
       if (localImportController.current === controller) localImportController.current = null;
       logImportEvent("ui.import.finally", { importId, elapsedMs: Date.now() - importStartedAt, aborted: controller.signal.aborted });
       endImportTrace({ importId, elapsedMs: Date.now() - importStartedAt });
+      setImportDiagnosticDeliveryEnabled(previousDiagnosticDelivery);
       setUploading(false);
     }
   };
