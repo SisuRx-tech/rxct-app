@@ -229,7 +229,12 @@ export async function importDocuments({
       // `understand` may return an unresolved resource. It is intentionally
       // saved as awaiting-classification below; only assigned resources are
       // considered published by the organised-library UI.
-      const disposition = resource.documentType === "past-question" || resource.courseId
+      // Subject-first library records intentionally keep legacy courseId
+      // empty. A recognized subject is a completed classification and must
+      // be published just like the former course assignment.
+      const hasSubjectAssignment = Boolean(resource.subjectId || resource.subject);
+      const isClassified = resource.documentType === "past-question" || hasSubjectAssignment || Boolean(resource.courseId);
+      const disposition = isClassified
         ? { ...resource, recognitionStatus: "classified", publicationStatus: "published" }
         : {
           ...resource,
@@ -243,7 +248,7 @@ export async function importDocuments({
       successfulImports += 1;
       onProgress?.({ stage: "saving", completed: successfulImports, total: unique.length, name: entry.item.name });
       await onCheckpoint?.({
-        stage: disposition.courseId ? "published" : "awaiting-classification",
+        stage: isClassified ? "published" : "awaiting-classification",
         resourceIds: [disposition.id],
         processed: successfulImports,
       });
