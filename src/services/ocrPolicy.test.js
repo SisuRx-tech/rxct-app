@@ -39,7 +39,7 @@ test("falls back to sampled pages when OCR is needed but no page is individually
   assert.deepEqual(result.pages, [1, 2]);
 });
 
-test("bounds scanned-PDF visual analysis to first, middle and last pages", () => {
+test("bounds scanned-PDF visual analysis to the first and middle pages", () => {
   const result = selectOcrPages({
     text: "",
     sampledPages: [1, 2, 3, 4, 5, 8, 12],
@@ -47,7 +47,7 @@ test("bounds scanned-PDF visual analysis to first, middle and last pages", () =>
     pageCount: 12,
   });
 
-  assert.deepEqual(result.pages, [1, 6, 12]);
+  assert.deepEqual(result.pages, [1, 6]);
 });
 
 test("merges reliable OCR without duplicating existing content", () => {
@@ -91,4 +91,16 @@ test("existing selectable text keeps the normal path authoritative when OCR is w
 
   assert.equal(policy.ocrOnly, false);
   assert.equal(policy.canAutoClassify, true);
+});
+
+test("routes a sparse representative page even when the larger preflight sample is mostly text", () => {
+  const result = selectOcrPages({
+    text: "[PDF_PAGE 1]\nScanned title\n".repeat(1) + "[PDF_PAGE 2]\n" + "Selectable academic text ".repeat(20),
+    sampledPages: [1, 2, 3, 4, 5, 10],
+    pageTextLengths: { 1: 35, 2: 420, 3: 380, 4: 360, 5: 390, 10: 410 },
+    pageCount: 20,
+  });
+
+  assert.equal(result.needsFallback, true);
+  assert.deepEqual(result.pages, [1, 10]);
 });
