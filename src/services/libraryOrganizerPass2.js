@@ -72,7 +72,7 @@ export async function runLibraryPass2({
     signal?.addEventListener("abort", abortLocal, { once: true });
     const watchdog = setTimeout(() => localController.abort(), 20_000);
     try {
-      const { isPdf, isImage, isHandwritten, text, resolution } = await withDocumentWatchdog(async () => {
+      const { text, resolution } = await withDocumentWatchdog(async () => {
         const format = getDocumentFormat(resource.name);
         const pdf = format.key === "pdf";
         const image = ["jpg", "jpeg", "png", "webp"].includes(format.key);
