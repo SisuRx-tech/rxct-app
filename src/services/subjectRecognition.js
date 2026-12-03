@@ -194,7 +194,8 @@ export function recognizeSubject(document, profile = {}) {
   const highConfidence = Boolean(
     best && best.score >= 0.58 && gap >= 0.09 &&
     (best.evidence.headingMatch || best.evidence.filenameMatch ||
-      best.evidence.matchedTopics.length >= 4),
+      best.evidence.matchedTopics.length >= 4 ||
+      (best.evidence.modelSubjectCandidate && best.score >= 0.72)),
   );
   const suggestions = (best && bestKnown !== best
     ? [best, ...ranked.filter((candidate) => candidate.score >= 0.22)]
