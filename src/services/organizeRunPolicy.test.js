@@ -12,7 +12,7 @@ import {
 
 test("foreground budget excludes paused time", () => {
   assert.equal(getForegroundElapsed(1_000, 20_000, 61_000), 40_000);
-  assert.equal(hasOrganizeBudget(1_000, 20_000, 91_000), false);
+  assert.equal(hasOrganizeBudget(1_000, 20_000, 111_000), false);
   assert.equal(ORGANIZE_MAX_MS, 90_000);
 });
 
