@@ -33,7 +33,7 @@ export async function importDocuments({
   const prepared = Array(items.length);
   let nextIndex = 0;
   let completed = 0;
-  const workerCount = Math.min(2, Math.max(1, Number(navigator?.hardwareConcurrency) >= 6 ? 2 : 1), items.length || 1);
+  const workerCount = Math.min(2, Math.max(1, Number(globalThis.navigator?.hardwareConcurrency) >= 6 ? 2 : 1), items.length || 1);
   await Promise.all(Array.from({ length: workerCount }, async () => {
     while (nextIndex < items.length) {
       const index = nextIndex++;
