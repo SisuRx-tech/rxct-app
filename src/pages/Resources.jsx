@@ -1277,6 +1277,66 @@ function Resources() {
                 onProgress: (progress) => onProgress?.({ ...progress, total: entries.length }),
               })
             : new Map();
+
+          // A successful HTTP response can still contain no usable OCR or
+          // classification evidence. Automatically retry those documents
+          // individually with the exact same representative pages so students
+          // never need to press Retry just to complete the first analysis.
+          const hasUsableVisualEvidence = (result) => Boolean(
+            String(result?.text || "").trim()
+            || (result?.evidence?.courseCodes || []).length
+            || (result?.evidence?.titles || []).length
+            || (result?.evidence?.topics || []).length
+            || (result?.evidence?.documentType && result.evidence.documentType !== "uncertain")
+            || result?.evidence?.isQuestionHeavy === true
+          );
+          let fallbackIndex = 0;
+          const fallbackWorkers = Array.from(
+            { length: Math.min(2, visualCandidates.length) },
+            async () => {
+              while (fallbackIndex < visualCandidates.length) {
+                const candidate = visualCandidates[fallbackIndex++];
+                const initial = visualResults.get(candidate.id);
+                if (hasUsableVisualEvidence(initial) && initial.status !== "failed") continue;
+                try {
+                  logImportEvent("gemini.visual-fallback.start", { documentId: candidate.id, pageCount: candidate.pages.length }, "warn");
+                  const fallback = await requestGeminiEvidence({
+                    accountId,
+                    contentHash: `${candidate.contentHash}:automatic-visual-fallback`,
+                    filename: candidate.filename,
+                    pages: candidate.pages.slice(0, 2),
+                    existingText: candidate.existingText || "",
+                    profile: { level: profileLevel, semester: profileSemester },
+                    signal,
+                    onProgress: (progress) => onProgress?.({ ...progress, total: entries.length }),
+                  });
+                  if (hasUsableVisualEvidence(fallback)) {
+                    visualResults.set(candidate.id, fallback);
+                    logImportEvent("gemini.visual-fallback.success", { documentId: candidate.id, confidence: Number(fallback.confidence) || 0 });
+                  } else {
+                    visualResults.set(candidate.id, {
+                      ...fallback,
+                      status: "failed",
+                      error: "The automatic follow-up returned no readable text or classification evidence.",
+                    });
+                    logImportEvent("gemini.visual-fallback.empty", { documentId: candidate.id }, "warn");
+                  }
+                } catch (error) {
+                  if (error?.name === "AbortError") throw error;
+                  visualResults.set(candidate.id, {
+                    status: "failed",
+                    text: "",
+                    pages: [],
+                    confidence: 0,
+                    evidence: {},
+                    error: error?.message || "Automatic visual follow-up failed.",
+                  });
+                  logImportFailure("gemini.visual-fallback.failed", error, { documentId: candidate.id });
+                }
+              }
+            },
+          );
+          await Promise.all(fallbackWorkers);
           const contexts = new Map();
           for (const entry of entries) {
             const local = localContexts.get(entry.resource.id) || {};
