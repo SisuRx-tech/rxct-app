@@ -738,48 +738,8 @@ function Resources() {
     let currentLocalItems = recovered.length
       ? localItems.map((item) => recovered.find((resource) => resource.id === item.id) || item)
       : localItems;
-    // Re-evaluate previously staged documents with the current recognizer.
-    // This repairs resources saved by an older version without re-reading the
-    // PDF or requiring the student to upload a duplicate again.
-    const repairableItems = currentLocalItems.filter((item) =>
-      !item.subjectId && !getResourceSubject(item) &&
-      item.documentType !== "past-question" &&
-      item.assignmentStatus !== "skipped" &&
-      item.text &&
-      item.text.length >= 120,
-    );
-    if (repairableItems.length) {
-      const repairedItems = await Promise.all(repairableItems.map(async (item) => {
-        const recognition = recognizeCourse(
-          item.text,
-          OAU_PHARMD_COURSES,
-          getAdaptivePatterns(accountId),
-          { accountId, filename: item.name, profileLevel, profileSemester },
-        );
-        if (!recognition.highConfidence || !recognition.best?.course) return item;
-        const subject = getSubjectForCourse(recognition.best.course);
-        if (!subject) return item;
-        return {
-          ...item,
-          courseId: null,
-          course: null,
-          subjectId: subject.id,
-          subject: subject.name,
-          assignmentStatus: "auto",
-          recognitionStatus: "classified",
-          publicationStatus: "published",
-          documentType: "course",
-          documentTypeVersion: 3,
-          confidence: recognition.confidence,
-          updatedAt: new Date().toISOString(),
-        };
-      }));
-      const repairedById = new Map(repairedItems.map((item) => [item.id, item]));
-      currentLocalItems = currentLocalItems.map((item) => repairedById.get(item.id) || item);
-      await Promise.all(repairedItems
-        .filter((item, index) => item !== repairableItems[index])
-        .map((item) => saveResource(item).catch(() => {})));
-    }
+    // V1 never auto-classifies on refresh. Saved documents stay Unorganized
+    // until the student explicitly starts Organize library.
     // IndexedDB is the source of truth for ordinary resources. Show it before
     // attempting the optional legacy-cloud reconciliation.
     const applyCurriculumPlacement = (itemsToPlace) => itemsToPlace.map((resource) => ({
@@ -790,6 +750,28 @@ function Resources() {
     let items = placedLocalItems;
     setResources(items.filter(isLibraryVisibleResource));
     setCourseDescriptions(descriptions);
+
+    // Resume local-only preparation from IndexedDB checkpoints after an app
+    // close. This does not classify documents or contact Gemini.
+    const preparationJob = activeJobs.find((job) => job.type === "document-preparation" && job.status === "running");
+    const unpreparedIds = currentLocalItems
+      .filter((item) => !getResourceSubject(item) && item.assignmentStatus !== "skipped" && !item.preparedIntelligence)
+      .map((item) => item.id);
+    if (preparationJob || unpreparedIds.length) {
+      const resourceIds = preparationJob?.checkpoint?.resourceIds || unpreparedIds;
+      void prepareLibraryDocuments({
+        accountId,
+        resourceIds,
+        jobId: preparationJob?.id || null,
+      }).then(async () => {
+        const preparedItems = await getResources(accountId);
+        setResources(preparedItems.filter(isLibraryVisibleResource));
+        setPreparationWaiting(0);
+      }).catch((error) => {
+        console.warn("Background document preparation will resume later.", error);
+      });
+      setPreparationWaiting(unpreparedIds.length);
+    }
     // Rehydrate the existing assignment queue after a refresh. Skipped items
     // are deliberately excluded so Skip keeps its established meaning.
     const recoverableAssignments = currentLocalItems
