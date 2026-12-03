@@ -1830,7 +1830,7 @@
   box-shadow: 0 0 0 3px rgba(186, 125, 70, .13);
   animation: rxct-organize-pulse 1.5s ease-in-out infinite;
 }
-.organizeSummary {
+.organizeSummaryCard {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1839,16 +1839,16 @@
   padding-top: 10px;
   border-top: 1px solid rgba(22, 74, 69, .1);
 }
-.organizeSummary > div:first-child {
+.organizeSummaryCard > div:first-child {
   display: grid;
   gap: 2px;
 }
-.organizeSummary strong {
+.organizeSummaryCard strong {
   color: var(--primary, #164a45);
   font-size: 11px;
 }
-.organizeSummary span,
-.organizeSummary small {
+.organizeSummaryCard span,
+.organizeSummaryCard small {
   color: var(--muted, #71817a);
   font-size: 9px;
 }
@@ -1893,10 +1893,10 @@
   }
   .organizeProgressBlock,
   .organizePreparation,
-  .organizeSummary {
+  .organizeSummaryCard {
     margin-left: 0;
   }
-  .organizeSummary {
+  .organizeSummaryCard {
     align-items: flex-start;
     flex-direction: column;
   }
