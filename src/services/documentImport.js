@@ -55,6 +55,7 @@ export async function importDocuments({
           logImportEvent("file.validation.success", { index, sizeBytes: Number(loaded?.file?.size) || 0, durationMs: Date.now() - itemStartedAt });
         } catch (error) {
           prepared[index] = { item, error };
+          logImportFailure("file.validation.failed", error, { index, sizeBytes: Number(item?.file?.size) || 0 });
         }
         validatedCount += 1;
         onProgress?.({ stage: "processing", completed: validatedCount, total: items.length, name: item.name });
@@ -69,6 +70,7 @@ export async function importDocuments({
   );
   await Promise.all(validationWorkers);
 
+  logImportEvent("batch.validation.complete", { valid: prepared.filter((entry) => !entry.error).length, failed: prepared.filter((entry) => entry.error).length, durationMs: Date.now() - traceStartedAt });
   logImportEvent("batch.validation.complete", { valid: prepared.filter((entry) => !entry.error).length, failed: prepared.filter((entry) => entry.error).length, durationMs: Date.now() - traceStartedAt });
   const valid = prepared.filter((entry) => !entry.error);
   const duplicateByHash = await findDuplicateResources(
@@ -97,8 +99,13 @@ export async function importDocuments({
   // Keep the original file in a durable staging state while recognition runs.
   // The resource library can therefore recover an interrupted import without
   // exposing a half-organised document as a completed classification.
+  logImportEvent("batch.dedup.complete", { unique: unique.length, duplicates: duplicates.length, validationFailures: failures.length });
   const staged = unique.map(({ item, contentHash }) => buildResource(item, contentHash, "staged"));
-  if (staged.length) await saveResources(staged);
+  if (staged.length) {
+    logImportEvent("storage.stage.start", { documentCount: staged.length });
+    await saveResources(staged);
+    logImportEvent("storage.stage.success", { documentCount: staged.length });
+  }
   await onCheckpoint?.({ stage: "persisted", resourceIds: staged.map((resource) => resource.id) });
 
   const published = [];
@@ -107,6 +114,7 @@ export async function importDocuments({
   const preprocessedResources = new Map();
   if (typeof understandBatch === "function" && unique.length) {
     try {
+      logImportEvent("batch.preflight.start", { documentCount: unique.length });
       // PDF extraction and rendering read from the Blob directly; do not
       // allocate a second full-file buffer just to start batch preflight.
       const entries = unique.map((entry, index) => ({
@@ -268,6 +276,7 @@ export async function importDocuments({
       processed.push(disposition);
       processedResource = disposition;
     } catch (error) {
+      logImportFailure("document.analysis.failed", error, { documentId: stagedResource.id, index, durationMs: Date.now() - documentStartedAt });
       // The original document is already durable. Analysis/OCR/Gemini failure
       // must not turn a valid local import into a lost file.
       const retained = {
@@ -306,6 +315,7 @@ export async function importDocuments({
     }
   }));
 
+  logImportEvent("batch.complete", { stored: successfulImports, duplicates: duplicates.length, failed: failures.length, durationMs: Date.now() - traceStartedAt });
   return {
     // Files are durably staged before recognition. Keep storage and analysis
     // outcomes separate so a recognition failure is not reported as a lost
