@@ -96,7 +96,7 @@ async function prepareOne(resource, signal) {
  * This function performs local extraction/rendering only; it never calls Gemini.
  * Job checkpoints are stored in IndexedDB and can be resumed after reopening.
  */
-export async function prepareLibraryDocuments({
+async function prepareLibraryDocumentsInternal({
   accountId,
   resourceIds = [],
   jobId = null,
@@ -169,4 +169,16 @@ export async function prepareLibraryDocuments({
   });
   logImportEvent("library.preparation.complete", { prepared: completed, waiting, jobId: job.id });
   return { prepared: completed, waiting, jobId: job.id };
+}
+
+
+// Serialize preparation requests across batches and account refreshes. This
+// prevents overlapping PDF.js/canvas work from competing on low-memory phones.
+let preparationQueue = Promise.resolve();
+
+export function prepareLibraryDocuments(options = {}) {
+  const run = () => prepareLibraryDocumentsInternal(options);
+  const task = preparationQueue.then(run, run);
+  preparationQueue = task.catch(() => {});
+  return task;
 }
