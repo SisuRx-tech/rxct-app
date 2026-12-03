@@ -145,7 +145,7 @@ export async function organizeLibrary({
         onProgress: (progress) => onProgress?.({
           ...progress,
           total: prepared.length,
-          waiting: waitingPreparation + queued.length,
+          waiting: waitingPreparation + queuedIds.size,
         }),
       });
     } catch (error) {
