@@ -243,7 +243,41 @@ const organicResult = rankCourseCandidates(
 assert.equal(organicResult.recommendation.code, "PCH 301");
 assert.equal(organicResult.shouldAutoAssign, true);
 
-const histologyDocument = {
+
+const titleOnlyIsNotEnough = rankCourseCandidates(
+  { text: "Histology" },
+  [histology, organicChemistry],
+);
+assert.equal(titleOnlyIsNotEnough.shouldAutoAssign, false);
+
+const titleWithDistinctiveContent = rankCourseCandidates(
+  {
+    filename: "lecture-notes.txt",
+    text: [
+      "Histology",
+      "Epithelial tissue, connective tissue, muscle tissue and nervous tissue",
+      "Microscopic tissue identification, histology slides and lymphatic tissue",
+      "Reproductive histology and tissue staining",
+    ].join("\\n"),
+  },
+  [histology, organicChemistry],
+);
+assert.equal(titleWithDistinctiveContent.recommendation.code, "ANA 203");
+assert.equal(titleWithDistinctiveContent.shouldAutoAssign, true);
+assert.equal(titleWithDistinctiveContent.autoAssignmentEvidence.titleAnchoredContent, true);
+
+const conflictingTitleAndBody = rankCourseCandidates(
+  {
+    text: [
+      "Histology",
+      "Aromaticity, benzene substitution, nucleophilic substitution and stereochemistry",
+      "Chiral molecules, racemic mixtures and heterocyclic compounds",
+    ].join("\\n"),
+  },
+  [histology, organicChemistry],
+);
+assert.equal(conflictingTitleAndBody.shouldAutoAssign, false);
+\nconst histologyDocument = {
   text: `
     Histology
     Tissue structure and microscopic tissue identification
