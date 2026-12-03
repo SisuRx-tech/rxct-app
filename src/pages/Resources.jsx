@@ -785,7 +785,9 @@ function Resources() {
 
     const organizeJob = activeJobs.find((job) => job.type === "organize" && job.status === "running");
     if (organizeJob) {
-      globalThis.setTimeout?.(() => runOrganization({ resumeJobId: organizeJob.id }), 350);
+      const retryAt = Date.parse(organizeJob.checkpoint?.retryAfter || "");
+      const resumeDelay = Number.isFinite(retryAt) ? Math.max(350, retryAt - Date.now()) : 350;
+      globalThis.setTimeout?.(() => runOrganization({ resumeJobId: organizeJob.id }), resumeDelay);
     }
     // Rehydrate the existing assignment queue after a refresh. Skipped items
     // are deliberately excluded so Skip keeps its established meaning.
