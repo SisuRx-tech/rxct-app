@@ -115,7 +115,10 @@ async function understand(body: any) {
     }
     throw new Error(`Document analysis service error ${response.status}: ${providerMessage}`);
   }
-  const raw = payload?.candidates?.[0]?.content?.parts?.map((part: any) => part.text || "").join(" ") || "";
+  const candidate = payload?.candidates?.[0] || {};
+  const finishReason = String(candidate.finishReason || "");
+  if (finishReason === "MAX_TOKENS") throw new Error("The document analysis batch response was truncated.");
+  const raw = candidate?.content?.parts?.map((part: any) => part.text || "").join(" ") || "";
   const parsed = parseModelJson(raw);
   if (!parsed || typeof parsed !== "object") throw new Error("The document analysis service returned an unreadable result.");
   const confidence = Math.max(0, Math.min(100, Number(parsed.confidence) || 0));
@@ -155,12 +158,14 @@ async function understandBatch(body: any, traceId: string) {
       parts.push({ inline_data: { mime_type: image.mimeType, data: image.data } });
     }
   }
+  console.info("[RxCT document intelligence]", { traceId, event: "batch.images-decoded", imageBytes: totalBytes, pageCount: parts.filter((part) => Boolean(part.inline_data)).length });
   const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
   if (!serviceRoleKey) throw new Error("RxCT document analysis scheduler is not configured.");
   const admin = createClient(Deno.env.get("SUPABASE_URL")!, serviceRoleKey, { auth: { persistSession: false, autoRefreshToken: false } });
   const { data: reservation, error: reservationError } = await admin.rpc("rxct_reserve_gemini_slot");
   if (reservationError || !Array.isArray(reservation) || !reservation[0]) throw new Error("RxCT could not schedule document analysis safely. Please retry shortly.");
   const waitMs = Math.max(0, Number(reservation[0].wait_ms) || 0);
+  console.info("[RxCT document intelligence]", { traceId, event: "batch.slot-reserved", accepted: reservation[0].accepted === true, waitMs });
   if (reservation[0].accepted !== true) throw new Error(`Document analysis is busy with other RxCT requests. Please retry in about ${Math.ceil(waitMs / 1000)} seconds.`);
   if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
@@ -177,8 +182,9 @@ async function understandBatch(body: any, traceId: string) {
   } catch {
     throw new Error("The document analysis service could not be reached. The originals remain saved locally.");
   }
+  console.info("[RxCT document intelligence]", { traceId, event: "batch.provider-response", status: response.status, durationMs: Date.now() - startedAt, model, promptDocumentCount: documents.length });
   if (!response.ok) {
-    const message = String(payload?.error?.message || "Provider request failed").slice(0, 300);
+    const message = String(payload?.error?.message || "Provider request failed").replace(/(?:key|token|authorization)[^,;]*/gi, "[redacted]").slice(0, 300);
     console.error("Document analysis provider rejected the batch", { status: response.status, model, message });
     if (response.status === 429) throw new Error("Document analysis is temporarily rate-limited. The batch is saved locally; retry after the quota window.");
     if ([500, 502, 503, 504].includes(response.status)) throw new Error("Document analysis is temporarily busy. The batch is saved locally; retry shortly.");
