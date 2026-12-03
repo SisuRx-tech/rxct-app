@@ -1688,216 +1688,149 @@
 }
 
 
-/* Organization belongs to the library it changes. */
-.organizePanel {
-  margin: 0 14px 10px;
-  padding: 14px 15px;
-  border: 1px solid rgba(22, 74, 69, 0.14);
-  border-radius: 13px;
-  background: linear-gradient(115deg, rgba(22, 74, 69, 0.055), rgba(250, 249, 245, 0.96) 58%);
-  color: var(--ink, #243b36);
-}
-.organizePanelTop {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-}
-.organizePanelIdentity {
-  display: flex;
-  align-items: center;
-  gap: 11px;
-  min-width: 0;
-}
-.organizePanelIcon {
-  display: grid;
-  flex: 0 0 39px;
-  width: 39px;
-  height: 39px;
-  place-items: center;
-  border-radius: 11px;
-  background: rgba(22, 74, 69, 0.1);
-  color: var(--primary, #164a45);
-  font-size: 15px;
-}
-.organizePanelRunning .organizePanelIcon i {
-  animation: rxct-organize-turn 1.8s linear infinite;
-}
-.organizePanelCopy {
-  min-width: 0;
-}
-.organizePanelEyebrow {
-  display: block;
-  color: var(--accent, #ba7d46);
-  font-size: 9px;
-  font-weight: 800;
-  letter-spacing: .11em;
-}
-.organizePanelCopy h3 {
-  margin: 3px 0 2px;
-  color: var(--ink, #243b36);
-  font-size: 13px;
-  font-weight: 760;
-  letter-spacing: -.02em;
-}
-.organizePanelCopy p {
-  margin: 0;
-  color: var(--muted, #71817a);
-  font-size: 10px;
-  line-height: 1.45;
-}
-.organizeButton {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  min-height: 36px;
-  padding: 9px 12px;
-  border: 0;
-  border-radius: 9px;
-  background: var(--primary, #164a45);
-  color: #fff;
-  font: inherit;
-  font-size: 10px;
-  font-weight: 750;
-  cursor: pointer;
-  transition: transform .18s ease, opacity .18s ease;
-}
-.organizeButton:not(:disabled):active {
-  transform: scale(.97);
-}
-.organizeButton:disabled {
-  cursor: wait;
-  opacity: .72;
-}
-.organizeComplete {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 6px;
-  color: var(--primary, #164a45);
-  font-size: 10px;
-  font-weight: 750;
-}
-.organizeProgressBlock {
-  margin: 13px 0 0 50px;
-}
-.organizeProgressTrack {
-  height: 5px;
-  overflow: hidden;
-  border-radius: 10px;
-  background: rgba(22, 74, 69, .12);
-}
-.organizeProgressTrack > span {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--primary, #164a45);
-  transition: width .35s ease;
-}
-.organizeProgressTrack > .organizeProgressIndeterminate {
-  width: 38%;
-  background: linear-gradient(90deg, transparent, var(--primary, #164a45), transparent);
-  animation: rxct-organize-sweep 1.25s ease-in-out infinite;
-}
-.organizeProgressMeta {
-  display: flex;
-  justify-content: space-between;
-  gap: 10px;
-  margin-top: 6px;
-  color: var(--muted, #71817a);
-  font-size: 9px;
-}
-.organizeProgressMeta strong {
-  flex: 0 0 auto;
-  color: var(--primary, #164a45);
-  font-variant-numeric: tabular-nums;
-}
-.organizePreparation {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  margin: 10px 0 0 50px;
-  color: var(--muted, #71817a);
-  font-size: 9px;
-}
-.organizePreparationDot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent, #ba7d46);
-  box-shadow: 0 0 0 3px rgba(186, 125, 70, .13);
-  animation: rxct-organize-pulse 1.5s ease-in-out infinite;
-}
-.organizeSummaryCard {
+/* Compact library utility — quiet by default, visible only when useful. */
+.organizeTool {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin: 12px 0 0 50px;
-  padding-top: 10px;
-  border-top: 1px solid rgba(22, 74, 69, .1);
+  min-width: 0;
+  margin: 0 18px 8px;
+  padding: 9px 2px;
+  border-bottom: 1px solid rgba(22, 74, 69, .09);
+  color: var(--ink, #243b36);
 }
-.organizeSummaryCard > div:first-child {
+.organizeToolMain {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+.organizeToolMark {
+  display: grid;
+  flex: 0 0 27px;
+  width: 27px;
+  height: 27px;
+  place-items: center;
+  border-radius: 7px;
+  background: rgba(22, 74, 69, .065);
+  color: var(--primary, #164a45);
+  font-size: 12px;
+}
+.organizeToolText {
   display: grid;
   gap: 2px;
+  min-width: 0;
 }
-.organizeSummaryCard strong {
-  color: var(--primary, #164a45);
+.organizeToolText strong {
+  overflow: hidden;
+  color: var(--ink, #243b36);
   font-size: 11px;
+  font-weight: 650;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.organizeSummaryCard span,
-.organizeSummaryCard small {
+.organizeToolText span {
+  overflow: hidden;
   color: var(--muted, #71817a);
   font-size: 9px;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.organizeSummaryActions {
+.organizeToolAction {
   display: flex;
   flex: 0 0 auto;
-  gap: 7px;
+  align-items: center;
+  gap: 6px;
 }
-.organizeSummaryActions button {
-  padding: 7px 9px;
-  border: 1px solid rgba(22, 74, 69, .18);
-  border-radius: 7px;
+.organizeToolAction button,
+.organizeToolSummary button {
+  min-height: 28px;
+  padding: 5px 9px;
+  border: 1px solid rgba(22, 74, 69, .16);
+  border-radius: 6px;
   background: transparent;
   color: var(--primary, #164a45);
   font: inherit;
   font-size: 9px;
-  font-weight: 750;
+  font-weight: 650;
   cursor: pointer;
 }
-@keyframes rxct-organize-turn {
-  to { transform: rotate(360deg); }
+.organizeToolAction button:hover,
+.organizeToolSummary button:hover {
+  background: rgba(22, 74, 69, .055);
 }
-@keyframes rxct-organize-sweep {
-  0% { transform: translateX(-110%); }
-  100% { transform: translateX(290%); }
+.organizeToolStatus,
+.organizeToolDone {
+  color: var(--muted, #71817a);
+  font-size: 9px;
+  font-weight: 600;
+  white-space: nowrap;
 }
-@keyframes rxct-organize-pulse {
-  50% { opacity: .45; transform: scale(.8); }
+.organizeToolDone {
+  color: var(--primary, #164a45);
+}
+.organizeToolProgress {
+  position: absolute;
+  right: 0;
+  bottom: -1px;
+  left: 0;
+  height: 2px;
+  overflow: hidden;
+  background: rgba(22, 74, 69, .07);
+}
+.organizeToolProgress > span {
+  display: block;
+  height: 100%;
+  background: var(--primary, #164a45);
+  transition: width .3s ease;
+}
+.organizeToolProgress > .isIndeterminate {
+  width: 32%;
+  background: linear-gradient(90deg, transparent, var(--primary, #164a45), transparent);
+  animation: rxct-tool-progress 1.6s ease-in-out infinite;
+}
+.organizeToolSummary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  width: 100%;
+  padding: 7px 0 0 36px;
+  color: var(--muted, #71817a);
+  font-size: 9px;
+}
+.organizeToolSummary > span {
+  margin-right: auto;
+}
+.organizeToolSummary strong {
+  color: var(--primary, #164a45);
+  font-variant-numeric: tabular-nums;
+}
+@keyframes rxct-tool-progress {
+  from { transform: translateX(-120%); }
+  to { transform: translateX(420%); }
 }
 @media (max-width: 620px) {
-  .organizePanel {
-    margin: 0 10px 9px;
-    padding: 12px;
+  .organizeTool {
+    margin-right: 12px;
+    margin-left: 12px;
+    gap: 8px;
   }
-  .organizePanelTop {
-    align-items: flex-start;
-    flex-direction: column;
-    gap: 11px;
+  .organizeToolAction button {
+    padding-right: 7px;
+    padding-left: 7px;
   }
-  .organizeButton {
-    width: 100%;
+  .organizeToolSummary {
+    padding-left: 0;
   }
-  .organizeProgressBlock,
-  .organizePreparation,
-  .organizeSummaryCard {
-    margin-left: 0;
-  }
-  .organizeSummaryCard {
-    align-items: flex-start;
-    flex-direction: column;
+}
+@media (prefers-reduced-motion: reduce) {
+  .organizeToolProgress > .isIndeterminate {
+    animation: none;
+    width: 55%;
   }
 }
