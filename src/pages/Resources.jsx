@@ -1689,6 +1689,7 @@ if (controller.signal.aborted) return;
             )}
             <span>{preparationWaiting > 0 ? `Preparing ${preparationWaiting} in the background` : levelLabel || "Your course-aware archive"}</span>
           </div>
+          </ResourceErrorBoundary>
                     <input
             ref={fileInput}
             type="file"
