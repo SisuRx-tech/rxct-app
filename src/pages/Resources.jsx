@@ -5,14 +5,10 @@ import { getSelectedCourses } from "../services/courseSelection";
 import { readAccountStorage, writeAccountStorage } from "../services/accountStorage";
 import { getCoursesForProfile, OAU_PHARMD_COURSES } from "../data/oauPharmdCourses";
 import {
-  fingerprint,
   hashPdfContent,
   renameDuplicateResource,
   getResources,
   recoverProcessingResources,
-  getCourseDescriptions,
-  saveCourseDescription,
-  rememberCorrection,
   removeResource,
   saveResource,
 } from "../services/resourceLibrary";
@@ -34,11 +30,9 @@ import {
 } from "../services/backgroundJobs";
 import {
   formatConfidence,
-  recognizeCourse,
 } from "../services/courseRecognition";
 import { getAllNotes } from "../services/notes";
 import { normalizeUserProfile } from "../services/userProfile";
-import { getAcademicContext } from "../services/academicContext";
 import { getStudyTasks, interpretStudyIntent, saveStudyTask, completeStudyTask, deleteStudyTask } from "../services/studyBrain";
 import {
   deleteCloudResource,
@@ -165,21 +159,6 @@ const LIBRARY_SUBJECTS = [...new Map(
   OAU_PHARMD_COURSES.map((course) => getSubjectForCourse(course)).filter(Boolean).map((subject) => [subject.id, subject]),
 ).values()].sort((a, b) => a.name.localeCompare(b.name));
 
-function getSubjectRecognition(recognition) {
-  const ranked = new Map();
-  for (const candidate of recognition?.suggestions || []) {
-    // recognizeCourse suggestions contain a full course object; older records may only have courseId.
-    const course = candidate.course || OAU_PHARMD_COURSES.find((item) => item.id === candidate.courseId);
-    const subject = getSubjectForCourse(course);
-    if (!subject) continue;
-    const current = ranked.get(subject.id) || { ...subject, score: 0, evidenceCount: 0 };
-    current.score = Math.max(current.score, Number(candidate.score) || 0);
-    current.evidenceCount += 1;
-    ranked.set(subject.id, current);
-  }
-  return [...ranked.values()].sort((a, b) => b.score - a.score);
-}
-
 function getResourceSubject(resource) {
   if (resource?.subjectId && resource?.subject) return { id: resource.subjectId, name: resource.subject };
   const legacyCourse = resource?.course || OAU_PHARMD_COURSES.find((course) => course.id === resource?.courseId);
@@ -199,12 +178,6 @@ function isLibraryVisibleResource(resource) {
   if (resource.publicationStatus === "staged") return false;
   return !["processing", "staged", "analysing", "awaiting-classification", "recognition-uncertain", "recognition-failed"]
     .includes(resource.recognitionStatus);
-}
-
-function getDocumentUnderstandingStatus(recognition, assignedCourse) {
-  if (assignedCourse) return "classified";
-  if (!recognition || recognition.noMatch || recognition.ambiguous) return "recognition-uncertain";
-  return "recognized";
 }
 
 function buildImportedResource(item, contentHash, accountId, status = "processing", source = "local") {
@@ -264,7 +237,6 @@ function Resources() {
   const [clearingAll, setClearingAll] = useState(false);
   const pendingResource = pendingResources[0]?.resource || null;
   const [notes] = useState(getAllNotes);
-  const [courseDescriptions, setCourseDescriptions] = useState({});
   const [shareOpen, setShareOpen] = useState(false);
   const [shareSelection, setShareSelection] = useState([]);
   const [shareLink, setShareLink] = useState("");
@@ -433,7 +405,6 @@ function Resources() {
     const placedLocalItems = applyCurriculumPlacement(currentLocalItems);
     let items = placedLocalItems;
     setResources(items.filter(isLibraryVisibleResource));
-    setCourseDescriptions(descriptions);
 
     // Resume local-only preparation from IndexedDB checkpoints after an app
     // close. This does not classify documents or contact Gemini.
@@ -512,7 +483,7 @@ function Resources() {
     }
     setResources(items.filter(isLibraryVisibleResource));
     setCourseDescriptions(descriptions);
-  }, [accountId, currentCurriculumIds, profileLevel, profileSemester, runOrganization]);
+  }, [accountId, currentCurriculumIds, runOrganization]);
 
 
 
@@ -990,19 +961,7 @@ function Resources() {
     }
   };
 
-  const saveDescription = async (courseId, description) => {
-    try {
-      const saved = saveCourseDescription(accountId, courseId, description);
-      if (!saved) throw new Error("Could not save the course description on this device.");
-      setCourseDescriptions(getCourseDescriptions(accountId));
-      notify("success", "Course information saved.");
-    } catch (saveError) {
-      notify("error", saveError.message || "Could not save course information.");
-    }
-  };
 
- 
-  
   const openResource = async (resource) => {
     // Open synchronously from the button click so Chrome does not classify
     // the later blob navigation (after async storage/download work) as an
@@ -1291,7 +1250,6 @@ if (controller.signal.aborted) return;
     );
     let importedCount = 0;
     const failedFiles = [];
-    const unassignedResources = [];
     let job = null;
     const importStartedAt = Date.now();
 
@@ -2390,7 +2348,7 @@ function CoursePrompt({ resource, selectedCourseId, setSelectedCourseId, suggest
   );
 }
 
-function CourseCoverage({ courses, resources, onOpen }) {
+function CourseCoverage({ resources, onOpen }) {
   const [expanded, setExpanded] = useState(null);
   const subjects = [...new Map(resources.map((resource) => getResourceSubject(resource)).filter(Boolean).map((subject) => [subject.id, subject])).values()].sort((a,b)=>a.name.localeCompare(b.name));
   return (
