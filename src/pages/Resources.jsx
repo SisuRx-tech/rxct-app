@@ -230,7 +230,7 @@ function Resources() {
   const { setUploadStatus } = useOutletContext();
   const fileInput = useRef(null);
   const [resources, setResources] = useState([]);
-  const [activeTab, setActiveTab] = useState("Organized");
+  const [activeTab, setActiveTab] = useState("All");
   const tabsRef = useRef(null);
   const [activeCourseId, setActiveCourseId] = useState(null);
   const [query, setQuery] = useState("");
@@ -497,8 +497,7 @@ function Resources() {
     setResources(items.filter(isLibraryVisibleResource));
 
     // Resume local-only preparation from IndexedDB checkpoints after an app
-    // close. This does not classify documents or contact Gemini.
-    const preparationJobs = activeJobs.filter((job) => job.type === "document-preparation" && job.status === "running");
+    // close. This does not classify documents or contact Gemini.    const preparationJobs = activeJobs.filter((job) => job.type === "document-preparation" && job.status === "running");
     const preparationJob = preparationJobs[0] || null;
     const unpreparedIds = currentLocalItems
       .filter((item) => !getResourceSubject(item) && item.assignmentStatus !== "skipped" && !item.preparedIntelligence)
@@ -725,6 +724,7 @@ function Resources() {
   const waitingToOrganizeCount = resources.filter((item) =>
     !getResourceSubject(item) && item.assignmentStatus !== "skipped",
   ).length;
+  const hasResources = resources.length > 0;
   const pastQuestionResources = filteredResources.filter((item) => item.documentType === "past-question");
   const activeSubject = LIBRARY_SUBJECTS.find((subject) => subject.id === activeCourseId);
   const courseResources = activeSubject
@@ -998,7 +998,6 @@ function Resources() {
 
   const clearAllResources = async () => {
     if (!accountId || clearingAll || clearCountdown > 0) return;
-
     setClearingAll(true);
     const snapshot = [...resources];
     const removedIds = new Set();
@@ -1497,8 +1496,7 @@ if (controller.signal.aborted) return;
 
       const batch = await importDocuments({
         accountId,
-        items: selectedItems,
-        signal: controller.signal,
+        items: selectedItems,        signal: controller.signal,
         loadItem: async (item, signal) => ({
           ...item,
           file: await downloadDrivePdf(item, activeDriveToken, signal),
@@ -1644,8 +1642,8 @@ if (controller.signal.aborted) return;
       <section className={styles.hero}>
         <div className={styles.heroCopy}>
           <span className={styles.eyebrow}>YOUR STUDY LIBRARY</span>
-          <h1>Keep the useful close.</h1>
-          <p>Upload your course materials and RxCT will help keep them organized.</p>
+          <h1>{hasResources ? "Keep the useful close." : "Your library starts here."}</h1>
+          <p>{hasResources ? "Upload your course materials and RxCT will help keep them organized." : "Bring your course materials together. RxCT will help arrange them by subject."}</p>
           <ResourceErrorBoundary message="Organize is temporarily unavailable. Your documents remain saved.">
           <div className={styles.heroActions}>
             <button className={styles.primaryAction} type="button" onClick={openUpload} disabled={uploading}>
@@ -1657,10 +1655,10 @@ if (controller.signal.aborted) return;
                 className={styles.secondaryButton}
                 type="button"
                 onClick={() => runOrganization()}
-                disabled={organizing || !resources.some((item) => !getResourceSubject(item) && item.assignmentStatus !== "skipped" && item.preparedIntelligence)}
+                disabled={organizing}
               >
                 <i className={organizing ? "fa-solid fa-spinner fa-spin" : "fa-solid fa-wand-magic-sparkles"} />
-                {organizing ? "Organizing…" : `Organize library · ${waitingToOrganizeCount} waiting`}
+                {organizing ? "Organizing…" : `Organize all · ${waitingToOrganizeCount} waiting`}
               </button>
             )}
             {organizing && organizeProgress && (
@@ -1702,7 +1700,7 @@ if (controller.signal.aborted) return;
           />
         </div>
 
-        <div className={styles.heroAside}>
+        {hasResources && <div className={styles.heroAside}>
           <span className={styles.heroLabel}>
             <i className="fa-solid fa-book-open" /> SUGGESTIONS
           </span>
@@ -1716,10 +1714,10 @@ if (controller.signal.aborted) return;
               Course suggestions will appear here.
             </p>
           )}
-        </div>
+        </div>}
       </section>
 
-      <section className={styles.resumeSection}>
+      {hasResources && <section className={styles.resumeSection}>
         <div>
           <span className={styles.sectionKicker}>LAST RESOURCE SESSION</span>
           <h2>Pick up where you left off</h2>
@@ -1732,7 +1730,7 @@ if (controller.signal.aborted) return;
             Open again <i className="fa-solid fa-arrow-right" />
           </button>
         )}
-      </section>
+      </section>}
 
       <section className={`${styles.libraryShell} libraryShellRoot`} aria-label="Your resource library">
         <div className={`${styles.libraryToolbar} libraryToolbarRoot`}>
@@ -1753,10 +1751,10 @@ if (controller.signal.aborted) return;
 
         <div ref={tabsRef} className={`${styles.libraryTabs} libraryTabsRoot`} role="tablist" aria-label="Library organization">
           {[
+            ["All", resources.length],
             ["Organized", organizedResources.length],
             ["Unorganized", unorganizedResources.length],
             ["Past Questions", pastQuestionResources.length],
-            ["All", resources.length],
             ["Coverage", null],
           ].map(([tab, count]) => (
             <button
@@ -1776,7 +1774,13 @@ if (controller.signal.aborted) return;
           ))}
         </div>
 
-        <div className={`${styles.libraryContent} libraryContentRoot`}>
+        {!hasResources ? (
+          <div className={styles.empty}>
+            <div className={styles.emptyIcon}><i className="fa-regular fa-folder-open" /></div>
+            <div><h3>Your library is empty</h3><p>Upload your first course materials to start building your study archive.</p></div>
+            <button className={styles.primaryAction} type="button" onClick={openUpload} disabled={uploading}><i className="fa-solid fa-cloud-arrow-up" /> Upload documents</button>
+          </div>
+        ) : <div className={`${styles.libraryContent} libraryContentRoot`}>
           {activeTab === "Coverage" ? (
             <CourseCoverage
               courses={offeredCourses}
@@ -1843,10 +1847,10 @@ if (controller.signal.aborted) return;
               onDelete={deleteResource}
             />
           )}
-        </div>
+        </div>}
       </section>
 
-      <div className={styles.libraryFooterActions}>
+      {hasResources && <div className={styles.libraryFooterActions}>
         <button className={styles.primaryAction} type="button" onClick={openUpload} disabled={uploading}>
           <i className="fa-solid fa-cloud-arrow-up" /> Upload documents
         </button>
@@ -1856,9 +1860,9 @@ if (controller.signal.aborted) return;
         <button className={styles.toolButton} type="button" onClick={startShare} disabled={!resources.length}>
           <i className="fa-solid fa-arrow-up-from-bracket" /> Export library
         </button>
-      </div>
+      </div>}
 
-      <section className={styles.notesSection}>
+      {hasResources && <section className={styles.notesSection}>
         <div className={styles.notesHeading}>
           <div>
             <span className={styles.sectionKicker}>JOTTER</span>
@@ -1885,9 +1889,9 @@ if (controller.signal.aborted) return;
             <p>Notes from medicines and resources will collect here as you study.</p>
           </div>
         )}
-      </section>
+      </section>}
 
-      <section className="resourceClearAllSection" aria-label="Library maintenance">
+      {hasResources && <section className="resourceClearAllSection" aria-label="Library maintenance">
         <div>
           <strong>Clear all resources</strong>
           <p>Remove this account's resource entries from this device and cloud library.</p>
@@ -1900,7 +1904,7 @@ if (controller.signal.aborted) return;
         >
           Clear library
         </button>
-      </section>
+      </section>}
 
       {clearAllOpen && (
         <div className={styles.modalBackdrop}>
@@ -1997,8 +2001,7 @@ if (controller.signal.aborted) return;
             <div className={styles.modalActions}>
               <button type="button" className="resourceDeleteAction" onClick={confirmDeleteResource}>Remove document</button>
               <button type="button" className={styles.secondaryButton} onClick={() => setRemoveTarget(null)}>Keep document</button>
-            </div>
-          </section>
+            </div>          </section>
         </div>
       )}
 
@@ -2497,8 +2500,7 @@ function ResourceCard({ resource, onOpen, onAssign, onDelete }) {
   const assignmentRef = useRef(null);
   useEffect(() => {
     if (!assignmentOpen) return;
-    const handleOutsideTap = (event) => {
-      if (!assignmentRef.current?.contains(event.target)) setAssignmentOpen(false);
+    const handleOutsideTap = (event) => {      if (!assignmentRef.current?.contains(event.target)) setAssignmentOpen(false);
     };
     document.addEventListener("pointerdown", handleOutsideTap);
     return () => document.removeEventListener("pointerdown", handleOutsideTap);
