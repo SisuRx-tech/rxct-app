@@ -484,7 +484,16 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
       bestSubject.score >= 0.62 &&
       (!secondSubject || bestSubject.score - secondSubject.score >= 0.10),
     );
-    const assignedSubject = getSubjectForCourse(learnedCourse) || (subjectIsConfident ? bestSubject : null);
+    // The course recognizer already evaluates independent evidence, code/title
+    // matches, ambiguity and profile context. Trust its explicit auto decision
+    // for ordinary extracted text instead of applying a second, inconsistent
+    // threshold after collapsing course candidates into broader subjects.
+    const locallyVerifiedSubject = canClassify && recognition.highConfidence
+      ? getSubjectForCourse(recognition.best?.course)
+      : null;
+    const assignedSubject = getSubjectForCourse(learnedCourse)
+      || locallyVerifiedSubject
+      || (subjectIsConfident ? bestSubject : null);
     // Course and document type are separate dimensions: a past question can
     // belong to a known course. A strong visual PQ signal must not be hidden
     // merely because course recognition also succeeded.
@@ -495,8 +504,16 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
       geminiResult.evidence?.documentType === "past-question"
       || geminiResult.evidence?.isQuestionHeavy === true
     );
-    documentType = geminiQuestionSignal
-      ? { type: "past-question", confidence: geminiResult.confidence, evidence: { reason: "visual-question-signal" } }
+    // Subject and document type are independent: preserve past-question
+    // classification even when the subject was confidently recognized.
+    documentType = geminiQuestionSignal || detectedDocumentType.type === "past-question"
+      ? {
+        type: "past-question",
+        confidence: geminiQuestionSignal ? geminiResult.confidence : detectedDocumentType.confidence,
+        evidence: geminiQuestionSignal
+          ? { reason: "visual-question-signal" }
+          : detectedDocumentType.evidence,
+      }
       : assignedSubject
         ? { type: "course", confidence: recognition.confidence, evidence: { reason: "confident-subject-recognition" } }
         : detectedDocumentType;
