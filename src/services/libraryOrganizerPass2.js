@@ -7,6 +7,18 @@ import { RXCT_SUBJECTS } from "../data/rxctSubjects.js";
 import { rankPass2Candidates, SILENT_PLACEMENT_THRESHOLD, ORGANIZE_GEMINI_CHUNK_SIZE, ORGANIZE_PASS2_GEMINI_PAGES } from "./organizeRunPolicy.js";
 import { logImportFailure } from "./importDiagnostics";
 
+const PASS2_LOCAL_WATCHDOG_MS = 20_000;
+
+function withDocumentWatchdog(task, milliseconds = PASS2_LOCAL_WATCHDOG_MS) {
+  let timer;
+  return Promise.race([
+    Promise.resolve().then(task),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("This document took too long to read automatically.")), milliseconds);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
 function pageSample(pageCount) {
   const count = Math.max(1, Number(pageCount) || 1);
   if (count <= 12) return Array.from({ length: count }, (_, index) => index + 1);
@@ -60,24 +72,27 @@ export async function runLibraryPass2({
     signal?.addEventListener("abort", abortLocal, { once: true });
     const watchdog = setTimeout(() => localController.abort(), 20_000);
     try {
-      const format = getDocumentFormat(resource.name);
-      const isPdf = format.key === "pdf";
-      const isImage = ["jpg", "jpeg", "png", "webp"].includes(format.key);
-      const isHandwritten = resource.visualEvidence?.isHandwritten === true;
-      let text = "";
-      let resolution = "full-text";
+      const { isPdf, isImage, isHandwritten, text, resolution } = await withDocumentWatchdog(async () => {
+        const format = getDocumentFormat(resource.name);
+        const pdf = format.key === "pdf";
+        const image = ["jpg", "jpeg", "png", "webp"].includes(format.key);
+        const handwritten = resource.visualEvidence?.isHandwritten === true;
+        let extractedText = "";
+        let method = "full-text";
 
-      if (isPdf && resource.preparedIntelligence?.kind === "visual" && !isHandwritten) {
-        const pages = pageSample(resource.preparedIntelligence.pageCount);
-        const ocr = await ocrPdfPages(resource.blob, null, pages, { signal: localController.signal });
-        text = String(ocr.text || "").slice(0, 80_000);
-        resolution = "local-ocr";
-      } else if (!isImage && resource.preparedIntelligence?.kind !== "visual") {
-        const extracted = isPdf
-          ? await extractPdfText(resource.blob, null, { maxPages: 12, maxChars: 80_000 })
-          : await extractDocumentContent(resource.blob, null);
-        text = String(extracted.text || "").slice(0, 80_000);
-      }
+        if (pdf && resource.preparedIntelligence?.kind === "visual" && !handwritten) {
+          const pages = pageSample(resource.preparedIntelligence.pageCount);
+          const ocr = await ocrPdfPages(resource.blob, null, pages, { signal: localController.signal });
+          extractedText = String(ocr.text || "").slice(0, 80_000);
+          method = "local-ocr";
+        } else if (!image && resource.preparedIntelligence?.kind !== "visual") {
+          const extracted = pdf
+            ? await extractPdfText(resource.blob, null, { maxPages: 12, maxChars: 80_000 })
+            : await extractDocumentContent(resource.blob, null);
+          extractedText = String(extracted.text || "").slice(0, 80_000);
+        }
+        return { isPdf: pdf, isImage: image, isHandwritten: handwritten, text: extractedText, resolution: method };
+      });
 
       if (text.trim()) {
         const recognition = recognizeSubject({
