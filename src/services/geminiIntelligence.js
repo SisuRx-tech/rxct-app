@@ -1,7 +1,7 @@
 import { readAccountStorage, writeAccountStorage } from "./accountStorage";
 import { supabase } from "./supabase";
 import { buildGeminiRequest } from "./geminiIntelligenceCore";
-import { buildSubjectCatalog } from "./subjectRecognition";
+import { buildGeminiBatchSubjectPayload } from "./subjectRecognition";
 import { logImportEvent, logImportFailure } from "./importDiagnostics";
 
 export const GEMINI_CONSENT_KEY = "gemini-document-intelligence-consent";
@@ -234,7 +234,7 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
     logImportEvent("gemini.chunk.start", { chunkIndex, chunkCount: chunks.length, documentCount: chunk.length, pageCount: chunk.reduce((sum, doc) => sum + doc.pages.length, 0) });
     const payload = {
       action: "understand_batch",
-      subjects: buildSubjectCatalog(chunk.flatMap((doc) => doc.subjects || [])),
+      ...buildGeminiBatchSubjectPayload(chunk),
       documents: chunk.map((doc) => ({
         id: String(doc.id),
         filename: String(doc.filename || "document").slice(0, 255),
