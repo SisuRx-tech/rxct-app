@@ -111,7 +111,6 @@ export async function organizeLibrary({
 
   let organized = 0;
   let uncertain = [];
-  let queued = [];
   const completedIds = new Set(job.checkpoint?.completedIds || []);
   const queuedIds = new Set(job.checkpoint?.queuedIds || []);
   const byId = new Map(prepared.map((item) => [item.id, item]));
@@ -165,7 +164,6 @@ export async function organizeLibrary({
       const result = results.get(resource.id);
       if (!result || result.status === "queued" || result.status === "failed") {
         queuedIds.add(resource.id);
-        queued.push(resource.id);
         await saveResource({
           ...resource,
           organizationStatus: "queued",
@@ -200,9 +198,13 @@ export async function organizeLibrary({
     });
   }
 
-  // Re-check the durable resource records, so a resumed call never relies on
-  // an in-memory result map from the previous page session.
+  // Queued visual work is durable and retried in the background with
+  // exponential backoff. If the tab closes, the IndexedDB job checkpoint is
+  // resumed when the library opens again.
   if (queuedIds.size) {
+    const retryCount = Math.max(0, Number(job.checkpoint?.retryCount) || 0) + 1;
+    const retryDelayMs = Math.min(15 * 60_000, 60_000 * (2 ** Math.min(4, retryCount - 1)));
+    const retryAt = new Date(Date.now() + retryDelayMs).toISOString();
     await updateBackgroundJob(accountId, job.id, {
       status: "running",
       stage: "queued",
@@ -211,14 +213,23 @@ export async function organizeLibrary({
         resourceIds: prepared.map((item) => item.id),
         completedIds: [...completedIds],
         queuedIds: [...queuedIds],
-        retryAfter: new Date(Date.now() + 60_000).toISOString(),
+        retryCount,
+        retryAfter: retryAt,
       },
     });
     onProgress?.({ stage: "queued", completed: completedIds.size, total: prepared.length, waiting: waitingPreparation + queuedIds.size });
-    // A single delayed pass per invocation avoids a tight loop. The persisted
-    // checkpoint is resumed on the next app open if the browser is closed.
-    await wait(60_000);
-    const refreshed = await getResources(accountId);
+    globalThis.setTimeout?.(() => {
+      organizeLibrary({
+        accountId,
+        profile,
+        resumeJobId: job.id,
+        onProgress,
+        onUncertain,
+      }).catch((error) => logImportFailure("library.organize.background-resume", error, { jobId: job.id }));
+    }, retryDelayMs);
+  }
+
+  const refreshed = await getResources(accountId);
     const retryDocs = refreshed.filter((item) => queuedIds.has(item.id) && item.preparedIntelligence);
     if (retryDocs.length && !signal?.aborted) {
       const retryResults = await requestGeminiBatchEvidence({
