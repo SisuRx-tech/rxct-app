@@ -669,6 +669,22 @@ function Resources() {
     setToast({ type, message, id: Date.now() });
   }, []);
 
+  const startBackgroundPreparation = useCallback((items) => {
+    if (!accountId || !items?.length) return;
+    setPreparationWaiting((current) => current + items.length);
+    void prepareLibraryDocuments({
+      accountId,
+      resourceIds: items.map((item) => item.id),
+      onProgress: ({ waiting }) => setPreparationWaiting(waiting),
+    }).then(async () => {
+      const updated = await getResources(accountId);
+      setResources(updated.filter(isLibraryVisibleResource));
+      setPreparationWaiting(0);
+    }).catch((error) => {
+      console.warn("Local document preparation will resume from the saved library.", error);
+    });
+  }, [accountId]);
+
   const runOrganization = useCallback(async ({ resumeJobId = null, skipVisual = false } = {}) => {
     if (!accountId || organizing) return;
     setOrganizing(true);
@@ -705,7 +721,7 @@ function Resources() {
     } finally {
       setOrganizing(false);
     }
-  }, [accountId, organizing, notify, profileLevel, profileSemester]);
+  }, [accountId, organizing, notify, profileLevel, profileSemester, startBackgroundPreparation]);
 
   const dismissToast = () => setToastClosing(true);
 
@@ -1084,23 +1100,7 @@ function Resources() {
         ...batch.resources.filter(isLibraryVisibleResource),
         ...current.filter((resource) => !batch.resources.some((saved) => saved.id === resource.id)),
       ]);
-      setPreparationWaiting((current) => current + batch.resources.length);
-      if (batch.resources.length) {
-        void prepareLibraryDocuments({
-          accountId,
-          resourceIds: batch.resources.map((resource) => resource.id),
-          onProgress: ({ completed, total, waiting }) => {
-            setPreparationWaiting(waiting);
-            setOrganizeProgress({ stage: "preparing", completed, total, waiting });
-          },
-        }).then(async () => {
-          const updated = await getResources(accountId);
-          setResources(updated.filter(isLibraryVisibleResource));
-          setPreparationWaiting(0);
-        }).catch((error) => {
-          console.warn("Local document preparation remains queued.", error);
-        });
-      }
+      startBackgroundPreparation(batch.resources);
 
       const summary = [
         `${batch.stored ?? batch.imported} stored`,
