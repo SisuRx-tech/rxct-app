@@ -1302,16 +1302,30 @@ function Resources() {
                 if (hasReliableVisualEvidence(initial) && initial.status !== "failed") continue;
                 try {
                   logImportEvent("gemini.visual-fallback.start", { documentId: candidate.id, pageCount: candidate.pages.length }, "warn");
-                  const fallback = await requestGeminiEvidence({
-                    accountId,
-                    contentHash: `${candidate.contentHash}:automatic-visual-fallback`,
-                    filename: candidate.filename,
-                    pages: candidate.pages.slice(0, 2),
-                    existingText: candidate.existingText || "",
-                    profile: { level: profileLevel, semester: profileSemester },
-                    signal,
-                    onProgress: (progress) => onProgress?.({ ...progress, total: entries.length }),
-                  });
+                  let fallback = null;
+                  for (let attempt = 0; attempt < 2; attempt += 1) {
+                    try {
+                      fallback = await requestGeminiEvidence({
+                        accountId,
+                        contentHash: `${candidate.contentHash}:automatic-visual-fallback`,
+                        filename: candidate.filename,
+                        pages: candidate.pages.slice(0, 2),
+                        existingText: candidate.existingText || "",
+                        profile: { level: profileLevel, semester: profileSemester },
+                        signal,
+                        onProgress: (progress) => onProgress?.({ ...progress, total: entries.length }),
+                      });
+                      break;
+                    } catch (error) {
+                      if (error?.name === "AbortError") throw error;
+                      const busy = /busy with other RxCT requests|could not schedule document analysis safely/i.test(String(error?.message || ""));
+                      if (!busy || attempt > 0) throw error;
+                      const advertisedWait = Number(String(error.message).match(/about (\\d+) seconds/i)?.[1]) || 2;
+                      const waitMs = Math.min(15_000, Math.max(1_000, advertisedWait * 1_000 + 350));
+                      logImportEvent("gemini.visual-fallback.slot-wait", { documentId: candidate.id, waitMs }, "warn");
+                      await new Promise((resolve) => setTimeout(resolve, waitMs));
+                    }
+                  }
                   if (hasReliableVisualEvidence(fallback)) {
                     visualResults.set(candidate.id, fallback);
                     logImportEvent("gemini.visual-fallback.success", { documentId: candidate.id, confidence: Number(fallback.confidence) || 0 });
