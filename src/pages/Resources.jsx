@@ -670,6 +670,44 @@ function Resources() {
     setToast({ type, message, id: Date.now() });
   }, []);
 
+  const runOrganization = useCallback(async ({ resumeJobId = null, skipVisual = false } = {}) => {
+    if (!accountId || organizing) return;
+    setOrganizing(true);
+    setOrganizeProgress({ stage: "starting", completed: 0, total: 0, waiting: 0 });
+    try {
+      const consentAlreadyPrompted = readAccountStorage("rxct-visual-consent-prompted-v1", false, accountId) === true;
+      const result = await organizeLibrary({
+        accountId,
+        profile: { level: profileLevel, semester: profileSemester },
+        resumeJobId,
+        skipVisual: skipVisual || consentAlreadyPrompted,
+        onProgress: setOrganizeProgress,
+      });
+      if (result.consentRequired) {
+        setConsentOpen(true);
+        return;
+      }
+      const updated = await getResources(accountId);
+      setResources(updated.filter(isLibraryVisibleResource));
+      const unresolved = (result.uncertain || []).map((resource) => ({
+        resource,
+        suggestedCourseId: resource.suggestions?.[0]?.subjectId || "",
+      }));
+      setPendingResources((current) => [...current, ...unresolved.filter((item) => !current.some((existing) => existing.resource.id === item.resource.id))]);
+      setPendingCourseId((current) => current || unresolved[0]?.suggestedCourseId || "");
+      setOrganizeProgress({
+        stage: result.waiting ? "queued" : "complete",
+        completed: result.organized + unresolved.length,
+        total: result.organized + unresolved.length + result.waiting,
+        waiting: result.waiting,
+      });
+    } catch (error) {
+      if (error?.name !== "AbortError") notify("error", error?.message || "Library organization paused. Your saved documents are unchanged.");
+    } finally {
+      setOrganizing(false);
+    }
+  }, [accountId, organizing, notify, profileLevel, profileSemester]);
+
   const dismissToast = () => setToastClosing(true);
 
   useEffect(() => {
