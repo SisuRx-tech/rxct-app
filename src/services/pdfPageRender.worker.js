@@ -17,7 +17,7 @@ self.onmessage = async (event) => {
       let canvas;
       try {
         const base = page.getViewport({ scale: 1 });
-        const scale = Math.min(1.5, Math.sqrt(900_000 / (base.width * base.height)));
+        const scale = Math.min(1.5, 1024 / Math.max(base.width, base.height));
         const viewport = page.getViewport({ scale });
         canvas = new OffscreenCanvas(
           Math.max(1, Math.ceil(viewport.width)),
@@ -26,7 +26,7 @@ self.onmessage = async (event) => {
         const context = canvas.getContext("2d");
         if (!context) throw new Error("Background PDF canvas is unavailable.");
         await page.render({ canvasContext: context, viewport }).promise;
-        const blob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.78 });
+        const blob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.7 });
         const bytes = new Uint8Array(await blob.arrayBuffer());
         let binary = "";
         const chunkSize = 0x8000;
