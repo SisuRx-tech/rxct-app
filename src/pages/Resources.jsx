@@ -3128,14 +3128,7 @@ function ResourceCard({ resource, onOpen, onAssign, onDelete, onReanalyse, reana
               ? <><i className="fa-solid fa-layer-group" /> {currentSubject.name}</>
               : "Needs a subject assignment"}
         </p>
-        {resource.processingError && <small className={styles.cardUpdated} role="status">Analysis needs retry: {resource.processingError}</small>}
         <div className={styles.cardActions}>
-          {onReanalyse && resource.blob && (
-            <button className={styles.openButton} type="button" disabled={reanalyzing} onClick={() => onReanalyse(resource)}>
-              <i className={`fa-solid ${reanalyzing ? "fa-spinner fa-spin" : "fa-rotate"}`} />
-              {reanalyzing ? "Analysing…" : "Retry analysis"}
-            </button>
-          )}
           <button className={styles.openButton} type="button" disabled={!hasOpenSource} onClick={() => onOpen(resource)}>
             <i className="fa-solid fa-file-arrow-up" /> {hasOpenSource ? "Open document" : "Source unavailable"}
           </button>
