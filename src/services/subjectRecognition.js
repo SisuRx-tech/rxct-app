@@ -149,8 +149,41 @@ function externalSubjectCandidate(document) {
 }
 
 export function recognizeSubject(document, profile = {}) {
+  const visualEvidence = document.visualEvidence || document.evidence || {};
+  const evidenceText = [
+    ...(Array.isArray(visualEvidence.titles) ? visualEvidence.titles : []),
+    ...(Array.isArray(visualEvidence.topics) ? visualEvidence.topics : []),
+    visualEvidence.summary || "",
+  ].filter(Boolean).join("\\n");
+  const enrichedDocument = {
+    ...document,
+    text: [document.text || document.content || document.extractedText || "", evidenceText].filter(Boolean).join("\\n"),
+  };
+  const candidateMap = new Map(
+    (Array.isArray(visualEvidence.subjectCandidates) ? visualEvidence.subjectCandidates : [])
+      .map((candidate) => {
+        const name = normalize(candidate?.name || candidate?.subject || "");
+        const id = String(candidate?.subjectId || candidate?.id || "").trim();
+        const subject = RXCT_SUBJECTS.find((item) => item.id === id || normalize(item.name) === name);
+        return subject ? [subject.id, Math.max(0, Math.min(1, Number(candidate.confidence) > 1
+          ? Number(candidate.confidence) / 100
+          : Number(candidate.confidence) || 0))] : null;
+      })
+      .filter(Boolean),
+  );
   const ranked = RXCT_SUBJECTS
-    .map((subject) => scoreSubject(subject, document, profile))
+    .map((subject) => {
+      const result = scoreSubject(subject, enrichedDocument, profile);
+      const candidateConfidence = candidateMap.get(subject.id) || 0;
+      if (candidateConfidence > result.score) {
+        return {
+          ...result,
+          score: Math.min(0.98, candidateConfidence * 0.92),
+          evidence: { ...result.evidence, modelSubjectCandidate: true },
+        };
+      }
+      return result;
+    })
     .sort((a, b) => b.score - a.score);
   const bestKnown = ranked[0] || null;
   const best = bestKnown && bestKnown.score >= 0.2
