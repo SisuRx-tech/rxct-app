@@ -643,7 +643,20 @@ function rankRankedCandidates(document, courses, profiles, documentFeatures, con
     ((best.codeMatch && best.score >= 0.78 && best.academicEvidenceScore >= 0.35) ||
       (best.score >= 0.82 && best.strongAcademicEvidence));
 
-  const shouldAutoAssign = profileSupportedAuto || (
+  // A course title is a useful identity anchor, but title text alone is not
+  // enough: textbooks, references and mixed notes can quote a course title.
+  // Require independent, distinctive subject content and a real lead over
+  // the next candidate before using the title to auto-organize.
+  const titleAnchoredContentMatch = Boolean(
+    (best.titlePhraseMatch || best.aliasPhraseMatch || best.headingTitleMatch) &&
+    best.evidence?.matchedTopicTerms?.length >= 2 &&
+    best.distinctiveEvidenceScore >= 0.40 &&
+    (best.topicEvidenceScore >= 0.28 || best.phraseEvidenceScore >= 0.24) &&
+    best.score >= 0.52 &&
+    gap >= 0.08
+  );
+
+  const shouldAutoAssign = profileSupportedAuto || titleAnchoredContentMatch || (
     best.score >= 0.60 &&
     gap >= 0.12 &&
     best.independentSignals >= 2 &&
@@ -677,6 +690,14 @@ function rankRankedCandidates(document, courses, profiles, documentFeatures, con
     gap,
     hasAcademicConflict,
     suggestionQuality: best.suggestionStrength,
+    autoAssignmentEvidence: {
+      profileSupported: profileSupportedAuto,
+      titleAnchoredContent: titleAnchoredContentMatch,
+      strongContent: strongContentMatch,
+      independentSignals: best.independentSignals,
+      score: best.score,
+      margin: gap,
+    },
     contradictoryAcademicCandidates: contradictoryAcademicCandidates.map((candidate) => candidate.course),
     reason: hasAcademicConflict
       ? "Course identity conflicts with strong academic evidence from another course. Manual confirmation is required."

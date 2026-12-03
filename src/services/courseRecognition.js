@@ -14,7 +14,7 @@ const STOP_WORDS = new Set([
 const CODE_PATTERN = /\b[A-Z]{2,5}\s*[-/]?\s*\d{3}[A-Z]?\b/g;
 const MAX_RECOGNITION_CACHE_ENTRIES = 128;
 const RECOGNITION_CACHE_TTL_MS = 5 * 60 * 1000;
-const RECOGNITION_ALGORITHM_VERSION = "recognition-v4";
+const RECOGNITION_ALGORITHM_VERSION = "recognition-v5";
 const recognitionCache = new Map();
 
 function normalize(value) {
