@@ -2127,7 +2127,7 @@ if (controller.signal.aborted) return;
       importedCount = batch.imported;
       failedFiles.push(...batch.failures.map(({ item, error }) => `${item.name}: ${error.message || "could not be imported"}`));
       unassignedResources.push(...batch.resources
-        .filter((resource) => !getResourceSubject(resource) && resource.documentType !== "past-question" && resource.documentType !== "uncertain")
+        .filter((resource) => !getResourceSubject(resource) && resource.documentType !== "uncertain")
         .map((resource) => ({ resource, suggestedCourseId: resource.suggestions?.[0]?.subjectId || "" })));
 
       await refresh();
