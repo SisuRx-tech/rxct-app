@@ -15,7 +15,7 @@ const hashB = "b".repeat(64);
 test("classification cache returns a hit without making it a miss", () => {
   const split = partitionClassificationCache(
     [{ id: "a", content_hash: hashA }],
-    [{ content_hash: hashA, classification: { documentType: "lecture-notes" }, model: "flash" }],
+    [{ content_hash: hashA, classification: { documentType: "lecture-notes", confidence: 92 }, model: "flash" }],
   );
   assert.equal(split.hits.length, 1);
   assert.equal(split.misses.length, 0);
@@ -30,7 +30,7 @@ test("classification cache leaves absent hashes as misses", () => {
 test("mixed batches separate cached hits from Gemini misses", () => {
   const split = partitionClassificationCache(
     [{ id: "a", content_hash: hashA }, { id: "b", content_hash: hashB }],
-    [{ content_hash: hashA, classification: {}, model: "flash" }],
+    [{ content_hash: hashA, classification: { documentType: "lecture-notes", confidence: 90 }, model: "flash" }],
   );
   assert.deepEqual(split.hits.map((entry) => entry.document.id), ["a"]);
   assert.deepEqual(split.misses.map((entry) => entry.id), ["b"]);
@@ -44,8 +44,9 @@ test("prompt or subject-list version changes invalidate cache keys", () => {
 test("cache rows contain classification metadata only", () => {
   const rows = buildClassificationCacheRows([{
     id: "a",
+    status: "completed",
     model: "flash",
-    evidence: { documentType: "lecture-notes", titles: ["Title"], summary: "Evidence", text: "must not persist" },
+    evidence: { documentType: "lecture-notes", confidence: 91, titles: ["Title"], summary: "Evidence", text: "must not persist" },
   }], [{ id: "a", content_hash: hashA, filename: "private.pdf", account_id: "private-user", pages: ["image"] }], "v1", "flash");
   assert.equal(rows.length, 1);
   assert.equal("filename" in rows[0], false);
