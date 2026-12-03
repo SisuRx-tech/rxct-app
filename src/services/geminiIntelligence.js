@@ -103,20 +103,26 @@ function waitForRetry(ms, signal) {
 }
 
 async function invokeBinaryBatchWithRetry(payload, signal) {
-  const maxAttempts = 4;
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+  let attempt = 0;
+  while (true) {
+    attempt += 1;
     throwIfAborted(signal);
     try {
       return await invokeBinaryBatch(payload, signal);
     } catch (error) {
       if (error?.name === "AbortError") throw error;
-      if (!["busy", "rate_limited"].includes(String(error?.code || "")) || attempt === maxAttempts) throw error;
-      const waitMs = Math.max(0, Number(error.retryAfterMs) || 10_500) + Math.floor(Math.random() * 1200) + 250;
-      logImportEvent("gemini.chunk.auto-retry", { attempt, maxAttempts, retryAfterMs: waitMs, code: error.code }, "warn");
+      const code = String(error?.code || "");
+      const maxAttempts = ["busy", "rate_limited"].includes(code) ? 4
+        : code === "provider_error" ? 3
+          : 1;
+      if (attempt >= maxAttempts) throw error;
+      const serverWait = Math.max(0, Number(error.retryAfterMs) || 10_500);
+      const jitter = Math.floor(Math.random() * 1200) + 250;
+      const waitMs = serverWait + jitter;
+      logImportEvent("gemini.chunk.auto-retry", { attempt, maxAttempts, retryAfterMs: waitMs, code }, "warn");
       await waitForRetry(waitMs, signal);
     }
   }
-  throw new Error("The document analysis queue could not be completed.");
 }
 
 export async function requestGeminiEvidence({
