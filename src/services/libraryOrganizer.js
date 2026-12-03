@@ -17,6 +17,7 @@ import {
   ORGANIZE_DOCUMENT_WATCHDOG_MS,
   canSilentlyPlace,
   getResumedForegroundElapsed,
+  restoreOrganizeCheckpoint,
 } from "./organizeRunPolicy.js";
 
 const chunksOf = (items, size = 10) => {
@@ -167,8 +168,10 @@ export async function organizeLibrary({
   let organized = 0;
   let uncertain = [];
   const eligibleIds = new Set(eligible.map((resource) => resource.id));
-  const completedIds = new Set(job.checkpoint?.completedIds || []);
-  const queuedIds = new Set((job.checkpoint?.queuedIds || []).filter((id) => eligibleIds.has(id)));
+  const restoredCheckpoint = restoreOrganizeCheckpoint(job.checkpoint, [...eligibleIds]);
+  const completedIds = restoredCheckpoint.completedIds;
+  const queuedIds = restoredCheckpoint.queuedIds;
+  foregroundBaseMs = Math.max(foregroundBaseMs, restoredCheckpoint.foregroundElapsedMs);
   const textItems = prepared.filter((item) =>
     item.preparedIntelligence.kind !== "visual" && !completedIds.has(item.id),
   );
