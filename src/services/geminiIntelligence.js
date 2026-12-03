@@ -2,6 +2,7 @@ import { readAccountStorage, writeAccountStorage } from "./accountStorage";
 import { supabase } from "./supabase";
 import { buildGeminiRequest } from "./geminiIntelligenceCore";
 import { buildGeminiBatchSubjectPayload } from "./subjectRecognition";
+import { getGeminiRetryMaxAttempts } from "./geminiBatchRetry";
 import { logImportEvent, logImportFailure } from "./importDiagnostics";
 
 export const GEMINI_CONSENT_KEY = "gemini-document-intelligence-consent";
@@ -113,9 +114,7 @@ async function invokeBinaryBatchWithRetry(payload, signal) {
     } catch (error) {
       if (error?.name === "AbortError") throw error;
       const code = String(error?.code || "");
-      const maxAttempts = ["busy", "rate_limited"].includes(code) ? 4
-        : code === "provider_error" ? 3
-          : 1;
+      const maxAttempts = getGeminiRetryMaxAttempts(code);
       if (attempt >= maxAttempts) throw error;
       const serverWait = Math.max(0, Number(error.retryAfterMs) || 10_500);
       const jitter = Math.floor(Math.random() * 1200) + 250;
