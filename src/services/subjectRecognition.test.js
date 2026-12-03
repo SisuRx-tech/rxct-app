@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { recognizeSubject } from "./subjectRecognition.js";
+import { buildSubjectCatalog, recognizeSubject } from "./subjectRecognition.js";
 
 test("recognizes Anatomy as a subject without requiring an ANA course code", () => {
   const result = recognizeSubject({
@@ -89,4 +89,18 @@ test("uses structured subject candidates when Gemini returns no transcript or ti
   });
   assert.equal(result.best?.subjectId, "pharmacokinetics");
   assert.equal(result.highConfidence, true);
+});
+
+
+test("builds the canonical subject catalog supplied with Gemini classification requests", () => {
+  const catalog = buildSubjectCatalog([
+    { id: "anatomy", name: "Anatomy" },
+    { id: "pharmaceutics", name: "Pharmaceutics" },
+    { id: "anatomy", name: "Duplicate Anatomy" },
+    { id: "", name: "Invalid" },
+  ]);
+  assert.deepEqual(catalog, [
+    { id: "anatomy", name: "Anatomy" },
+    { id: "pharmaceutics", name: "Pharmaceutics" },
+  ]);
 });
