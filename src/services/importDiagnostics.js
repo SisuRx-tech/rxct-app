@@ -6,6 +6,13 @@ const MAX_BUFFERED_EVENTS = 200;
 let pendingEvents = [];
 let flushInProgress = false;
 let activeImportId = null;
+let diagnosticDeliveryEnabled = true;
+
+export function setImportDiagnosticDeliveryEnabled(enabled) {
+  const previous = diagnosticDeliveryEnabled;
+  diagnosticDeliveryEnabled = Boolean(enabled);
+  return previous;
+}
 
 function safeError(error) {
   return {
@@ -32,7 +39,7 @@ export function logImportEvent(event, details = {}, level = "info") {
   const method = level === "error" ? "error" : level === "warn" ? "warn" : "info";
   try { console[method](PREFIX, entry); } catch { /* diagnostics must never interrupt imports */ }
   pendingEvents.push(entry);
-  if (pendingEvents.length >= 20) void flushImportDiagnostics();
+  if (diagnosticDeliveryEnabled && pendingEvents.length >= 20) void flushImportDiagnostics();
   return entry;
 }
 
@@ -41,7 +48,7 @@ export function logImportFailure(event, error, details = {}) {
 }
 
 export async function flushImportDiagnostics() {
-  if (flushInProgress || !pendingEvents.length) return;
+  if (!diagnosticDeliveryEnabled || flushInProgress || !pendingEvents.length) return;
   flushInProgress = true;
   const batch = pendingEvents.splice(0, MAX_BUFFERED_EVENTS);
   let delivered = true;
