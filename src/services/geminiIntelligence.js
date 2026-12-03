@@ -12,17 +12,23 @@ const GEMINI_REQUEST_LOCKS = new Map();
 
 async function withAccountGeminiLock(accountId, task) {
   const key = String(accountId || "anonymous");
-  const previous = GEMINI_REQUEST_LOCKS.get(key) || Promise.resolve();
-  let release;
-  const current = new Promise((resolve) => { release = resolve; });
-  const queued = previous.then(() => current);
-  GEMINI_REQUEST_LOCKS.set(key, queued);
-  await previous;
-  try { return await task(); }
-  finally {
-    release();
-    if (GEMINI_REQUEST_LOCKS.get(key) === queued) GEMINI_REQUEST_LOCKS.delete(key);
+  const run = async () => {
+    const previous = GEMINI_REQUEST_LOCKS.get(key) || Promise.resolve();
+    let release;
+    const current = new Promise((resolve) => { release = resolve; });
+    const queued = previous.then(() => current);
+    GEMINI_REQUEST_LOCKS.set(key, queued);
+    await previous;
+    try { return await task(); }
+    finally {
+      release();
+      if (GEMINI_REQUEST_LOCKS.get(key) === queued) GEMINI_REQUEST_LOCKS.delete(key);
+    }
+  };
+  if (globalThis.navigator?.locks?.request) {
+    return globalThis.navigator.locks.request(`rxct-gemini-${key}`, { mode: "exclusive" }, run);
   }
+  return run();
 }
 
 export function hasGeminiConsent(accountId) {
@@ -198,13 +204,9 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
   logImportEvent("gemini.batch.start", { candidateDocuments: (documents || []).length });
   const pending = (documents || []).filter((doc) => doc?.id && Array.isArray(doc.pages) && doc.pages.length);
   const results = new Map();
-  const uncached = [];
-  for (const doc of pending) {
-    const cached = readGeminiCache(accountId, doc.contentHash);
-    if (cached) results.set(doc.id, { ...cached, status: "cached" });
-    else uncached.push(doc);
-  }
-  if (!uncached.length) { logImportEvent("gemini.batch.cache-hit", { candidateDocuments: pending.length, cachedDocuments: results.size }); return results; }
+  // Batch classifications are always checked by the server so prompt/subject
+  // cache-version changes can invalidate old results for every student.
+  const uncached = [...pending];
   throwIfAborted(signal);
 
   // Keep each request comfortably below the Edge Function's 18 MiB decoded
@@ -289,7 +291,6 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
         };
         if (result.text || Object.keys(result.evidence).length || result.confidence > 0) {
           results.set(source.id, result);
-          writeGeminiCache(accountId, source.contentHash, result);
         } else {
           results.set(source.id, {
             ...result,
