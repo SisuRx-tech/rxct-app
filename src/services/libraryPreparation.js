@@ -152,7 +152,7 @@ async function prepareLibraryDocumentsInternal({ accountId, resourceIds = [], jo
   let waiting = pending.length;
   let checkpointQueue = Promise.resolve();
 
-  const persistResult = (resource, preparationStatus, preparedIntelligence = null, errorMessage = null) => {
+  const persistResult = (resource) => {
     completedIds.add(resource.id);
     checkpointQueue = checkpointQueue.then(async () => {
       await updateBackgroundJob(accountId, job.id, {
@@ -173,7 +173,7 @@ async function prepareLibraryDocumentsInternal({ accountId, resourceIds = [], jo
       if (Number(resource.size) > ORGANIZE_MAX_AUTOPREP_BYTES) {
         await saveResource({ ...resource, preparationStatus: "too-large", preparationError: "too large to read automatically.", updatedAt: new Date().toISOString() });
         waiting -= 1;
-        await persistResult(resource, "too-large");
+        await persistResult(resource);
         onProgress?.({ completed: prepared, total: pending.length, waiting, resource });
         continue;
       }
@@ -183,14 +183,14 @@ async function prepareLibraryDocumentsInternal({ accountId, resourceIds = [], jo
         await saveResource({ ...resource, preparedIntelligence, preparationStatus: "prepared", preparationError: null, updatedAt: new Date().toISOString() });
         prepared += 1;
         waiting -= 1;
-        await persistResult(resource, "prepared", preparedIntelligence);
+        await persistResult(resource);
         onProgress?.({ completed: prepared, total: pending.length, waiting, resource });
       } catch (error) {
         if (error?.name === "AbortError") throw error;
         logImportFailure("document.preparation.failed", error, { documentId: resource.id });
         await saveResource({ ...resource, preparationStatus: "waiting", preparationError: String(error?.message || "Local preparation will resume."), updatedAt: new Date().toISOString() }).catch(() => {});
         waiting -= 1;
-        await persistResult(resource, "waiting");
+        await persistResult(resource);
         onProgress?.({ completed: prepared, total: pending.length, waiting, resource });
       }
     }
