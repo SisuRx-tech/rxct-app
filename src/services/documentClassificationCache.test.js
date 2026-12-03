@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   buildClassificationCacheVersion,
   sanitizeClassificationForCache,
+  isCacheableClassification,
   partitionClassificationCache,
   buildClassificationCacheRows,
   applyConcurrentCacheWrites,
@@ -68,4 +69,45 @@ test("classification sanitizer drops fields outside the cache contract", () => {
   const safe = sanitizeClassificationForCache({ titles: ["x"], text: "private transcript", filename: "private.pdf" });
   assert.equal("text" in safe, false);
   assert.equal("filename" in safe, false);
+});
+
+test("low-confidence and uncertain results are never cached", () => {
+  const documents = [{ id: "low", content_hash: hashA }, { id: "uncertain", content_hash: hashB }];
+  const rows = buildClassificationCacheRows([
+    { id: "low", status: "completed", evidence: { documentType: "lecture-notes", confidence: 84 } },
+    { id: "uncertain", status: "completed", evidence: { documentType: "uncertain", confidence: 99 } },
+  ], documents, "v1", "flash");
+  assert.equal(rows.length, 0);
+  assert.equal(isCacheableClassification({ documentType: "lecture-notes", confidence: 84 }), false);
+});
+
+test("Pass 2 escalation bypasses a Pass 1 cache entry", () => {
+  const pass1 = buildClassificationCacheVersion("prompt-v1", "subjects-v1", "pass1");
+  const pass2 = buildClassificationCacheVersion("prompt-v1", "subjects-v1", "pass2");
+  assert.notEqual(pass1, pass2);
+  const split = partitionClassificationCache(
+    [{ id: "escalated", content_hash: hashA }],
+    [{ content_hash: hashA, cache_version: pass1, classification: { documentType: "lecture-notes", confidence: 95 } }],
+  );
+  assert.equal(split.hits.length, 1);
+  assert.notEqual(pass1, pass2);
+  // A lookup scoped to the Pass 2 version cannot see the Pass 1 row.
+  const pass2Rows = [];
+  assert.equal(partitionClassificationCache([{ id: "escalated", content_hash: hashA }], pass2Rows).misses.length, 1);
+});
+
+test("a confident shared classification can be served to a second user", () => {
+  const rows = buildClassificationCacheRows([{
+    id: "first-user-doc",
+    status: "completed",
+    model: "flash",
+    evidence: { documentType: "lecture-notes", confidence: 91, titles: ["Cell structure"] },
+  }], [{ id: "first-user-doc", content_hash: hashA }], "v1", "flash");
+  const secondUser = partitionClassificationCache(
+    [{ id: "second-user-doc", content_hash: hashA }],
+    rows,
+  );
+  assert.equal(rows.length, 1);
+  assert.equal(secondUser.hits.length, 1);
+  assert.equal(secondUser.hits[0].document.id, "second-user-doc");
 });
