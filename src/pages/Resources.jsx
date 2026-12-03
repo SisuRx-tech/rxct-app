@@ -492,8 +492,8 @@ async function understandImportedResource(resource, fileBytes, accountId, user =
     const subjectIsConfident = Boolean(
       canClassify &&
       bestSubject &&
-      bestSubject.score >= 0.56 &&
-      (!secondSubject || bestSubject.score - secondSubject.score >= 0.08),
+      bestSubject.score >= 0.42 &&
+      (!secondSubject || bestSubject.score - secondSubject.score >= 0.04),
     );
     // The course recognizer already evaluates independent evidence, code/title
     // matches, ambiguity and profile context. Trust its explicit auto decision
