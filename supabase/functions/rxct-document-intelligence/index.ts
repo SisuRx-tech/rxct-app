@@ -61,7 +61,7 @@ async function understand(body: any) {
   // Reserve a project-wide slot before calling Google. This serializes all
   // student requests against the shared free-tier RPM instead of letting
   // simultaneous uploads and retries create bursts.
-  const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  console.info("[RxCT document intelligence]", { traceId, event: "batch.images-decoded", imageBytes: totalBytes, pageCount: parts.filter((part) => Boolean(part.inline_data)).length });\n  const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
   if (!serviceRoleKey) throw new Error("RxCT document analysis scheduler is not configured.");
   const admin = createClient(Deno.env.get("SUPABASE_URL")!, serviceRoleKey, {
     auth: { persistSession: false, autoRefreshToken: false },
@@ -141,11 +141,11 @@ async function understand(body: any) {
 }
 
 
-async function understandBatch(body: any) {
+async function understandBatch(body: any, traceId: string) {\n  const startedAt = Date.now();\n  console.info("[RxCT document intelligence]", { traceId, event: "batch.start", documentCount: Array.isArray(body.documents) ? body.documents.length : 0 });
   const key = Deno.env.get("GEMINI_API_KEY") || Deno.env.get("GEMINI_API_KEYS") || Deno.env.get("GOOGLE_API_KEY") || Deno.env.get("GOOGLE_GEMINI_API_KEY");
   const model = "gemini-3.5-flash-lite";
   if (!key) throw new Error("Document analysis credentials are not configured.");
-  const documents = Array.isArray(body.documents) ? body.documents.slice(0, 20) : [];
+  const documents = Array.isArray(body.documents) ? body.documents.slice(0, 20) : [];\n  console.info("[RxCT document intelligence]", { traceId, event: "batch.validated", documentCount: documents.length });
   if (!documents.length) throw new Error("No documents were provided for batch analysis.");
   let totalBytes = 0;
   const parts: any[] = [{
@@ -216,7 +216,7 @@ async function understandBatch(body: any) {
       ? documents.find((doc: any) => String(doc.id) === String(item.id)).pages.slice(0, 3).map((page: any) => ({ pageNumber: Number(page.page_number) || 1 }))
       : [{ pageNumber: 1 }],
   }));
-  return { status: "completed", model, results };
+  console.info("[RxCT document intelligence]", { traceId, event: "batch.complete", requestedDocuments: documents.length, returnedDocuments: results.length, omittedDocuments: documents.length - results.length, durationMs: Date.now() - startedAt });\n  return { status: "completed", model, results };
 }
 
 async function readRequestBody(req: Request) {
@@ -258,7 +258,7 @@ Deno.serve(async (req) => {
     if (body.action !== "understand") return reply({ error: "Unknown action." }, 400);
     return reply(await understand(body));
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Visual document analysis failed.";
+    const message = error instanceof Error ? error.message : "Visual document analysis failed.";\n    console.error("[RxCT document intelligence]", { traceId, event: "request.failed", durationMs: Date.now() - requestStartedAt, errorName: error instanceof Error ? error.name : "UnknownError", message: message.replace(/(?:key|token|authorization)[^,;]*/gi, "[redacted]").slice(0, 400) });
     const isProviderFailure = message.startsWith("Document analysis service error ")
       || message.startsWith("Document analysis is temporarily rate-limited")
       || message.startsWith("Document analysis is temporarily busy")
@@ -273,7 +273,7 @@ Deno.serve(async (req) => {
     const status = message.startsWith("Document analysis is temporarily rate-limited") || message.startsWith("Document analysis is busy with other RxCT requests") ? 429
       : message.startsWith("Document analysis is temporarily busy") ? 503
       : isProviderFailure ? 502 : isConfigurationFailure ? 503 : 400;
-    return reply({ error: message, stage: isProviderFailure ? "gemini-provider" : isConfigurationFailure ? "configuration" : "request-validation" }, status);
+    return reply({ error: message, stage: isProviderFailure ? "gemini-provider" : isConfigurationFailure ? "configuration" : "request-validation", traceId }, status);
   }
 });
 
