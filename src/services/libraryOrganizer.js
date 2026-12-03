@@ -9,6 +9,7 @@ import {
   getBackgroundJobs,
 } from "./backgroundJobs";
 import { logImportEvent, logImportFailure } from "./importDiagnostics";
+import { runLibraryPass2 } from "./libraryOrganizerPass2";
 import {
   ORGANIZE_MAX_MS,
   LAST_REQUEST_START_MS,
@@ -267,6 +268,45 @@ export async function organizeLibrary({
     onProgress?.({ stage: "queued", completed: completedIds.size, total: prepared.length, waiting: waitingPreparation + queuedIds.size });
 
   }
+
+  const pass2Candidates = (await getResources(accountId)).filter((item) =>
+    prepared.some((candidate) => candidate.id === item.id) &&
+    item.organizationStatus === "needs-assignment" &&
+    item.assignmentStatus !== "skipped" &&
+    !item.pass2Completed,
+  );
+  let pass2Stats = { fullTextResolved: 0, ocrResolved: 0, geminiResolved: 0, neighborResolved: 0 };
+  if (pass2Candidates.length && budgetRemaining() > 0) {
+    const pass2 = await runLibraryPass2({
+      accountId,
+      resources: pass2Candidates,
+      profile,
+      signal,
+      budgetRemaining,
+      requestBudgetRemaining: () => Math.max(0, LAST_REQUEST_START_MS - elapsed()),
+      onCheckpoint: async ({ resource, stats }) => {
+        if (resource.organizationStatus === "organized") {
+          completedIds.add(resource.id);
+          organized += 1;
+        }
+        pass2Stats = { ...stats };
+        await updateBackgroundJob(accountId, job.id, {
+          status: "running",
+          stage: "pass-2",
+          processedItems: completedIds.size,
+          checkpoint: {
+            resourceIds: prepared.map((item) => item.id),
+            completedIds: [...completedIds],
+            queuedIds: [...queuedIds],
+            pass2Stats,
+          },
+        });
+      },
+      onProgress: emitProgress,
+    });
+    pass2Stats = pass2.stats;
+  }
+  logImportEvent("library.organize.pass2.stats", pass2Stats);
 
   const refreshed = await getResources(accountId);
   uncertain = refreshed.filter((item) =>
