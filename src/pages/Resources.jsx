@@ -771,6 +771,11 @@ function Resources() {
       });
       setPreparationWaiting(unpreparedIds.length);
     }
+
+    const organizeJob = activeJobs.find((job) => job.type === "organize" && job.status === "running");
+    if (organizeJob) {
+      globalThis.setTimeout?.(() => runOrganization({ resumeJobId: organizeJob.id }), 350);
+    }
     // Rehydrate the existing assignment queue after a refresh. Skipped items
     // are deliberately excluded so Skip keeps its established meaning.
     const recoverableAssignments = currentLocalItems
@@ -810,7 +815,7 @@ function Resources() {
     }
     setResources(items.filter(isLibraryVisibleResource));
     setCourseDescriptions(descriptions);
-  }, [accountId, currentCurriculumIds, profileLevel, profileSemester]);
+  }, [accountId, currentCurriculumIds, profileLevel, profileSemester, runOrganization]);
 
 
 
