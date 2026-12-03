@@ -1462,7 +1462,7 @@ function Resources() {
         ...pendingResource,
         assignmentStatus: "skipped",
         recognitionStatus: "unresolved-skipped",
-        publicationStatus: "staged",
+        publicationStatus: "published",
         updatedAt: new Date().toISOString(),
       });
     } catch (error) {
