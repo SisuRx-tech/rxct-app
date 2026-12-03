@@ -291,55 +291,16 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
       }
     } catch (error) {
       if (error?.name === "AbortError") throw error;
-      const firstMessage = String(error?.message || "");
-      const retryable = false;
-      if (retryable) {
-        logImportEvent("gemini.chunk.retry", { chunkIndex, chunkCount: chunks.length, documentCount: chunk.length, reason: firstMessage.slice(0, 160) }, "warn");
-        try {
-          const retryData = await invokeBinaryBatchWithRetry(payload, signal);
-          const retryReturnedIds = new Set();
-          for (const item of retryData?.results || []) {
-            const source = chunk.find((doc) => doc.id === item.id);
-            if (!source) continue;
-            retryReturnedIds.add(source.id);
-            const result = {
-              status: "completed",
-              text: String(item.text || "").trim(),
-              pages: Array.isArray(item.pages) ? item.pages : [],
-              confidence: Number(item.confidence) || 0,
-              evidence: item.evidence || {},
-              model: retryData.model || null,
-            };
-            if (result.text || Object.keys(result.evidence).length || result.confidence > 0) {
-              results.set(source.id, result);
-              writeGeminiCache(accountId, source.contentHash, result);
-            } else {
-              results.set(source.id, { ...result, status: "failed", error: "No usable visual evidence was returned for this document." });
-            }
-          }
-          for (const doc of chunk) {
-            if (!retryReturnedIds.has(doc.id)) results.set(doc.id, {
-              status: "failed", text: "", pages: [], confidence: 0, evidence: {},
-              error: "The visual analysis service omitted this document from its response.",
-            });
-          }
-        } catch (retryError) {
-          if (retryError?.name === "AbortError") throw retryError;
-          logImportFailure("gemini.chunk.retry-failed", retryError, { chunkIndex, chunkCount: chunks.length, documentCount: chunk.length });
-          for (const doc of chunk) results.set(doc.id, {
-            status: "queued", text: "", pages: [], confidence: 0, evidence: {},
-            retryAfterMs: Math.max(10_500, Number(retryError?.retryAfterMs) || 30_000),
-            error: retryError?.message || firstMessage || "Visual analysis is queued for background processing.",
-          });
-        }
-      } else {
-        logImportFailure("gemini.chunk.failed", error, { chunkIndex, chunkCount: chunks.length, documentCount: chunk.length });
-        for (const doc of chunk) results.set(doc.id, {
-          status: "queued", text: "", pages: [], confidence: 0, evidence: {},
-          retryAfterMs: Math.max(10_500, Number(error?.retryAfterMs) || 30_000),
-          error: firstMessage || "Visual analysis is queued for background processing.",
-        });
-      }
+      logImportFailure("gemini.chunk.failed", error, { chunkIndex, chunkCount: chunks.length, documentCount: chunk.length });
+      for (const doc of chunk) results.set(doc.id, {
+        status: "queued",
+        text: "",
+        pages: [],
+        confidence: 0,
+        evidence: {},
+        retryAfterMs: Math.max(10_500, Number(error?.retryAfterMs) || 30_000),
+        error: String(error?.message || "Visual analysis is queued for background processing.").slice(0, 240),
+      });
     }
     logImportEvent("gemini.chunk.complete", { chunkIndex, chunkCount: chunks.length, chunkDocuments: chunk.length, resultsSoFar: results.size });
     completedDocuments += chunk.length;
