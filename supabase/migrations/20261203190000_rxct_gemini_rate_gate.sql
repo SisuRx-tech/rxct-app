@@ -42,7 +42,7 @@ begin
 
   return query select least(delay_ms, 2147483647)::integer, true;
 end;
-$function$
+$function$;
 
 revoke all on function public.rxct_reserve_gemini_slot() from public;
 revoke all on function public.rxct_reserve_gemini_slot() from anon;
