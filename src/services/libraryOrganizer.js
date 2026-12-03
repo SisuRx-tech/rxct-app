@@ -161,6 +161,7 @@ export async function organizeLibrary({
         Promise.resolve().then(() => classifyPrepared(resource, profile)),
         new Promise((_, reject) => globalThis.setTimeout(() => reject(new Error("Document classification exceeded its safety window.")), ORGANIZE_DOCUMENT_WATCHDOG_MS)),
       ]);
+      if (signal?.aborted) throw new DOMException("Organization was paused.", "AbortError");
       if (Date.now() - localStartedAt > ORGANIZE_DOCUMENT_WATCHDOG_MS) throw new Error("Document classification exceeded its safety window.");
       await saveResource(result);
       if (result.organizationStatus === "organized") organized += 1;
