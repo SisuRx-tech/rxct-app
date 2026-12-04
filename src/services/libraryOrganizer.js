@@ -11,6 +11,9 @@ import {
 import { logImportEvent, logImportFailure } from "./importDiagnostics";
 import { runLibraryPass2 } from "./libraryOrganizerPass2";
 import { detectDocumentType } from "./recognition/documentTypeDetection.js";
+import { createDocumentGlimpseFromBlob, clearPendingDocumentGlimpse, getPendingDocumentGlimpse } from "./documentGlimpse.js";
+import { getDocumentFormat } from "./documentExtraction.js";
+import { prepareImageForGemini, renderPdfPagesForGemini } from "./localOcr.js";
 import {
   ORGANIZE_MAX_MS,
   LAST_REQUEST_START_MS,
@@ -28,11 +31,15 @@ const chunksOf = (items, size = 10) => {
 };
 
 function getVisualDocuments(resources) {
-  return resources.filter((resource) =>
-    resource.preparedIntelligence?.kind === "visual" &&
-    Array.isArray(resource.preparedIntelligence.pages) &&
-    resource.preparedIntelligence.pages.length,
-  );
+  return resources.filter((resource) => {
+    if (resource.preparedIntelligence?.kind !== "visual") return false;
+    try {
+      const format = getDocumentFormat(resource.name);
+      return format.key === "pdf" || ["png", "jpg", "jpeg", "webp"].includes(format.key);
+    } catch {
+      return false;
+    }
+  });
 }
 
 function classifyPrepared(resource, profile, visualEvidence = null) {
@@ -141,8 +148,39 @@ export async function organizeLibrary({
     !resource.pass2Completed &&
     !(resource.contentHash && organizedHashes.has(resource.contentHash)),
   );
-  const prepared = eligible.filter((resource) => resource.preparedIntelligence);
-  const waitingPreparation = eligible.length - prepared.length;
+  const prepared = [];
+  for (const batch of chunksOf(eligible, 4)) {
+    if (signal?.aborted) throw new DOMException("Organization was paused.", "AbortError");
+    const preparedBatch = await Promise.all(batch.map(async (resource) => {
+      let glimpse = resource.glimpse || null;
+      const glimpseKey = resource.contentHash || resource.id;
+      if (!glimpse) {
+        try {
+          const pending = getPendingDocumentGlimpse(glimpseKey);
+          glimpse = pending
+            ? await pending
+            : await createDocumentGlimpseFromBlob(resource);
+        } catch (error) {
+          logImportFailure("library.organize.glimpse-failed", error, { documentId: resource.id });
+        }
+      }
+      const preparedResource = {
+        ...resource,
+        ...(glimpse ? { glimpse, glimpseStatus: "ready" } : { glimpseStatus: "failed" }),
+        preparedIntelligence: {
+          kind: glimpse?.kind === "scanned" ? "visual" : "text",
+          textSample: String(glimpse?.text || resource.preparedIntelligence?.textSample || "").slice(0, 1_500),
+          pages: [],
+          pageCount: Number(glimpse?.pageCount || resource.preparedIntelligence?.pageCount) || 0,
+        },
+      };
+      if (glimpse && !resource.glimpse) await saveResource({ ...resource, glimpse, glimpseStatus: "ready" });
+      clearPendingDocumentGlimpse(glimpseKey);
+      return preparedResource;
+    }));
+    prepared.push(...preparedBatch);
+  }
+  const waitingPreparation = 0;
   const visual = getVisualDocuments(prepared);
   if (visual.length && !hasGeminiConsent(accountId) && !skipVisual) {
     return { consentRequired: true, waitingPreparation, waiting: visual.length, organized: 0, uncertain: [] };
@@ -218,13 +256,29 @@ export async function organizeLibrary({
       for (const remaining of visualChunks.slice(chunkIndex).flat()) queuedIds.add(remaining.id);
       break;
     }
-    const docs = chunk.map((resource) => ({
-      id: resource.id,
-      filename: resource.name,
-      contentHash: resource.contentHash,
-      existingText: resource.preparedIntelligence.textSample || "",
-      pages: resource.preparedIntelligence.pages,
-      subjects: buildSubjectCatalog(RXCT_SUBJECTS),
+    const docs = await Promise.all(chunk.map(async (resource) => {
+      let pages = [];
+      const format = getDocumentFormat(resource.name);
+      if (format.key === "pdf") {
+        const pageCount = Math.max(1, Number(resource.glimpse?.pageCount) || 1);
+        pages = await renderPdfPagesForGemini(
+          resource.blob,
+          null,
+          [1, 2].filter((pageNumber) => pageNumber <= pageCount),
+          { signal },
+        );
+      } else if (["png", "jpg", "jpeg", "webp"].includes(format.key)) {
+        pages = [await prepareImageForGemini(resource.blob, { pageNumber: 1 })];
+      }
+      return {
+        id: resource.id,
+        filename: resource.name,
+        contentHash: resource.contentHash,
+        existingText: resource.glimpse?.text || resource.preparedIntelligence.textSample || "",
+        pages: pages.slice(0, 2),
+        maxPages: 2,
+        subjects: buildSubjectCatalog(RXCT_SUBJECTS),
+      };
     }));
     let results;
     try {
