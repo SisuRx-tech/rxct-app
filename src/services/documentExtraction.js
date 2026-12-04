@@ -277,7 +277,7 @@ export async function extractDocumentGlimpse(file, existingBytes = null) {
     throw new Error("PDF glimpses must be extracted in the document worker.");
   }
 
-  let text = "";
+  let text;
   let pageCount = 1;
   let pageCountEstimate = false;
   if (format.key === "txt" || format.key === "md") {
