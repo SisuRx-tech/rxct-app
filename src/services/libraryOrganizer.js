@@ -77,7 +77,7 @@ function classifyPrepared(resource, profile, visualEvidence = null) {
       subjectId: null,
       subject: null,
       assignmentStatus: "unassigned",
-      recognitionStatus: "awaiting-classification",
+      recognitionStatus: "unorganized",
       publicationStatus: "published",
       confidence: recognition.confidence,
     }),
@@ -90,7 +90,8 @@ function classifyPrepared(resource, profile, visualEvidence = null) {
       suggestionStrength: item.score >= 0.62 ? "strong" : "moderate",
     })),
     visualEvidence: visualEvidence || null,
-    organizationStatus: assigned ? "organized" : "needs-assignment",
+    needsUserReview: !assigned && (!hasUsableEvidence || clearlyNonPharmaceutical),
+    organizationStatus: assigned ? "organized" : "unorganized",
     organizationError: null,
     updatedAt: new Date().toISOString(),
   };
