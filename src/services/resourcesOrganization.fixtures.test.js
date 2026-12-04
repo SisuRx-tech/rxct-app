@@ -116,5 +116,17 @@ test("simulates 100 different libraries and targets at least 90 perfectly safe l
   }
 
   const perfectLibraries = libraryOutcomes.filter(Boolean).length;
-  assert.ok(perfectLibraries >= 90, `${perfectLibraries}/100 simulated libraries met the safe-organization benchmark`);
+  const fixtureResults = classifiable.map((fixture) => {
+    const result = classify(fixture);
+    return {
+      name: fixture.name,
+      expected: fixture.subject,
+      actual: result.best?.subjectId || "unorganized",
+      confidence: result.confidence,
+      highConfidence: result.highConfidence,
+      placed: canPlace(result),
+    };
+  });
+  const weakFixtures = fixtureResults.filter((result) => !result.placed || result.actual !== result.expected);
+  assert.ok(perfectLibraries >= 90, `${perfectLibraries}/100 simulated libraries met the safe-organization benchmark. Weak fixtures: ${JSON.stringify(weakFixtures)}`);
 });
