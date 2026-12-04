@@ -18,7 +18,6 @@ import {
   ORGANIZE_MAX_MS,
   LAST_REQUEST_START_MS,
   ORGANIZE_PROGRESS_INTERVAL_MS,
-  ORGANIZE_DOCUMENT_WATCHDOG_MS,
   canSilentlyPlace,
   getResumedForegroundElapsed,
   restoreOrganizeCheckpoint,
@@ -227,13 +226,8 @@ export async function organizeLibrary({
   for (const resource of textItems) {
     if (signal?.aborted || budgetRemaining() <= 0) break;
     try {
-      const localStartedAt = Date.now();
-      const result = await Promise.race([
-        Promise.resolve().then(() => classifyPrepared(resource, profile)),
-        new Promise((_, reject) => globalThis.setTimeout(() => reject(new Error("Document classification exceeded its safety window.")), ORGANIZE_DOCUMENT_WATCHDOG_MS)),
-      ]);
+      const result = classifyPrepared(resource, profile);
       if (signal?.aborted) throw new DOMException("Organization was paused.", "AbortError");
-      if (Date.now() - localStartedAt > ORGANIZE_DOCUMENT_WATCHDOG_MS) throw new Error("Document classification exceeded its safety window.");
       await saveResource(result);
       if (result.organizationStatus === "organized") organized += 1;
       else uncertain.push(result);
