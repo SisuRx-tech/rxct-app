@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",
-    "test": "node --test src/services/*.test.js src/services/recognition/*.test.js supabase/functions/rxct-portable-export/*.test.js",
+    "test": "node --test src/services/*.test.js src/services/recognition/*.test.js supabase/functions/_shared/*.test.js supabase/functions/rxct-portable-export/*.test.js",
     "preview": "vite preview"
   },
   "dependencies": {
