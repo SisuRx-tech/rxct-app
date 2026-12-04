@@ -2076,7 +2076,7 @@
 }
 
 .libraryShellRoot.isOrganizing .libraryContentRoot {
-  max-height: none !important;
+  /* Keep the normal library viewport height; disable its internal scrolling. */
   overflow: hidden !important;
   overscroll-behavior: none !important;
   touch-action: none !important;
