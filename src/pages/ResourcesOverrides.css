@@ -1901,3 +1901,155 @@
     flex-direction: column;
   }
 }
+
+
+/* Empty library preview — a quiet glimpse of the organized library. */
+.resourceEmptyPreview {
+  display: grid;
+  gap: 16px;
+  margin: 8px 14px 18px;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+}
+
+.resourceEmptyPreviewEyebrow {
+  display: block;
+  margin-bottom: 9px;
+  color: var(--accent);
+  font-size: .56rem;
+  font-weight: 800;
+  letter-spacing: .12em;
+}
+
+.resourceEmptyPreviewSubjectGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.resourceEmptyPreviewSubject {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 10px 9px;
+  border: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--bg) 65%, var(--surface));
+  color: color-mix(in srgb, var(--muted) 72%, transparent);
+  font-size: .62rem;
+}
+
+.resourceEmptyPreviewFolder {
+  width: 13px;
+  height: 10px;
+  flex: 0 0 auto;
+  border: 1px solid color-mix(in srgb, var(--primary) 28%, transparent);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--primary) 7%, transparent);
+}
+
+.resourceEmptyPreviewSubject i {
+  width: 18px;
+  height: 4px;
+  flex: 0 0 18px;
+  margin-left: auto;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--muted) 13%, transparent);
+}
+
+.resourceEmptyPreviewDocument {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 11px;
+  border: 1px dashed color-mix(in srgb, var(--primary) 22%, var(--border));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg) 55%, var(--surface));
+}
+
+.resourceEmptyPreviewFileIcon {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  place-items: center;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: color-mix(in srgb, var(--accent) 65%, var(--muted));
+}
+
+.resourceEmptyPreviewFileCopy {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+
+.resourceEmptyPreviewFileCopy strong {
+  overflow: hidden;
+  color: color-mix(in srgb, var(--text) 68%, transparent);
+  font-size: .68rem;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.resourceEmptyPreviewFileCopy small,
+.resourceEmptyPreviewFilePages {
+  color: var(--muted);
+  font-size: .58rem;
+}
+
+.resourceEmptyPreviewFilePages {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.resourceEmptyPreviewFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding-top: 2px;
+}
+
+.resourceEmptyPreviewFooter h3 {
+  margin: 0;
+  color: var(--text);
+  font-size: .82rem;
+  font-weight: 760;
+}
+
+.resourceEmptyPreviewFooter p {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: .64rem;
+  line-height: 1.5;
+}
+
+@media (max-width: 620px) {
+  .resourceEmptyPreview {
+    margin: 8px 10px 14px;
+    padding: 13px;
+  }
+
+  .resourceEmptyPreviewSubjectGrid {
+    grid-template-columns: 1fr;
+  }
+
+  .resourceEmptyPreviewSubject {
+    padding: 8px 9px;
+  }
+
+  .resourceEmptyPreviewFooter {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .resourceEmptyPreviewFooter .primaryAction {
+    width: 100%;
+  }
+}
