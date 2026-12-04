@@ -372,7 +372,7 @@ function Resources() {
       const consentAlreadyPrompted = readAccountStorage("rxct-visual-consent-prompted-v1", false, accountId) === true;
       const result = await organizeLibrary({
         accountId,
-        profile: { level: profileLevel, semester: profileSemester },
+        profile: { level: profileLevel, semester: profileSemester, selectedCourseIds: selectedCourses.map((course) => course.id) },
         resumeJobId,
         onJob: (job) => { organizeJobRef.current = job.id; },
         signal: controller.signal,
