@@ -2538,7 +2538,7 @@ function ResourceCard({ resource, onOpen, onAssign, onDelete }) {
       </span>
       <div className={styles.cardBody}>
         <div className={styles.cardTop}>
-          <span className={styles.fileType}>{String(resource.name || "").split(".").pop()?.toUpperCase()} · {resource.pageCount || "?"} pages</span>
+          <span className={styles.fileType}>{String(resource.name || "").split(".").pop()?.toUpperCase()} · {resource.glimpse?.pageCount ?? resource.pageCount ?? "?"} pages{resource.glimpse?.pageCountEstimate ? " (est.)" : ""}</span>
           <span className={styles.cardUpdated}>
             <i className={`fa-solid ${hasDriveSource || resource.cloudItemId ? "fa-cloud" : "fa-hard-drive"}`} />
             {hasDriveSource ? "Google Drive" : resource.cloudItemId ? "Cloud saved" : "Local only"}
