@@ -229,8 +229,7 @@ function Resources() {
   const { setUploadStatus } = useOutletContext();
   const fileInput = useRef(null);
   const [resources, setResources] = useState([]);
-  const [activeTab, setActiveTab] = useState("All");
-  const initialLibraryTabSet = useRef(false);
+  const [activeTab, setActiveTab] = useState(null);
   const tabsRef = useRef(null);
   const [activeCourseId, setActiveCourseId] = useState(null);
   const [query, setQuery] = useState("");
@@ -405,7 +404,7 @@ function Resources() {
       setOrganizing(false);
       if (shouldResume) globalThis.setTimeout?.(() => runOrganization({ resumeJobId: pausedOrganizeJob?.id || resumeJobId || null }), 0);
     }
-  }, [accountId, organizing, notify, profileLevel, profileSemester, pausedOrganizeJob?.id]);
+  }, [accountId, organizing, notify, profileLevel, profileSemester, selectedCourses, pausedOrganizeJob?.id]);
 
   useEffect(() => {
     if (!accountId) return undefined;
@@ -521,7 +520,7 @@ function Resources() {
       // Offline access is expected; local resources are already visible.
     }
     setResources(items.filter(isLibraryVisibleResource));
-  }, [accountId, currentCurriculumIds, runOrganization]);
+  }, [accountId, currentCurriculumIds]);
 
 
 
@@ -688,16 +687,9 @@ function Resources() {
   const pastQuestionResources = filteredResources.filter((item) => item.documentType === "past-question");
   const librarySectionOrder = getLibrarySectionOrder(filteredResources);
 
-  useEffect(() => {
-    if (!initialLibraryTabSet.current && resources.length) {
-      setActiveTab(librarySectionOrder[0]?.key || "All");
-      initialLibraryTabSet.current = true;
-      return;
-    }
-    if (activeTab !== "Coverage" && !librarySectionOrder.some((section) => section.key === activeTab)) {
-      setActiveTab(librarySectionOrder[0]?.key || "All");
-    }
-  }, [activeTab, librarySectionOrder, resources.length]);
+  const effectiveActiveTab = effectiveActiveTab === "Coverage" || librarySectionOrder.some((section) => section.key === activeTab)
+    ? activeTab
+    : librarySectionOrder[0]?.key || "All";
   const activeSubject = LIBRARY_SUBJECTS.find((subject) => subject.id === activeCourseId);
   const courseResources = activeSubject
     ? organizedResources.filter((item) => getResourceSubject(item)?.id === activeSubject.id)
@@ -1740,13 +1732,13 @@ if (controller.signal.aborted) return;
             <button
               type="button"
               key={tab}
-              className={activeTab === tab ? styles.activeTab : ""}
+              className={effectiveActiveTab === tab ? styles.activeTab : ""}
               onClick={() => {
                 setActiveTab(tab);
                 setActiveCourseId(null);
               }}
               role="tab"
-              aria-selected={activeTab === tab}
+              aria-selected={effectiveActiveTab === tab}
             >
               {label}
               {count !== null && <span>{count}</span>}
@@ -1777,13 +1769,13 @@ if (controller.signal.aborted) return;
         ) : (
           <div className={`${styles.libraryContent} libraryContentRoot libraryOrganizeViewport`}>
             <div className="libraryOrganizeContent" aria-busy={organizing} inert={organizing}>
-          {activeTab === "Coverage" ? (
+          {effectiveActiveTab === "Coverage" ? (
             <CourseCoverage
               courses={offeredCourses}
               resources={organizedResources}
               onOpen={openResource}
             />
-          ) : activeTab === "Organized" && activeSubject ? (
+          ) : effectiveActiveTab === "Organized" && activeSubject ? (
             <CourseFolder
               key={`${accountId}:${activeSubject.id}`}
               accountId={accountId}
@@ -1796,7 +1788,7 @@ if (controller.signal.aborted) return;
               onAssign={assignResource}
               onDelete={deleteResource}
             />
-          ) : activeTab === "Organized" ? (
+          ) : effectiveActiveTab === "Organized" ? (
             LIBRARY_SUBJECTS.length ? (
               <div className="resourceCourseGrid">
                 {LIBRARY_SUBJECTS.map((subject) => {
@@ -1815,7 +1807,7 @@ if (controller.signal.aborted) return;
             ) : (
               <div className={styles.empty}><div className={styles.emptyIcon}><i className="fa-regular fa-folder-open" /></div><div><h3>No subjects yet</h3><p>Upload documents and RxCT will organize them by subject.</p></div></div>
             )
-          ) : activeTab === "Unorganized" ? (
+          ) : effectiveActiveTab === "Unorganized" ? (
             <ResourceList
               resources={unorganizedResources}
               emptyTitle="Nothing needs organizing"
@@ -1824,7 +1816,7 @@ if (controller.signal.aborted) return;
               onAssign={assignResource}
               onDelete={deleteResource}
             />
-          ) : activeTab === "Practice questions" ? (
+          ) : effectiveActiveTab === "Practice questions" ? (
             <ResourceList
               resources={pastQuestionResources}
               emptyTitle="No practice questions yet"
