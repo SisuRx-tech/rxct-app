@@ -367,7 +367,15 @@ function Resources() {
       }
       const updated = await getResources(accountId);
       setResources(updated.filter(isLibraryVisibleResource));
-      const unresolved = (result.uncertain || []).map((resource) => ({
+      const needsUserReview = (result.uncertain || []).filter((resource) => {
+        const hasUsableEvidence = (resource.suggestions || []).some((suggestion) =>
+          Number(suggestion.evidenceScore ?? suggestion.score) >= 0.2,
+        );
+        const clearlyNonPharmaceutical = resource.visualEvidence?.documentType === "other" &&
+          Number(resource.visualEvidence?.confidence) >= 85;
+        return resource.pass2NoUsableEvidence === true || clearlyNonPharmaceutical || !hasUsableEvidence;
+      });
+      const unresolved = needsUserReview.map((resource) => ({
         resource,
         suggestedCourseId: resource.suggestions?.[0]?.subjectId || "",
       }));
