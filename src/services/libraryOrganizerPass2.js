@@ -6,6 +6,7 @@ import { requestGeminiBatchEvidence } from "./geminiIntelligence";
 import { RXCT_SUBJECTS } from "../data/rxctSubjects.js";
 import { rankPass2Candidates, SILENT_PLACEMENT_THRESHOLD, ORGANIZE_GEMINI_CHUNK_SIZE, ORGANIZE_PASS2_GEMINI_PAGES } from "./organizeRunPolicy.js";
 import { logImportFailure } from "./importDiagnostics";
+import { detectDocumentType } from "./recognition/documentTypeDetection.js";
 
 const PASS2_LOCAL_WATCHDOG_MS = 20_000;
 
@@ -99,8 +100,13 @@ export async function runLibraryPass2({
           text,
           visualEvidence: resource.visualEvidence || {},
         }, profile);
+        const detectedType = detectDocumentType({ filename: resource.name, text });
+        const documentType = detectedType?.type === "past-question"
+          ? "past-question"
+          : resource.documentType || "lecture-material";
         const promoted = placement({
           ...resource,
+          documentType,
           preparedIntelligence: { ...(resource.preparedIntelligence || {}), textSample: text },
         }, recognition, resolution);
         if (promoted) {
@@ -113,6 +119,7 @@ export async function runLibraryPass2({
         }
         await saveResource({
           ...resource,
+          documentType,
           preparedIntelligence: { ...(resource.preparedIntelligence || {}), textSample: text },
           pass2LocalAttempted: true,
           pass2TextEvidence: Boolean(text.trim()),
