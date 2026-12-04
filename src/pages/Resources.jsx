@@ -367,14 +367,9 @@ function Resources() {
       }
       const updated = await getResources(accountId);
       setResources(updated.filter(isLibraryVisibleResource));
-      const needsUserReview = (result.uncertain || []).filter((resource) => {
-        const hasUsableEvidence = (resource.suggestions || []).some((suggestion) =>
-          Number(suggestion.evidenceScore ?? suggestion.score) >= 0.2,
-        );
-        const clearlyNonPharmaceutical = resource.visualEvidence?.documentType === "other" &&
-          Number(resource.visualEvidence?.confidence) >= 85;
-        return resource.pass2NoUsableEvidence === true || clearlyNonPharmaceutical || !hasUsableEvidence;
-      });
+      const needsUserReview = (result.uncertain || []).filter((resource) =>
+        resource.needsUserReview === true || resource.pass2NoUsableEvidence === true,
+      );
       const unresolved = needsUserReview.map((resource) => ({
         resource,
         suggestedCourseId: resource.suggestions?.[0]?.subjectId || "",
@@ -497,8 +492,9 @@ function Resources() {
       .filter((item) =>
         !getResourceSubject(item) &&
         item.assignmentStatus !== "skipped" &&
-        (item.documentType === "past-question" ||
-          ["awaiting-classification", "recognition-uncertain", "recognition-failed", "needs-assignment"].includes(item.recognitionStatus)),
+        item.needsUserReview === true ||
+        (["awaiting-classification", "recognition-uncertain", "recognition-failed", "needs-assignment"].includes(item.recognitionStatus) &&
+          !(item.suggestions || []).some((suggestion) => Number(suggestion.evidenceScore ?? suggestion.score) >= 0.2)),
       )
       .map((resource) => ({
         resource,
