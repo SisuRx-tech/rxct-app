@@ -765,6 +765,13 @@ function Resources() {
         items: validFiles.map((file) => ({ file, name: file.name })),
         signal: controller.signal,
         onProgress: (progress) => {
+          if (progress.stage === "saved" && progress.resources?.length) {
+            const saved = progress.resources.filter(isLibraryVisibleResource);
+            setResources((current) => [
+              ...saved,
+              ...current.filter((resource) => !saved.some((item) => item.id === resource.id)),
+            ]);
+          }
           setUploadStatus({
             status: "uploading",
             stage: progress.stage,
@@ -796,7 +803,9 @@ function Resources() {
           }).catch(() => {});
         },
         onDuplicate: async ({ item }, duplicate) => {
-          await renameDuplicateResource(accountId, duplicate, item.name);
+          const renamed = await renameDuplicateResource(accountId, duplicate, item.name);
+          setResources((current) => current.map((resource) => resource.id === renamed.id ? renamed : resource));
+          return renamed;
         },
         buildResource: (item, contentHash, status) => buildImportedResource(item, contentHash, accountId, status, "local"),
       });
@@ -812,7 +821,7 @@ function Resources() {
       const summary = [
         `${batch.stored ?? batch.imported} stored`,
         ...(batch.imported !== (batch.stored ?? batch.imported) ? [`${batch.imported} organized`] : []),
-        `${batch.duplicates} duplicate${batch.duplicates === 1 ? "" : "s"} skipped`,
+        `${batch.duplicates} duplicate${batch.duplicates === 1 ? "" : "s"} merged`,
         ...(batch.failed ? [`${batch.failed} failed (${batch.failures.slice(0, 2).map(({ item }) => item.name).join(", ")}${batch.failed > 2 ? ", …" : ""})`] : []),
         ...(unsupported ? [`${unsupported} unsupported file${unsupported === 1 ? "" : "s"} skipped`] : []),
       ].join(" · ");
@@ -1413,6 +1422,13 @@ if (controller.signal.aborted) return;
             return { ...item, file: new File([blob], item.name, { type: "application/pdf", lastModified: Date.now() }) };
           },
           onProgress: (progress) => {
+            if (progress.stage === "saved" && progress.resources?.length) {
+              const saved = progress.resources.filter(isLibraryVisibleResource);
+              setResources((current) => [
+                ...saved,
+                ...current.filter((resource) => !saved.some((item) => item.id === resource.id)),
+              ]);
+            }
             updateProgress(progress);
             updateBackgroundJob(accountId, job.id, {
               stage: progress.stage,
@@ -1484,7 +1500,9 @@ if (controller.signal.aborted) return;
           processedItems: checkpoint.processed || 0,
         }).catch(() => {}),
         onDuplicate: async ({ item }, duplicate) => {
-          await renameDuplicateResource(accountId, duplicate, item.name);
+          const renamed = await renameDuplicateResource(accountId, duplicate, item.name);
+          setResources((current) => current.map((resource) => resource.id === renamed.id ? renamed : resource));
+          return renamed;
         },
         buildResource: (item, contentHash, status) => ({
           ...buildImportedResource(item, contentHash, accountId, status, "google-drive"),
