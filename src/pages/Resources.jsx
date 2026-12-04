@@ -2543,7 +2543,7 @@ function ResourceCard({ resource, onOpen, onAssign, onDelete }) {
         <h4>{resource.name}</h4>
         <p>
           {resource.documentType === "past-question"
-            ? <><i className="fa-solid fa-clipboard-question" /> Past Questions{currentSubject ? ` · ${currentSubject.name}` : ""}</>
+            ? <><i className="fa-solid fa-clipboard-question" /> Practice questions{currentSubject ? ` · ${currentSubject.name}` : ""}</>
             : currentSubject
               ? <><i className="fa-solid fa-layer-group" /> {currentSubject.name}</>
               : "Needs a subject assignment"}
