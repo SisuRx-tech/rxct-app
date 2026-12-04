@@ -338,6 +338,24 @@ function Resources() {
 
 
 
+  // Declare this callback before runOrganization; the latter closes over it.
+  const mergeLibraryResourceUpdates = useCallback((updates = []) => {
+    const list = (Array.isArray(updates) ? updates : [updates]).filter(Boolean).filter(isLibraryVisibleResource);
+    if (!list.length) return;
+    if (organizeAbortController.current) {
+      list.forEach((resource) => pendingLibraryUpdatesRef.current.set(resource.id, resource));
+      return;
+    }
+    setResources((current) => {
+      const byId = new Map(list.map((resource) => [resource.id, resource]));
+      const existingIds = new Set(current.map((resource) => resource.id));
+      return [
+        ...current.map((resource) => byId.get(resource.id) || resource),
+        ...list.filter((resource) => !existingIds.has(resource.id)),
+      ];
+    });
+  }, []);
+
   const runOrganization = useCallback(async ({ resumeJobId = null, skipVisual = false } = {}) => {
     if (!accountId || organizing) return;
     const controller = new AbortController();
@@ -447,23 +465,6 @@ function Resources() {
       window.removeEventListener("pagehide", pauseRun);
     };
   }, [accountId, pausedOrganizeJob?.id, runOrganization]);
-
-  const mergeLibraryResourceUpdates = useCallback((updates = []) => {
-    const list = (Array.isArray(updates) ? updates : [updates]).filter(Boolean).filter(isLibraryVisibleResource);
-    if (!list.length) return;
-    if (organizeAbortController.current) {
-      list.forEach((resource) => pendingLibraryUpdatesRef.current.set(resource.id, resource));
-      return;
-    }
-    setResources((current) => {
-      const byId = new Map(list.map((resource) => [resource.id, resource]));
-      const existingIds = new Set(current.map((resource) => resource.id));
-      return [
-        ...current.map((resource) => byId.get(resource.id) || resource),
-        ...list.filter((resource) => !existingIds.has(resource.id)),
-      ];
-    });
-  }, []);
 
   const dismissToast = () => setToastClosing(true);
 
