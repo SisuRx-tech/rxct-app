@@ -17,6 +17,8 @@ function placement(resource, recognition, resolution) {
   if (!recognition.best || !recognition.highConfidence || recognition.confidence < SILENT_PLACEMENT_THRESHOLD) return null;
   return {
     ...resource,
+    needsUserReview: false,
+    organizationStatus: "organized",
     subjectId: recognition.best.subjectId,
     subject: recognition.best.name,
     assignmentStatus: "auto",
@@ -92,10 +94,20 @@ export async function runLibraryPass2({
         const documentType = detectedType?.type === "past-question"
           ? "past-question"
           : resource.documentType || "lecture-material";
+        const hasUsableEvidence = (recognition.suggestions || []).some((suggestion) =>
+          Number(suggestion.evidenceScore ?? suggestion.score) >= 0.2,
+        );
+        const clearlyNonPharmaceutical = resource.visualEvidence?.documentType === "other" &&
+          Number(resource.visualEvidence?.confidence) >= 85;
+        const needsUserReview = !hasUsableEvidence || clearlyNonPharmaceutical;
         const promoted = placement({
           ...resource,
           documentType,
           ...(isVisual ? { preparedIntelligence: { ...(resource.preparedIntelligence || {}), textSample: text } } : {}),
+          needsUserReview,
+          organizationStatus: "unorganized",
+          assignmentStatus: "unassigned",
+          recognitionStatus: "unorganized",
         }, recognition, resolution);
         if (promoted) {
           await saveResource(promoted);
@@ -112,13 +124,14 @@ export async function runLibraryPass2({
           pass2LocalAttempted: true,
           pass2TextEvidence: Boolean(text.trim()),
           pass2Completed: !isVisual,
+          needsUserReview,
           updatedAt: new Date().toISOString(),
         };
         await saveResource(unresolvedResource);
         unresolved.push(unresolvedResource);
         await onCheckpoint?.({ resource: unresolvedResource, stats, completed });
       } else {
-        const unresolvedResource = { ...resource, pass2LocalAttempted: true, pass2NoUsableEvidence: true, pass2Completed: !isVisual };
+        const unresolvedResource = { ...resource, pass2LocalAttempted: true, pass2NoUsableEvidence: true, pass2Completed: !isVisual, needsUserReview: true, organizationStatus: "unorganized", assignmentStatus: "unassigned", recognitionStatus: "unorganized" };
         await saveResource(unresolvedResource);
         unresolved.push(unresolvedResource);
         await onCheckpoint?.({ resource: unresolvedResource, stats, completed });
@@ -126,7 +139,7 @@ export async function runLibraryPass2({
     } catch (error) {
       if (signal?.aborted || error?.name === "AbortError") throw new DOMException("Organization was paused.", "AbortError");
       logImportFailure("library.organize.pass2.local-isolated", error, { documentId: resource.id });
-      const unresolvedResource = { ...resource, pass2LocalAttempted: true, pass2Completed: !isVisual };
+      const unresolvedResource = { ...resource, pass2LocalAttempted: true, pass2Completed: !isVisual, needsUserReview: resource.needsUserReview === true, organizationStatus: "unorganized", assignmentStatus: "unassigned", recognitionStatus: "unorganized" };
       await saveResource(unresolvedResource).catch(() => {});
       unresolved.push(unresolvedResource);
       await onCheckpoint?.({ resource: unresolvedResource, stats, completed });
