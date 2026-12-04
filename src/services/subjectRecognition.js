@@ -98,10 +98,9 @@ function scoreSubject(subject, document) {
 }
 
 const ACADEMIC_DOMAIN_TERMS = new Set([
-  "anatomy", "physiology", "biology", "biochemistry", "chemistry", "microbiology",
-  "pharmacology", "pharmacokinetics", "pharmacognosy", "pharmaceutics", "pharmacy",
-  "pharmaceutical", "medicine", "medical", "clinical", "pathology", "toxicology",
-  "immunology", "therapeutics", "nutrition", "genetics", "genomics", "biotechnology",
+  "biology", "biochemistry", "microbiology", "pharmacology", "pharmacokinetics",
+  "pharmacognosy", "pharmaceutics", "pharmacy", "pharmaceutical", "pathology",
+  "toxicology", "immunology", "therapeutics", "genetics", "genomics", "biotechnology",
   "botany", "epidemiology", "statistics", "biostatistics", "radiopharmacy",
   "molecular", "histology", "histopathology", "virology", "parasitology",
   "haematology", "hematology", "oncology", "dermatology", "cardiology",
@@ -219,11 +218,12 @@ export function recognizeSubject(document, profile = {}) {
     best.evidenceScore >= 0.58 && best.profilePrior > 0,
   );
   const clearExternalSubject = Boolean(best?.evidence?.externalSubjectCandidate && (best.evidence.headingMatch || best.evidence.filenameMatch));
+  const hasExplicitAnchor = Boolean(best?.evidence?.headingMatch || best?.evidence?.filenameMatch);
   const highConfidence = Boolean(
-    best && best.evidenceScore >= 0.58 && (evidenceGap >= 0.09 || profileBreaksNearTie || clearExternalSubject) &&
-    (best.evidence.headingMatch || best.evidence.filenameMatch ||
-      best.evidence.matchedTopics.length >= 4 ||
-      (best.evidence.modelSubjectCandidate && best.evidenceScore >= 0.72)),
+    best && best.evidenceScore >= 0.58 &&
+    (hasExplicitAnchor || evidenceGap >= 0.09 || profileBreaksNearTie || clearExternalSubject) &&
+    (hasExplicitAnchor || best.evidence.matchedTopics.length >= 4 ||
+      (best.evidence.modelSubjectCandidate && best.evidenceScore >= 0.72) || clearExternalSubject),
   );
   const suggestions = (best && bestKnown !== best
     ? [best, ...ranked.filter((candidate) => candidate.score >= 0.22)]
