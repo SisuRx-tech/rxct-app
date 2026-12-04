@@ -109,6 +109,7 @@ export async function organizeLibrary({
   signal,
   onProgress,
   onUncertain,
+  onResource,
   onJob,
   resumeJobId = null,
   skipVisual = false,
@@ -235,6 +236,7 @@ export async function organizeLibrary({
       const result = classifyPrepared(resource, profile);
       if (signal?.aborted) throw new DOMException("Organization was paused.", "AbortError");
       await saveResource(result);
+      onResource?.(result);
       if (result.organizationStatus === "organized") organized += 1;
       else uncertain.push(result);
     } catch (error) {
@@ -243,6 +245,7 @@ export async function organizeLibrary({
       const failedResource = { ...resource, organizationStatus: "unorganized", assignmentStatus: "unassigned", subjectId: null, subject: null, organizationError: null };
       delete failedResource.preparedIntelligence;
       await saveResource(failedResource).catch(() => {});
+      onResource?.(failedResource);
     }
     completedIds.add(resource.id);
     await updateBackgroundJob(accountId, job.id, {
@@ -320,6 +323,7 @@ export async function organizeLibrary({
         };
         delete queuedResource.preparedIntelligence;
         await saveResource(queuedResource);
+        onResource?.(queuedResource);
         await updateBackgroundJob(accountId, job.id, {
           status: "running", stage: "queued", processedItems: completedIds.size,
           checkpoint: { resourceIds: prepared.map((item) => item.id), completedIds: [...completedIds], queuedIds: [...queuedIds], foregroundElapsedMs: elapsed() },
@@ -328,6 +332,7 @@ export async function organizeLibrary({
       }
       const classified = classifyPrepared(resource, profile, result.evidence || {});
       await saveResource(classified);
+      onResource?.(classified);
       completedIds.add(resource.id);
       queuedIds.delete(resource.id);
       if (classified.organizationStatus === "organized") organized += 1;
@@ -396,6 +401,7 @@ export async function organizeLibrary({
       budgetRemaining,
       requestBudgetRemaining: () => Math.max(0, LAST_REQUEST_START_MS - elapsed()),
       onCheckpoint: async ({ resource, stats }) => {
+        if (resource) onResource?.(resource);
         if (resource.organizationStatus === "organized") {
           completedIds.add(resource.id);
           organized += 1;
