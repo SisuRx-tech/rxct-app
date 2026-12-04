@@ -2,7 +2,6 @@ import {
   findDuplicateResources,
   hashDocumentContent,
   renameDuplicateResource,
-  saveResource,
   saveResources,
   updateResource,
   validateDocumentFile,
