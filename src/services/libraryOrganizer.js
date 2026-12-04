@@ -148,7 +148,8 @@ export async function organizeLibrary({
   const organizedHashes = new Set(all.filter((item) => item.organizationStatus === "organized" && item.contentHash).map((item) => item.contentHash));
   const eligible = all.filter((resource) =>
     !resource.subjectId &&
-    !resource.courseId &&
+    // Legacy imports may already have a courseId; they still need mapping into
+    // the subject-based library taxonomy.
     resource.assignmentStatus !== "skipped" &&
     resource.organizationStatus !== "organized" &&
     !resource.pass2Completed &&
@@ -421,8 +422,14 @@ export async function organizeLibrary({
   logImportEvent("library.organize.pass2.stats", pass2Stats);
 
   const refreshed = await getResources(accountId);
+  const preparedIds = new Set(prepared.map((item) => item.id));
+  // Report persisted state, not only this foreground attempt's increments.
+  // This keeps resumed/checkpointed runs from incorrectly reporting zero.
+  organized = refreshed.filter((item) =>
+    preparedIds.has(item.id) && item.organizationStatus === "organized"
+  ).length;
   uncertain = refreshed.filter((item) =>
-    prepared.some((candidate) => candidate.id === item.id) &&
+    preparedIds.has(item.id) &&
     ["unorganized", "needs-assignment"].includes(item.organizationStatus) &&
     item.assignmentStatus !== "skipped",
   );
