@@ -1,4 +1,4 @@
-export const SILENT_PLACEMENT_THRESHOLD = 80;
+export const SILENT_PLACEMENT_THRESHOLD = 90;
 export const CLASSIFICATION_CACHE_THRESHOLD = SILENT_PLACEMENT_THRESHOLD;
 
 export function isValidContentHash(value) {
