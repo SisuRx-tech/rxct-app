@@ -29,7 +29,21 @@ function getProfileSemester(profile = {}) {
     : /second|rain/.test(value) ? "rain" : "";
 }
 
-function scoreSubject(subject, document, profile) {
+export function getSubjectProfilePrior(subject, profile = {}, evidenceScore = 0) {
+  if (Number(evidenceScore) < 0.2) return 0;
+  const selectedCourseIds = new Set(Array.isArray(profile.selectedCourseIds) ? profile.selectedCourseIds : []);
+  if (subject.curriculumCourses.some((course) => selectedCourseIds.has(course.id))) return 0.12;
+
+  const level = getProfileLevel(profile);
+  const semester = getProfileSemester(profile);
+  if (level && semester && subject.curriculumCourses.some((course) =>
+    Number(course.level) === level && course.semester === semester,
+  )) return 0.06;
+  if (level && subject.curriculumCourses.some((course) => Number(course.level) === level)) return 0.03;
+  return 0;
+}
+
+function scoreSubject(subject, document) {
   const text = String(document.text || document.content || document.extractedText || "");
   const filename = String(document.filename || document.name || "");
   const firstLines = text.split(/\r?\n/).filter(Boolean).slice(0, 24).join(" ");
@@ -59,16 +73,6 @@ function scoreSubject(subject, document, profile) {
   score += Math.min(0.12, matchedHeadings.length * 0.04);
   score += Math.min(0.06, matchedFilenameTerms.length * 0.02);
 
-  const level = getProfileLevel(profile);
-  const semester = getProfileSemester(profile);
-  const curriculumContextMatch = subject.curriculumCourses.some((course) =>
-    (!level || Number(course.level) === level) &&
-    (!semester || course.semester === semester),
-  );
-  const curriculumLevelMatch = Boolean(level && subject.curriculumCourses.some((course) => Number(course.level) === level));
-  if (curriculumLevelMatch) score += 0.025;
-  if (curriculumContextMatch && semester) score += 0.025;
-
   // Penalise a generic mention of a subject in a different chapter. A
   // recognizable title or several distinct subject terms must corroborate it.
   const evidenceCount = matchedPhrases.length;
@@ -80,6 +84,7 @@ function scoreSubject(subject, document, profile) {
     subjectId: subject.id,
     name: subject.name,
     score: Math.min(1, score),
+    evidenceScore: Math.min(1, score),
     curriculumStatus: subject.curriculumStatus,
     curriculumCourses: subject.curriculumCourses,
     evidence: {
@@ -173,18 +178,30 @@ export function recognizeSubject(document, profile = {}) {
   );
   const ranked = RXCT_SUBJECTS
     .map((subject) => {
-      const result = scoreSubject(subject, enrichedDocument, profile);
+      const result = scoreSubject(subject, enrichedDocument);
       const candidateConfidence = candidateMap.get(subject.id) || 0;
-      if (candidateConfidence > result.score) {
-        return {
-          ...result,
-          score: Math.min(0.98, candidateConfidence * 0.92),
-          evidence: { ...result.evidence, modelSubjectCandidate: true },
-        };
-      }
-      return result;
-    })
-    .sort((a, b) => b.score - a.score);
+      const evidenceScore = Math.min(0.98, Math.max(result.evidenceScore, candidateConfidence * 0.92));
+      const profilePrior = getSubjectProfilePrior(subject, profile, evidenceScore);
+      return {
+        ...result,
+        evidenceScore,
+        profilePrior,
+        score: Math.min(1, evidenceScore + profilePrior),
+        evidence: candidateConfidence > result.evidenceScore
+          ? { ...result.evidence, modelSubjectCandidate: true }
+          : result.evidence,
+      };
+    });
+  const evidenceRanked = [...ranked].sort((a, b) => b.evidenceScore - a.evidenceScore);
+  const strongestEvidence = evidenceRanked[0]?.evidenceScore || 0;
+  const nearTieIds = new Set(evidenceRanked
+    .filter((candidate) => strongestEvidence - candidate.evidenceScore <= 0.12)
+    .map((candidate) => candidate.subjectId));
+  ranked = [
+    ...evidenceRanked.filter((candidate) => nearTieIds.has(candidate.subjectId))
+      .sort((a, b) => b.score - a.score),
+    ...evidenceRanked.filter((candidate) => !nearTieIds.has(candidate.subjectId)),
+  ];
   const bestKnown = ranked[0] || null;
   const best = bestKnown && bestKnown.score >= 0.2
     ? bestKnown
