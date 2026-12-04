@@ -44,16 +44,21 @@ export async function importDocuments({
   let stored = 0;
   const cores = Math.max(2, Number(globalThis.navigator?.hardwareConcurrency) || 4);
   const workerCount = Math.min(4, Math.max(2, Math.floor(cores / 2)), items.length || 1);
+  // Persist one document at a time so it can appear in the library immediately.
+  // Keep glimpse extraction bounded to the device's small worker pool.
+  const importChunkSize = 1;
+  const pendingGlimpseTasks = new Set();
 
-  const scheduleGlimpseSave = (resource, contentHash, glimpsePromise) => {
-    if (!glimpsePromise) return;
-    if (resource.glimpse) {
-      void Promise.resolve(glimpsePromise)
-        .catch(() => {})
-        .finally(() => clearPendingDocumentGlimpse(contentHash));
-      return;
-    }
-    void Promise.resolve(glimpsePromise).then(async (glimpse) => {
+  const scheduleGlimpseSave = (resource, contentHash, bytes) => {
+    if (!(bytes instanceof Uint8Array)) return;
+    const task = Promise.resolve().then(async () => {
+      const glimpse = await queueDocumentGlimpse({
+        key: contentHash,
+        bytes,
+        name: resource.name,
+        mimeType: resource.mimeType || "application/octet-stream",
+      });
+      if (resource.glimpse) return;
       const updatedResource = {
         ...resource,
         glimpse,
@@ -70,11 +75,13 @@ export async function importDocuments({
         updatedAt: new Date().toISOString(),
       }).catch(() => {});
     }).finally(() => clearPendingDocumentGlimpse(contentHash));
+    pendingGlimpseTasks.add(task);
+    void task.finally(() => pendingGlimpseTasks.delete(task));
   };
 
-  for (let offset = 0; offset < items.length; offset += workerCount) {
+  for (let offset = 0; offset < items.length; offset += importChunkSize) {
     throwIfAborted(signal);
-    const chunk = items.slice(offset, offset + workerCount);
+    const chunk = items.slice(offset, offset + importChunkSize);
     const prepared = await Promise.all(chunk.map(async (item, chunkIndex) => {
       try {
         throwIfAborted(signal);
@@ -82,18 +89,7 @@ export async function importDocuments({
         const bytes = await validateDocumentFile(loaded.file);
         const contentHash = await hashDocumentContent(loaded.file, bytes);
         await validateEntry?.({ item: loaded, bytes, contentHash });
-        let glimpsePromise = null;
-        try {
-          glimpsePromise = await queueDocumentGlimpse({
-            key: contentHash,
-            bytes,
-            name: loaded.file?.name || loaded.name,
-            mimeType: loaded.file?.type || loaded.mimeType || "application/octet-stream",
-          });
-        } catch (glimpseError) {
-          logImportFailure("document.glimpse.queue-failed", glimpseError, { name: loaded.name || loaded.file?.name });
-        }
-        return { item: loaded, contentHash, glimpsePromise };
+        return { item: loaded, contentHash, bytes };
       } catch (error) {
         if (error?.name === "AbortError") throw error;
         logImportFailure("file.validation.failed", error, {
@@ -134,7 +130,7 @@ export async function importDocuments({
             logImportFailure("duplicate.rename.failed", error, { name: incomingName });
           }
         }
-        scheduleGlimpseSave(duplicateResource, entry.contentHash, entry.glimpsePromise);
+        scheduleGlimpseSave(duplicateResource, entry.contentHash, entry.bytes);
         continue;
       }
 
@@ -161,7 +157,7 @@ export async function importDocuments({
         documentType: null,
         text: "",
         glimpse: null,
-        glimpseStatus: entry.glimpsePromise ? "pending" : "unavailable",
+        glimpseStatus: "pending",
         processingError: null,
         updatedAt: new Date().toISOString(),
       };
@@ -177,7 +173,7 @@ export async function importDocuments({
       resources.push(...savedChunk);
       for (const entry of chunkResources) {
         savedByHash.set(entry.contentHash, entry.resource);
-        scheduleGlimpseSave(entry.resource, entry.contentHash, entry.glimpsePromise);
+        scheduleGlimpseSave(entry.resource, entry.contentHash, entry.bytes);
       }
     }
 
@@ -193,6 +189,12 @@ export async function importDocuments({
       total: items.length,
       resources: savedChunk,
     });
+
+    // Never let a large batch accumulate unbounded PDF byte buffers on mobile.
+    // The just-saved document is already visible before we wait for a worker.
+    while (pendingGlimpseTasks.size >= workerCount) {
+      await Promise.race(pendingGlimpseTasks);
+    }
   }
 
   logImportEvent("batch.upload-only.complete", {
