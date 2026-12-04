@@ -8,18 +8,6 @@ import { rankPass2Candidates, SILENT_PLACEMENT_THRESHOLD, ORGANIZE_GEMINI_CHUNK_
 import { logImportFailure } from "./importDiagnostics";
 import { detectDocumentType } from "./recognition/documentTypeDetection.js";
 
-const PASS2_LOCAL_WATCHDOG_MS = 20_000;
-
-function withDocumentWatchdog(task, milliseconds = PASS2_LOCAL_WATCHDOG_MS) {
-  let timer;
-  return Promise.race([
-    Promise.resolve().then(task),
-    new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error("This document took too long to read automatically.")), milliseconds);
-    }),
-  ]).finally(() => clearTimeout(timer));
-}
-
 function pageSample(pageCount) {
   const count = Math.max(1, Number(pageCount) || 1);
   return [1, 2].filter((page) => page <= count);
@@ -69,15 +57,14 @@ export async function runLibraryPass2({
     if (budgetRemaining() <= 0) { unresolved.push(resource); continue; }
     const localController = new AbortController();
     const abortLocal = () => localController.abort();
+    const isVisual = resource.glimpse?.kind === "scanned" || resource.preparedIntelligence?.kind === "visual";
     signal?.addEventListener("abort", abortLocal, { once: true });
-    const watchdog = setTimeout(() => localController.abort(), 20_000);
     try {
-      const { text, resolution, isVisual } = await withDocumentWatchdog(async () => {
+      const { text, resolution } = await (async () => {
         const format = getDocumentFormat(resource.name);
         const pdf = format.key === "pdf";
         const image = ["jpg", "jpeg", "png", "webp"].includes(format.key);
         const handwritten = resource.visualEvidence?.isHandwritten === true;
-        const isVisual = resource.glimpse?.kind === "scanned" || resource.preparedIntelligence?.kind === "visual";
         let extractedText = String(resource.glimpse?.text || resource.preparedIntelligence?.textSample || "").slice(0, 1_500);
         let method = "glimpse-text";
 
@@ -92,7 +79,7 @@ export async function runLibraryPass2({
           method = "local-ocr";
         }
         return { isPdf: pdf, isImage: image, isHandwritten: handwritten, isVisual, text: extractedText, resolution: method };
-      });
+      })();
 
       if (text.trim()) {
         const recognition = recognizeSubject({
@@ -117,25 +104,20 @@ export async function runLibraryPass2({
           onProgress?.({ stage: "pass-2-local", completed, total: ordered.length });
           continue;
         }
-        await saveResource({
-          ...resource,
-          documentType,
-          preparedIntelligence: { ...(resource.preparedIntelligence || {}), textSample: text },
-          pass2LocalAttempted: true,
-          pass2TextEvidence: Boolean(text.trim()),
-          updatedAt: new Date().toISOString(),
-        });
         const unresolvedResource = {
           ...resource,
-          preparedIntelligence: { ...(resource.preparedIntelligence || {}), textSample: text },
+          documentType,
+          ...(isVisual ? { preparedIntelligence: { ...(resource.preparedIntelligence || {}), textSample: text } } : {}),
           pass2LocalAttempted: true,
+          pass2TextEvidence: Boolean(text.trim()),
           pass2Completed: !isVisual,
+          updatedAt: new Date().toISOString(),
         };
         await saveResource(unresolvedResource);
         unresolved.push(unresolvedResource);
         await onCheckpoint?.({ resource: unresolvedResource, stats, completed });
       } else {
-        const unresolvedResource = { ...resource, pass2LocalAttempted: true, pass2NoUsableEvidence: true };
+        const unresolvedResource = { ...resource, pass2LocalAttempted: true, pass2NoUsableEvidence: true, pass2Completed: !isVisual };
         await saveResource(unresolvedResource);
         unresolved.push(unresolvedResource);
         await onCheckpoint?.({ resource: unresolvedResource, stats, completed });
@@ -143,12 +125,11 @@ export async function runLibraryPass2({
     } catch (error) {
       if (signal?.aborted || error?.name === "AbortError") throw new DOMException("Organization was paused.", "AbortError");
       logImportFailure("library.organize.pass2.local-isolated", error, { documentId: resource.id });
-      const unresolvedResource = { ...resource, pass2LocalAttempted: true };
+      const unresolvedResource = { ...resource, pass2LocalAttempted: true, pass2Completed: !isVisual };
       await saveResource(unresolvedResource).catch(() => {});
       unresolved.push(unresolvedResource);
       await onCheckpoint?.({ resource: unresolvedResource, stats, completed });
     } finally {
-      clearTimeout(watchdog);
       signal?.removeEventListener("abort", abortLocal);
     }
   }
