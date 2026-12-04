@@ -50,7 +50,7 @@ export async function importDocuments({
   const pendingGlimpseTasks = new Set();
 
   const scheduleGlimpseSave = (resource, contentHash, bytes) => {
-    if (!(bytes instanceof Uint8Array)) return;
+    if (!(bytes instanceof Uint8Array) || resource.glimpse) return;
     const task = Promise.resolve().then(async () => {
       const glimpse = await queueDocumentGlimpse({
         key: contentHash,
