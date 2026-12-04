@@ -2053,3 +2053,233 @@
     width: 100%;
   }
 }
+
+
+/* Organization controls stay attached to the library shell. */
+.libraryOrganizeActionRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 14px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: .68rem;
+  font-weight: 650;
+}
+
+.libraryOrganizeAction {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 35px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--primary);
+  color: var(--text-light);
+  font: inherit;
+  font-size: .66rem;
+  font-weight: 750;
+  cursor: pointer;
+}
+
+.libraryOrganizeAction:disabled {
+  cursor: wait;
+  opacity: .7;
+}
+
+.libraryOrganizeSummary {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 8px 14px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface-alt);
+  font-size: .64rem;
+}
+
+.libraryOrganizeSummary strong {
+  color: var(--primary);
+  font-weight: 750;
+}
+
+.libraryOrganizeSummary span {
+  color: var(--muted);
+}
+
+.libraryOrganizeSummary button {
+  margin-left: auto;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--class-bg);
+  color: var(--primary);
+  font: inherit;
+  font-size: .62rem;
+  font-weight: 750;
+}
+
+/* The overlay is positioned over document content only; it never changes
+   the toolbar, tabs, scroll position, or document layout beneath it. */
+.libraryOrganizeViewport {
+  position: relative;
+  isolation: isolate;
+  min-height: 190px;
+}
+
+.libraryOrganizeContent {
+  min-height: inherit;
+}
+
+.libraryOrganizeOverlay {
+  position: absolute;
+  z-index: 4;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  overflow: hidden;
+  border-radius: 0 0 12px 12px;
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  pointer-events: auto;
+}
+
+.libraryOrganizeOverlay::before {
+  position: absolute;
+  inset: 0;
+  border: 1px solid color-mix(in srgb, var(--accent) 46%, transparent);
+  border-radius: inherit;
+  box-shadow: inset 0 0 24px color-mix(in srgb, var(--accent) 10%, transparent);
+  content: "";
+  pointer-events: none;
+}
+
+.libraryOrganizeOverlay::after {
+  position: absolute;
+  top: -30%;
+  bottom: -30%;
+  left: -45%;
+  width: 38%;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--accent) 8%, transparent), transparent);
+  content: "";
+  transform: skewX(-12deg);
+  animation: library-organize-shimmer 3.4s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.libraryOrganizeOverlayCard {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  justify-items: center;
+  width: min(100%, 330px);
+  padding: 19px 18px;
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border));
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--surface) 96%, white);
+  box-shadow: 0 10px 30px color-mix(in srgb, var(--primary) 10%, transparent);
+  text-align: center;
+}
+
+.libraryOrganizeOverlayMark {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border-radius: 10px;
+  background: var(--class-bg);
+  color: var(--primary);
+  font-size: .82rem;
+}
+
+.libraryOrganizeOverlayCard h3 {
+  margin: 10px 0 4px;
+  color: var(--ink);
+  font-size: .82rem;
+  font-weight: 760;
+}
+
+.libraryOrganizeOverlayCard p {
+  max-width: 250px;
+  margin: 0;
+  color: var(--muted);
+  font-size: .63rem;
+  line-height: 1.5;
+}
+
+.libraryOrganizeEstimate {
+  margin-top: 11px;
+  color: var(--primary);
+  font-size: .62rem;
+  font-weight: 750;
+}
+
+.libraryOrganizeProgress {
+  width: 100%;
+  height: 5px;
+  margin-top: 12px;
+  overflow: hidden;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+}
+
+.libraryOrganizeProgress span {
+  display: block;
+  height: 100%;
+  min-width: 4%;
+  border-radius: inherit;
+  background: var(--primary);
+  transition: width .35s ease;
+}
+
+.libraryOrganizeProgressText {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: .57rem;
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes library-organize-shimmer {
+  0% {
+    transform: translateX(0) skewX(-12deg);
+  }
+
+  100% {
+    transform: translateX(440%) skewX(-12deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .libraryOrganizeOverlay::after {
+    display: none;
+  }
+
+  .libraryOrganizeOverlay::before {
+    box-shadow: inset 0 0 22px color-mix(in srgb, var(--accent) 14%, transparent);
+  }
+
+  .libraryOrganizeProgress span {
+    transition: none;
+  }
+}
+
+@media (max-width: 620px) {
+  .libraryOrganizeActionRow {
+    margin: 0 10px;
+  }
+
+  .libraryOrganizeSummary {
+    margin-right: 10px;
+    margin-left: 10px;
+  }
+
+  .libraryOrganizeOverlay {
+    padding: 12px;
+  }
+}
