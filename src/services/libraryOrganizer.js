@@ -379,7 +379,7 @@ export async function organizeLibrary({
 
   const pass2Candidates = (await getResources(accountId)).filter((item) =>
     prepared.some((candidate) => candidate.id === item.id) &&
-    item.organizationStatus === "needs-assignment" &&
+    ["unorganized", "needs-assignment"].includes(item.organizationStatus) &&
     item.assignmentStatus !== "skipped" &&
     !item.pass2Completed,
   );
@@ -421,7 +421,7 @@ export async function organizeLibrary({
   const refreshed = await getResources(accountId);
   uncertain = refreshed.filter((item) =>
     prepared.some((candidate) => candidate.id === item.id) &&
-    item.organizationStatus === "needs-assignment" &&
+    ["unorganized", "needs-assignment"].includes(item.organizationStatus) &&
     item.assignmentStatus !== "skipped",
   );
   if (!queuedIds.size) {
