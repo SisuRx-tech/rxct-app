@@ -1862,10 +1862,24 @@ if (controller.signal.aborted) return;
         </div>
 
         {!hasResources ? (
-          <div className={styles.empty}>
-            <div className={styles.emptyIcon}><i className="fa-regular fa-folder-open" /></div>
-            <div><h3>Your library is empty</h3><p>Upload your first course materials to start building your study archive.</p></div>
-            <button className={styles.primaryAction} type="button" onClick={openUpload} disabled={uploading}><i className="fa-solid fa-cloud-arrow-up" /> Upload documents</button>
+          <div className="resourceEmptyPreview">
+            <div className="resourceEmptyPreviewSubjects">
+              <span className="resourceEmptyPreviewEyebrow">YOUR SUBJECTS</span>
+              <div className="resourceEmptyPreviewSubjectGrid" aria-hidden="true">
+                <div className="resourceEmptyPreviewSubject"><span className="resourceEmptyPreviewFolder" /><span>Anatomy</span><i /></div>
+                <div className="resourceEmptyPreviewSubject"><span className="resourceEmptyPreviewFolder" /><span>Pharmaceutics</span><i /></div>
+                <div className="resourceEmptyPreviewSubject"><span className="resourceEmptyPreviewFolder" /><span>Biochemistry</span><i /></div>
+              </div>
+            </div>
+            <div className="resourceEmptyPreviewDocument" aria-hidden="true">
+              <span className="resourceEmptyPreviewFileIcon"><i className="fa-regular fa-file-pdf" /></span>
+              <span className="resourceEmptyPreviewFileCopy"><strong>Lecture notes.pdf</strong><small>PDF document · 12 pages</small></span>
+              <span className="resourceEmptyPreviewFilePages">12 pages</span>
+            </div>
+            <div className="resourceEmptyPreviewFooter">
+              <div><h3>Your study materials, in one place.</h3><p>Upload your course documents and RxCT will help arrange them by subject.</p></div>
+              <button className={styles.primaryAction} type="button" onClick={openUpload} disabled={uploading}><i className="fa-solid fa-cloud-arrow-up" /> Upload documents</button>
+            </div>
           </div>
         ) : <div className={`${styles.libraryContent} libraryContentRoot`}>
           {activeTab === "Coverage" ? (
