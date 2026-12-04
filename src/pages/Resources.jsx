@@ -1711,23 +1711,7 @@ if (controller.signal.aborted) return;
               Course suggestions will appear here.
             </p>
           )}
-            </div>
-            {organizing && (
-              <div className="libraryOrganizeOverlay" role="status" aria-live="polite">
-                <div className="libraryOrganizeOverlayCard">
-                  <span className="libraryOrganizeOverlayMark"><i className="fa-solid fa-wand-magic-sparkles" /></span>
-                  <h3>Organizing your library</h3>
-                  <p>This can take a moment. Your documents will stay right where they are.</p>
-                  <span className="libraryOrganizeEstimate">Estimated time · {organizeEstimateLabel}</span>
-                  <div className="libraryOrganizeProgress" role="progressbar" aria-label="Library organization progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={visibleProgressPercent}>
-                    <span style={{ width: `${visibleProgressPercent}%` }} />
-                  </div>
-                  <span className="libraryOrganizeProgressText">{organizeProgress?.completed || 0} of {organizeProgress?.total || organizeCandidates.length} documents checked</span>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
+        </div>}
       </section>
 
       {hasResources && <section className={styles.resumeSection}>
@@ -1903,7 +1887,23 @@ if (controller.signal.aborted) return;
               onDelete={deleteResource}
             />
           )}
-        </div>}
+            </div>
+            {organizing && (
+              <div className="libraryOrganizeOverlay" role="status" aria-live="polite">
+                <div className="libraryOrganizeOverlayCard">
+                  <span className="libraryOrganizeOverlayMark"><i className="fa-solid fa-wand-magic-sparkles" /></span>
+                  <h3>Organizing your library</h3>
+                  <p>This can take a moment. Your documents will stay right where they are.</p>
+                  <span className="libraryOrganizeEstimate">Estimated time · {organizeEstimateLabel}</span>
+                  <div className="libraryOrganizeProgress" role="progressbar" aria-label="Library organization progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={visibleProgressPercent}>
+                    <span style={{ width: `${visibleProgressPercent}%` }} />
+                  </div>
+                  <span className="libraryOrganizeProgressText">{organizeProgress?.completed || 0} of {organizeProgress?.total || organizeCandidates.length} documents checked</span>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </section>
 
       {hasResources && <div className={styles.libraryFooterActions}>
