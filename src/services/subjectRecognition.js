@@ -208,8 +208,9 @@ export function recognizeSubject(document, profile = {}) {
     : externalSubjectCandidate(document);
   const second = bestKnown && best === bestKnown ? ranked[1] || null : bestKnown;
   const gap = best ? best.score - (second?.score || 0) : 0;
+  const evidenceGap = best ? best.evidenceScore - (second?.evidenceScore || 0) : 0;
   const highConfidence = Boolean(
-    best && best.score >= 0.58 && gap >= 0.09 &&
+    best && best.evidenceScore >= 0.58 && evidenceGap >= 0.09 &&
     (best.evidence.headingMatch || best.evidence.filenameMatch ||
       best.evidence.matchedTopics.length >= 4 ||
       (best.evidence.modelSubjectCandidate && best.score >= 0.72)),
