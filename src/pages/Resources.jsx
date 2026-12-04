@@ -243,7 +243,6 @@ function Resources() {
   const [organizeSummary, setOrganizeSummary] = useState(null);
   const [pausedOrganizeJob, setPausedOrganizeJob] = useState(null);
   const organizeAbortController = useRef(null);
-  const pendingLibraryUpdatesRef = useRef(new Map());
   const organizeJobRef = useRef(null);
   const organizeResumeOnVisible = useRef(false);
   const pausedOrganizeJobIdRef = useRef(null);
@@ -342,10 +341,6 @@ function Resources() {
   const mergeLibraryResourceUpdates = useCallback((updates = []) => {
     const list = (Array.isArray(updates) ? updates : [updates]).filter(Boolean).filter(isLibraryVisibleResource);
     if (!list.length) return;
-    if (organizeAbortController.current) {
-      list.forEach((resource) => pendingLibraryUpdatesRef.current.set(resource.id, resource));
-      return;
-    }
     setResources((current) => {
       const byId = new Map(list.map((resource) => [resource.id, resource]));
       const existingIds = new Set(current.map((resource) => resource.id));
@@ -378,6 +373,7 @@ function Resources() {
         onJob: (job) => { organizeJobRef.current = job.id; },
         signal: controller.signal,
         onProgress: setOrganizeProgress,
+        onResource: (resource) => mergeLibraryResourceUpdates([resource]),
         skipVisual: skipVisual || (consentAlreadyPrompted && !hasGeminiConsent(accountId)),
       });
       if (result.consentRequired) {
@@ -386,7 +382,7 @@ function Resources() {
         return;
       }
       const updated = await getResources(accountId);
-      if (!organizeAbortController.current) setResources(updated.filter(isLibraryVisibleResource));
+      setResources(updated.filter(isLibraryVisibleResource));
       // Every unresolved organization result still needs a student decision.
       const unresolved = (result.uncertain || []).map((resource) => ({
         resource,
@@ -418,11 +414,6 @@ function Resources() {
       }
     } finally {
       organizeAbortController.current = null;
-      if (pendingLibraryUpdatesRef.current.size) {
-        const pendingUpdates = [...pendingLibraryUpdatesRef.current.values()];
-        pendingLibraryUpdatesRef.current.clear();
-        mergeLibraryResourceUpdates(pendingUpdates);
-      }
       organizeJobRef.current = null;
       const shouldResume = organizeResumeOnVisible.current && document.visibilityState === "visible";
       organizeResumeOnVisible.current = false;

@@ -2069,26 +2069,40 @@
   }
 }
 
-/* Organization owns the full library card while active. */
+/* The library is part of the Resources page flow, never a nested scroller. */
 .libraryShellRoot {
   position: relative;
   isolation: isolate;
+  overflow: visible;
 }
 
+.libraryContentRoot,
 .libraryShellRoot.isOrganizing .libraryContentRoot {
-  /* Keep the normal library viewport height; disable its internal scrolling. */
-  overflow: hidden !important;
-  overscroll-behavior: none !important;
-  touch-action: none !important;
+  max-height: none !important;
+  height: auto !important;
+  overflow: visible !important;
+  overscroll-behavior: auto !important;
+  touch-action: auto !important;
   -webkit-overflow-scrolling: auto;
 }
 
+/* The overlay follows the card as the Resources page scrolls. It is visual
+   only, so touch gestures pass through to the page instead of being trapped. */
 .libraryShellRoot.isOrganizing .libraryOrganizeOverlay {
   position: absolute;
   inset: 0;
   z-index: 20;
   border-radius: inherit;
-  touch-action: none;
+  pointer-events: none;
+  touch-action: auto;
+}
+
+.libraryShellRoot.isOrganizing .libraryOrganizeOverlayCard {
+  pointer-events: none;
+}
+
+.libraryShellRoot.isOrganizing .libraryOrganizeCancel {
+  pointer-events: auto;
 }
 
 .libraryOrganizeCancel {
