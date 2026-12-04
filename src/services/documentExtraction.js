@@ -104,7 +104,7 @@ async function inflateRaw(bytes) {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-async function readZipEntries(bytes, formatKey) {
+async function readZipEntries(bytes, formatKey, { glimpseOnly = false } = {}) {
   const descriptors = [];
   let eocd = -1;
   for (let index = bytes.length - 22; index >= Math.max(0, bytes.length - 65_557); index -= 1) {
@@ -241,6 +241,65 @@ export async function extractDocumentContent(file, existingBytes = null) {
     format: format.key,
     mimeType: format.mimeType,
     embeddedImages,
+  };
+}
+
+
+/**
+ * Small upload-time glimpse. It intentionally reads only the first paragraph
+ * or slide for Office documents and never decodes embedded media.
+ */
+export async function extractDocumentGlimpse(file, existingBytes = null) {
+  const format = getDocumentFormat(file);
+  const bytes = existingBytes || await readDocumentBytes(file);
+  const imageFormats = ["png", "jpg", "jpeg", "webp"];
+  if (imageFormats.includes(format.key)) {
+    return { kind: "scanned", text: "", pageCount: 1, pageCountEstimate: false, format: format.key };
+  }
+  if (format.key === "pdf") {
+    throw new Error("PDF glimpses must be extracted in the document worker.");
+  }
+
+  let text = "";
+  let pageCount = 1;
+  let pageCountEstimate = false;
+  if (format.key === "txt" || format.key === "md") {
+    text = decode(bytes);
+  } else if (format.key === "rtf") {
+    text = rtfToText(decode(bytes));
+  } else {
+    const entries = await readZipEntries(bytes, format.key, { glimpseOnly: true });
+    const app = entries.has("docProps/app.xml") ? decode(entries.get("docProps/app.xml")) : "";
+    if (format.key === "docx") {
+      const documentXml = decode(entries.get("word/document.xml") || new Uint8Array());
+      const firstParagraph = documentXml.match(/<w:p\\b[\\s\\S]*?<\\/w:p>/i)?.[0] || documentXml;
+      text = stripXml(firstParagraph);
+      const pages = Number(app.match(/<Pages>(\\d+)<\\/Pages>/i)?.[1]) || 0;
+      const words = Number(app.match(/<Words>(\\d+)<\\/Words>/i)?.[1]) || 0;
+      pageCount = pages || Math.max(1, Math.ceil(words / 350));
+      pageCountEstimate = true;
+    } else if (format.key === "pptx") {
+      const firstSlide = [...entries.entries()].find(([name]) => /^ppt\\/slides\\/slide\\d+\\.xml$/i.test(name));
+      text = firstSlide ? stripXml(decode(firstSlide[1])) : "";
+      pageCount = Number(app.match(/<Slides>(\\d+)<\\/Slides>/i)?.[1]) || 1;
+    } else if (format.key === "xlsx") {
+      text = extractXlsx(entries);
+      pageCount = Number(app.match(/<Worksheets>(\\d+)<\\/Worksheets>/i)?.[1]) || 1;
+      pageCountEstimate = true;
+    } else {
+      text = extractOpenDocument(entries);
+      pageCount = Number(decode(entries.get("meta.xml") || new Uint8Array()).match(/page-count[^>]*>(\\d+)/i)?.[1]) || 1;
+      pageCountEstimate = true;
+    }
+  }
+
+  const snippet = cleanText(text).slice(0, 1_500);
+  return {
+    kind: snippet.length ? "text" : "scanned",
+    text: snippet,
+    pageCount: Math.max(1, Number(pageCount) || 1),
+    pageCountEstimate,
+    format: format.key,
   };
 }
 
