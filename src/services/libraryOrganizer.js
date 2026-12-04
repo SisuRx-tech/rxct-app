@@ -62,6 +62,8 @@ function classifyPrepared(resource, profile, visualEvidence = null) {
   const assigned = Boolean(recognition.highConfidence && canSilentlyPlace(recognition.confidence) && recognition.best);
   const resourceRecord = { ...resource };
   delete resourceRecord.preparedIntelligence;
+  const hasUsableEvidence = suggestions.some((suggestion) => Number(suggestion.evidenceScore ?? suggestion.score) >= 0.2);
+  const clearlyNonPharmaceutical = visualEvidence?.documentType === "other" && Number(visualEvidence?.confidence) >= 85;
   return {
     ...resourceRecord,
     ...(assigned ? {
