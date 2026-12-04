@@ -413,7 +413,8 @@ function Resources() {
           setPausedOrganizeJob({ ...job, status: "paused" });
         }
       } else {
-        notify("error", "RxCT paused this run safely. Your documents are still in your library.");
+        console.error("Library organization failed:", error);
+        notify("error", error?.message || "Organization could not finish. Your documents are still in your library.");
       }
     } finally {
       organizeAbortController.current = null;
