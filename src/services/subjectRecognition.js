@@ -207,13 +207,20 @@ export function recognizeSubject(document, profile = {}) {
     ? bestKnown
     : externalSubjectCandidate(document);
   const second = bestKnown && best === bestKnown ? ranked[1] || null : bestKnown;
+  const evidenceTop = evidenceRanked[0] || null;
+  const evidenceSecond = evidenceRanked[1] || null;
   const gap = best ? best.score - (second?.score || 0) : 0;
-  const evidenceGap = best ? best.evidenceScore - (second?.evidenceScore || 0) : 0;
+  const evidenceGap = evidenceTop ? evidenceTop.evidenceScore - (evidenceSecond?.evidenceScore || 0) : 0;
+  const profileBreaksNearTie = Boolean(
+    best && best !== evidenceTop && evidenceTop &&
+    evidenceTop.evidenceScore - best.evidenceScore <= 0.12 &&
+    best.evidenceScore >= 0.58 && best.profilePrior > 0,
+  );
   const highConfidence = Boolean(
-    best && best.evidenceScore >= 0.58 && evidenceGap >= 0.09 &&
+    best && best.evidenceScore >= 0.58 && (evidenceGap >= 0.09 || profileBreaksNearTie) &&
     (best.evidence.headingMatch || best.evidence.filenameMatch ||
       best.evidence.matchedTopics.length >= 4 ||
-      (best.evidence.modelSubjectCandidate && best.score >= 0.72)),
+      (best.evidence.modelSubjectCandidate && best.evidenceScore >= 0.72)),
   );
   const suggestions = (best && bestKnown !== best
     ? [best, ...ranked.filter((candidate) => candidate.score >= 0.22)]
