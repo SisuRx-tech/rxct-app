@@ -1,6 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildGeminiBatchSubjectPayload, buildSubjectCatalog, recognizeSubject } from "./subjectRecognition.js";
+import { buildGeminiBatchSubjectPayload, buildSubjectCatalog, getSubjectProfilePrior, recognizeSubject } from "./subjectRecognition.js";
+
+
+test("profile prior rewards selected courses without overriding weak document evidence", () => {
+  const subject = {
+    curriculumCourses: [
+      { id: "PCT 201", level: 200, semester: "harmattan" },
+      { id: "PCT 202", level: 200, semester: "rain" },
+    ],
+  };
+  assert.equal(getSubjectProfilePrior(subject, { selectedCourseIds: ["PCT 201"], level: 200, semester: "harmattan" }, 0.35), 0.12);
+  assert.equal(getSubjectProfilePrior(subject, { level: 200, semester: "harmattan" }, 0.35), 0.06);
+  assert.equal(getSubjectProfilePrior(subject, { level: 200, semester: "rain" }, 0.35), 0.06);
+  assert.equal(getSubjectProfilePrior(subject, { level: 300, semester: "harmattan" }, 0.35), 0);
+  assert.equal(getSubjectProfilePrior(subject, { selectedCourseIds: ["PCT 201"], level: 200, semester: "harmattan" }, 0.19), 0);
+});
 
 test("recognizes Anatomy as a subject without requiring an ANA course code", () => {
   const result = recognizeSubject({
