@@ -10,6 +10,7 @@ import {
 } from "./backgroundJobs";
 import { logImportEvent, logImportFailure } from "./importDiagnostics";
 import { runLibraryPass2 } from "./libraryOrganizerPass2";
+import { detectDocumentType } from "./recognition/documentTypeDetection.js";
 import {
   ORGANIZE_MAX_MS,
   LAST_REQUEST_START_MS,
@@ -41,8 +42,15 @@ function classifyPrepared(resource, profile, visualEvidence = null) {
     text: prepared.textSample || "",
     visualEvidence: visualEvidence || {},
   }, profile);
+  const detectedType = prepared.kind === "visual"
+    ? null
+    : detectDocumentType({
+      filename: resource.name,
+      text: prepared.textSample || resource.glimpse?.text || "",
+    });
   const documentType = visualEvidence?.documentType === "past-question" ||
-    visualEvidence?.isQuestionHeavy === true
+    visualEvidence?.isQuestionHeavy === true ||
+    detectedType?.type === "past-question"
     ? "past-question"
     : resource.documentType || "lecture-material";
   const assigned = Boolean(canSilentlyPlace(recognition.confidence) && recognition.best);
