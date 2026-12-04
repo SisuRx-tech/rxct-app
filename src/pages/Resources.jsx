@@ -361,7 +361,8 @@ function Resources() {
     const controller = new AbortController();
     organizeAbortController.current = controller;
     if (resumeJobId) pausedOrganizeJobIdRef.current = resumeJobId;
-    organizeResumeOnVisible.current = true;
+    // Resume only after an actual visibility/pagehide pause, never after normal completion.
+    organizeResumeOnVisible.current = false;
     setOrganizing(true);
     setOrganizeSummary(null);
     setPausedOrganizeJob(null);
@@ -386,10 +387,8 @@ function Resources() {
       }
       const updated = await getResources(accountId);
       if (!organizeAbortController.current) setResources(updated.filter(isLibraryVisibleResource));
-      const needsUserReview = (result.uncertain || []).filter((resource) =>
-        resource.needsUserReview === true || resource.pass2NoUsableEvidence === true,
-      );
-      const unresolved = needsUserReview.map((resource) => ({
+      // Every unresolved organization result still needs a student decision.
+      const unresolved = (result.uncertain || []).map((resource) => ({
         resource,
         suggestedCourseId: resource.suggestions?.[0]?.subjectId || "",
       }));
@@ -414,7 +413,8 @@ function Resources() {
           setPausedOrganizeJob({ ...job, status: "paused" });
         }
       } else {
-        notify("error", "RxCT paused this run safely. Your documents are still in your library.");
+        console.error("Library organization failed:", error);
+        notify("error", error?.message || "Organization could not finish. Your documents are still in your library.");
       }
     } finally {
       organizeAbortController.current = null;
@@ -1692,7 +1692,7 @@ if (controller.signal.aborted) return;
         )}
       </section>}
 
-      <section className={`${styles.libraryShell} libraryShellRoot`} aria-label="Your resource library">
+      <section className={`${styles.libraryShell} libraryShellRoot${organizing ? " isOrganizing" : ""}`} aria-label="Your resource library" aria-busy={organizing}>
         <div className={`${styles.libraryToolbar} libraryToolbarRoot`}>
           <div>
             <span className={styles.sectionKicker}>YOUR LIBRARY</span>
@@ -1782,7 +1782,7 @@ if (controller.signal.aborted) return;
             </div>
           </div>
         ) : (
-          <div className={`${styles.libraryContent} libraryContentRoot libraryOrganizeViewport`}>
+          <div className={`${styles.libraryContent} libraryContentRoot`}>
             <div className="libraryOrganizeContent" aria-busy={organizing} inert={organizing}>
           {effectiveActiveTab === "Coverage" ? (
             <CourseCoverage
@@ -1851,20 +1851,24 @@ if (controller.signal.aborted) return;
             />
           )}
             </div>
-            {organizing && (
-              <div className="libraryOrganizeOverlay" role="status" aria-live="polite">
-                <div className="libraryOrganizeOverlayCard">
-                  <span className="libraryOrganizeOverlayMark"><i className="fa-solid fa-wand-magic-sparkles" /></span>
-                  <h3>Organizing your library, this can take a moment</h3>
-                  <p>Your documents will stay right where they are.</p>
-                  <span className="libraryOrganizeEstimate">Estimated time · {organizeEstimateLabel}</span>
-                  <div className="libraryOrganizeProgress" role="progressbar" aria-label="Library organization progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={visibleProgressPercent}>
-                    <span style={{ width: `${visibleProgressPercent}%` }} />
-                  </div>
-                  <span className="libraryOrganizeProgressText">{organizeProgress?.completed || 0} of {organizeProgress?.total || organizeCandidates.length} documents checked</span>
-                </div>
+          </div>
+        )}
+        {organizing && (
+          <div className="libraryOrganizeOverlay" role="status" aria-live="polite">
+            <div className="libraryOrganizeOverlayCard">
+              <span className="libraryOrganizeOverlayMark"><i className="fa-solid fa-wand-magic-sparkles" /></span>
+              <h3>Organizing your library, this can take a moment</h3>
+              <p>Your documents will stay right where they are.</p>
+              <span className="libraryOrganizeEstimate">Estimated time · {organizeEstimateLabel}</span>
+              <div className="libraryOrganizeProgress" role="progressbar" aria-label="Library organization progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={visibleProgressPercent}>
+                <span style={{ width: `${visibleProgressPercent}%` }} />
               </div>
-            )}
+              <span className="libraryOrganizeProgressText">{organizeProgress?.completed || 0} of {organizeProgress?.total || organizeCandidates.length} documents checked</span>
+              <button type="button" className="libraryOrganizeCancel" onClick={() => {
+                organizeResumeOnVisible.current = false;
+                organizeAbortController.current?.abort();
+              }}>Pause for now</button>
+            </div>
           </div>
         )}
       </section>

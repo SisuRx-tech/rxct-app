@@ -2068,3 +2068,43 @@
     padding: 12px;
   }
 }
+
+/* Organization owns the full library card while active. */
+.libraryShellRoot {
+  position: relative;
+  isolation: isolate;
+}
+
+.libraryShellRoot.isOrganizing .libraryContentRoot {
+  /* Keep the normal library viewport height; disable its internal scrolling. */
+  overflow: hidden !important;
+  overscroll-behavior: none !important;
+  touch-action: none !important;
+  -webkit-overflow-scrolling: auto;
+}
+
+.libraryShellRoot.isOrganizing .libraryOrganizeOverlay {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  border-radius: inherit;
+  touch-action: none;
+}
+
+.libraryOrganizeCancel {
+  margin-top: 14px;
+  padding: 8px 13px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--primary);
+  font: inherit;
+  font-size: .68rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.libraryOrganizeCancel:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
