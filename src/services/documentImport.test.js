@@ -2,13 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { MAX_IMPORT_FILES, validateImportBatchSize } from "./importLimits.js";
 
-test("accepts an import batch at the maximum size", () => {
-  assert.equal(validateImportBatchSize(Array.from({ length: MAX_IMPORT_FILES })), true);
+test("does not impose a document-count limit on import batches", () => {
+  assert.equal(MAX_IMPORT_FILES, Number.POSITIVE_INFINITY);
+  assert.equal(validateImportBatchSize(Array.from({ length: 100 })), true);
+  assert.equal(validateImportBatchSize([]), true);
 });
 
-test("rejects an import batch larger than the maximum", () => {
-  assert.throws(
-    () => validateImportBatchSize(Array.from({ length: MAX_IMPORT_FILES + 1 })),
-    /up to 20 documents at a time/,
-  );
+test("rejects malformed import batches", () => {
+  assert.throws(() => validateImportBatchSize(null), /list of documents/);
 });
