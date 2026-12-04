@@ -1,6 +1,14 @@
 import * as pdfjsLib from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
-import { extractDocumentGlimpse, getDocumentFormat } from "./documentExtraction.js";
+import { extractDocumentGlimpse, extractDocumentContent, getDocumentFormat } from "./documentExtraction.js";
+import {
+  ORGANIZE_SAMPLE_PAGE_CHARS,
+  buildPdfSample,
+  classifyOfficeSampleKind,
+  classifyPdfSampleKind,
+  pickSamplePages,
+  sampleText,
+} from "./organizeSample.js";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -58,14 +66,69 @@ async function readPdfGlimpse(bytes) {
   }
 }
 
+async function readPdfSample(bytes) {
+  const loadingTask = pdfjsLib.getDocument({ data: bytes });
+  let document;
+  try {
+    document = await loadingTask.promise;
+    const pageCount = Number(document.numPages) || 1;
+    const pageTexts = [];
+    for (const pageNumber of pickSamplePages(pageCount)) {
+      const page = await document.getPage(pageNumber);
+      try {
+        const content = await page.getTextContent();
+        pageTexts.push((content.items || [])
+          .map((item) => String(item.str || "").trim())
+          .filter(Boolean)
+          .join(" ")
+          .slice(0, ORGANIZE_SAMPLE_PAGE_CHARS * 2));
+      } finally {
+        page.cleanup?.();
+      }
+    }
+    return {
+      kind: classifyPdfSampleKind(pageTexts),
+      text: buildPdfSample(pageTexts),
+      pageCount,
+      pageCountEstimate: false,
+      format: "pdf",
+    };
+  } finally {
+    try {
+      document?.cleanup?.();
+    } finally {
+      try {
+        await document?.destroy?.();
+      } finally {
+        await loadingTask.destroy?.();
+      }
+    }
+  }
+}
+
+async function readOfficeSample({ name, mimeType, size }, bytes) {
+  const content = await extractDocumentContent({ name, type: mimeType, size }, bytes);
+  const text = sampleText(content.text);
+  return {
+    kind: classifyOfficeSampleKind(text),
+    text,
+    pageCount: Math.max(1, Number(content.pageCount) || 1),
+    pageCountEstimate: content.format !== "pptx",
+    format: content.format,
+  };
+}
+
 self.onmessage = async (event) => {
-  const { id, buffer, name, mimeType } = event.data || {};
+  const { id, buffer, name, mimeType, mode } = event.data || {};
   try {
     const bytes = new Uint8Array(buffer);
     const format = getDocumentFormat({ name, type: mimeType });
-    const result = format.key === "pdf"
-      ? await readPdfGlimpse(bytes)
-      : await extractDocumentGlimpse({ name, type: mimeType, size: bytes.byteLength }, bytes);
+    const file = { name, type: mimeType, size: bytes.byteLength };
+    const result = mode === "sample"
+      ? (format.key === "pdf" ? await readPdfSample(bytes) : await readOfficeSample({ name, mimeType, size: bytes.byteLength }, bytes))
+      : format.key === "pdf"
+        ? await readPdfGlimpse(bytes)
+        : await extractDocumentGlimpse(file, bytes);
     self.postMessage({ id, result });
   } catch (error) {
     self.postMessage({ id, error: String(error?.message || "Document glimpse extraction failed.") });

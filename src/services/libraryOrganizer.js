@@ -11,7 +11,8 @@ import {
 import { logImportEvent, logImportFailure } from "./importDiagnostics";
 import { runLibraryPass2 } from "./libraryOrganizerPass2";
 import { detectDocumentType } from "./recognition/documentTypeDetection.js";
-import { createDocumentGlimpseFromBlob, clearPendingDocumentGlimpse, getPendingDocumentGlimpse } from "./documentGlimpse.js";
+import { createDocumentGlimpseFromBlob, createDocumentSampleFromBlob, clearPendingDocumentGlimpse, getPendingDocumentGlimpse } from "./documentGlimpse.js";
+import { ORGANIZE_SAMPLE_MAX_CHARS } from "./organizeSample.js";
 import { getDocumentFormat } from "./documentExtraction.js";
 import { prepareImageForGemini, renderPdfPagesForGemini } from "./localOcr.js";
 import {
@@ -172,14 +173,23 @@ export async function organizeLibrary({
           logImportFailure("library.organize.glimpse-failed", error, { documentId: resource.id });
         }
       }
+      // Upload only took a tiny glimpse. Organizing reads evidence spread across
+      // the whole document, and falls back to the glimpse if that fails.
+      let sample = null;
+      try {
+        sample = await createDocumentSampleFromBlob(resource);
+      } catch (error) {
+        logImportFailure("library.organize.sample-failed", error, { documentId: resource.id });
+      }
+      const evidence = sample || glimpse;
       const preparedResource = {
         ...resource,
         ...(glimpse ? { glimpse, glimpseStatus: "ready" } : { glimpseStatus: "failed" }),
         preparedIntelligence: {
-          kind: glimpse?.kind === "scanned" ? "visual" : "text",
-          textSample: String(glimpse?.text || resource.preparedIntelligence?.textSample || "").slice(0, 1_500),
+          kind: evidence?.kind === "scanned" ? "visual" : "text",
+          textSample: String(evidence?.text || resource.preparedIntelligence?.textSample || "").slice(0, ORGANIZE_SAMPLE_MAX_CHARS),
           pages: [],
-          pageCount: Number(glimpse?.pageCount || resource.preparedIntelligence?.pageCount) || 0,
+          pageCount: Number(evidence?.pageCount || glimpse?.pageCount || resource.preparedIntelligence?.pageCount) || 0,
         },
       };
       if (glimpse && !resource.glimpse) await saveResource({ ...resource, glimpse, glimpseStatus: "ready" });

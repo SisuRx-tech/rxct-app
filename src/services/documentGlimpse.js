@@ -32,6 +32,7 @@ function dispatch() {
         buffer,
         name: task.name,
         mimeType: task.mimeType,
+        mode: task.mode,
       }, [buffer]);
     } catch (error) {
       slot.task = null;
@@ -76,7 +77,7 @@ function ensureWorkers() {
   workers.forEach(replaceWorker);
 }
 
-export function queueDocumentGlimpse({ key, bytes, name, mimeType }) {
+export function queueDocumentGlimpse({ key, bytes, name, mimeType, mode = "glimpse" }) {
   if (!key || !(bytes instanceof Uint8Array)) {
     return Promise.reject(new TypeError("A document key and validated byte buffer are required."));
   }
@@ -84,7 +85,7 @@ export function queueDocumentGlimpse({ key, bytes, name, mimeType }) {
   if (existing) return Promise.resolve(existing);
   return new Promise((resolve, reject) => {
     ensureWorkers();
-    pendingQueue.push({ key, bytes, name, mimeType, resolve, reject });
+    pendingQueue.push({ key, bytes, name, mimeType, mode, resolve, reject });
     dispatch();
   });
 }
@@ -112,4 +113,27 @@ export async function createDocumentGlimpseFromBlob(resource) {
     mimeType: resource.mimeType || resource.blob.type,
   });
   return resultPromise;
+}
+
+/**
+ * Organize-time sample: reads evidence spread across the whole document (see
+ * organizeSample.js). Runs in the same worker pool as the upload glimpse.
+ */
+export async function createDocumentSampleFromBlob(resource) {
+  if (!resource.blob || typeof resource.blob.arrayBuffer !== "function") {
+    throw new Error("The saved document is not available for sampling.");
+  }
+  const key = `sample:${resource.contentHash || resource.id}`;
+  const bytes = new Uint8Array(await resource.blob.arrayBuffer());
+  try {
+    return await queueDocumentGlimpse({
+      key,
+      bytes,
+      name: resource.name,
+      mimeType: resource.mimeType || resource.blob.type,
+      mode: "sample",
+    });
+  } finally {
+    pendingResults.delete(key);
+  }
 }
