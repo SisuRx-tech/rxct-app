@@ -60,6 +60,13 @@ function classifyPrepared(resource, profile, visualEvidence = null) {
     ? "past-question"
     : resource.documentType || "lecture-material";
   const assigned = Boolean(recognition.highConfidence && canSilentlyPlace(recognition.confidence) && recognition.best);
+  const suggestions = (recognition.suggestions || []).slice(0, 5).map((item) => ({
+    subjectId: item.subjectId,
+    subject: item.name,
+    score: item.score,
+    evidenceScore: item.evidenceScore ?? item.score,
+    suggestionStrength: item.score >= 0.62 ? "strong" : "moderate",
+  }));
   const resourceRecord = { ...resource };
   delete resourceRecord.preparedIntelligence;
   const hasUsableEvidence = suggestions.some((suggestion) => Number(suggestion.evidenceScore ?? suggestion.score) >= 0.2);
@@ -82,13 +89,7 @@ function classifyPrepared(resource, profile, visualEvidence = null) {
       confidence: recognition.confidence,
     }),
     documentType,
-    suggestions: recognition.suggestions.slice(0, 5).map((item) => ({
-      subjectId: item.subjectId,
-      subject: item.name,
-      score: item.score,
-      evidenceScore: item.evidenceScore ?? item.score,
-      suggestionStrength: item.score >= 0.62 ? "strong" : "moderate",
-    })),
+    suggestions,
     visualEvidence: visualEvidence || null,
     needsUserReview: !assigned && (!hasUsableEvidence || clearlyNonPharmaceutical),
     organizationStatus: assigned ? "organized" : "unorganized",
