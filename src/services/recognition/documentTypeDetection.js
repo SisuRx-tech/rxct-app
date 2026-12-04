@@ -15,7 +15,7 @@ function splitPages(text) {
 const QUESTION_LINE = /(?:^|\s)(?:\d{1,3}[.)]|q(?:uestion)?\s*\d{1,3}[.)]?)[\s:–-]+/i;
 const OPTION_LINE = /^\s*[a-d][.)]\s+/i;
 const QUESTION_LANGUAGE = /\?|\b(true\s*\/\s*false|true or false|calculate|compute|determine|show your working|fill(?:ing)? in the blanks?|complete the statement|state|define|explain|discuss|describe|list|which|what|how|why|compare|mention|outline|identify|write short notes?)\b/i;
-const EXAM_STRUCTURE = /\b(mcq|multiple choice|objective test|choose the correct answer|answer all|answer any|attempt all|examination|exam paper|test paper|quiz|mid[- ]?semester|past questions?)\b/i;
+const EXAM_STRUCTURE = /\b(mcq|multiple choice|objective test|choose the correct answer|answer all|answer any|attempt all|examination|exam paper|test paper|quiz|mid[- ]?semester|past questions?|time allowed|duration|section [a-z]|instructions)\b/i;
 
 function substantiveLines(text) {
   return String(text || "")
