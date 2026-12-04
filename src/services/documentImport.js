@@ -157,7 +157,6 @@ export async function importDocuments({
         course: null,
         documentType: null,
         text: "",
-        preparedIntelligence: null,
         glimpse: null,
         glimpseStatus: entry.glimpsePromise ? "pending" : "unavailable",
         processingError: null,
