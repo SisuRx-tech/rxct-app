@@ -4,6 +4,7 @@ import {
   renameDuplicateResource,
   saveResource,
   saveResources,
+  updateResource,
   validateDocumentFile,
 } from "./resourceLibrary";
 import { validateImportBatchSize } from "./importLimits";
@@ -59,18 +60,15 @@ export async function importDocuments({
         mimeType: resource.mimeType || "application/octet-stream",
       });
       if (resource.glimpse) return;
-      const updatedResource = {
-        ...resource,
+      const updatedResource = await updateResource(resource.accountId, resource.id, {
         glimpse,
         glimpseStatus: "ready",
         updatedAt: new Date().toISOString(),
-      };
-      await saveResource(updatedResource);
+      });
       onGlimpse?.(updatedResource);
     }).catch(async (error) => {
       logImportFailure("document.glimpse.failed", error, { documentId: resource.id });
-      await saveResource({
-        ...resource,
+      await updateResource(resource.accountId, resource.id, {
         glimpseStatus: "failed",
         updatedAt: new Date().toISOString(),
       }).catch(() => {});
