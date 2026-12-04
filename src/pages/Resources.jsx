@@ -756,6 +756,7 @@ function Resources() {
         accountId,
         items: validFiles.map((file) => ({ file, name: file.name })),
         signal: controller.signal,
+        onGlimpse: (resource) => setResources((current) => current.map((item) => item.id === resource.id ? resource : item)),
         onProgress: (progress) => {
           if (progress.stage === "saved" && progress.resources?.length) {
             const saved = progress.resources.filter(isLibraryVisibleResource);
@@ -794,6 +795,7 @@ function Resources() {
             processedItems: checkpoint.processed || 0,
           }).catch(() => {});
         },
+        onGlimpse: (resource) => setResources((current) => current.map((item) => item.id === resource.id ? resource : item)),
         onDuplicate: async ({ item }, duplicate) => {
           const renamed = await renameDuplicateResource(accountId, duplicate, item.name);
           setResources((current) => current.map((resource) => resource.id === renamed.id ? renamed : resource));
@@ -1337,7 +1339,9 @@ if (controller.signal.aborted) return;
               if (contentHash !== item.content_hash) throw new Error(`${item.name} failed hash validation.`);
               if (bytes.byteLength !== Number(item.file_size)) throw new Error(`${item.name} has an unexpected file size.`);
             },
-            onProgress: (progress) => {
+        onGlimpse: (resource) => setResources((current) => current.map((item) => item.id === resource.id ? resource : item)),
+          onGlimpse: (resource) => setResources((current) => current.map((item) => item.id === resource.id ? resource : item)),
+          onProgress: (progress) => {
               if (progress.stage === "saved" && progress.resources?.length) {
                 const saved = progress.resources.filter(isLibraryVisibleResource);
                 setResources((current) => [
