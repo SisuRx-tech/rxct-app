@@ -27,6 +27,7 @@ export async function importDocuments({
   onProgress,
   onCheckpoint,
   onDuplicate,
+  onGlimpse,
   validateEntry,
   signal,
   loadItem = async (item) => item,
@@ -53,12 +54,14 @@ export async function importDocuments({
       return;
     }
     void Promise.resolve(glimpsePromise).then(async (glimpse) => {
-      await saveResource({
+      const updatedResource = {
         ...resource,
         glimpse,
         glimpseStatus: "ready",
         updatedAt: new Date().toISOString(),
-      });
+      };
+      await saveResource(updatedResource);
+      onGlimpse?.(updatedResource);
     }).catch(async (error) => {
       logImportFailure("document.glimpse.failed", error, { documentId: resource.id });
       await saveResource({
