@@ -17,6 +17,16 @@ test("profile prior rewards selected courses without overriding weak document ev
   assert.equal(getSubjectProfilePrior(subject, { selectedCourseIds: ["PCT 201"], level: 200, semester: "harmattan" }, 0.19), 0);
 });
 
+test("selected-course context cannot create a placement without document evidence", () => {
+  const result = recognizeSubject(
+    { filename: "Document (2).pdf", text: "" },
+    { level: 200, semester: "harmattan", selectedCourseIds: ["pct-201"] },
+  );
+  assert.equal(result.highConfidence, false);
+  assert.equal(result.best, null);
+  assert.equal(result.confidence, 0);
+});
+
 test("recognizes Anatomy as a subject without requiring an ANA course code", () => {
   const result = recognizeSubject({
     filename: "anatomy lecture notes.pdf",
