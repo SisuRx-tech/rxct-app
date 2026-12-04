@@ -71,7 +71,7 @@ export async function runLibraryPass2({
     signal?.addEventListener("abort", abortLocal, { once: true });
     const watchdog = setTimeout(() => localController.abort(), 20_000);
     try {
-      const { text, resolution } = await withDocumentWatchdog(async () => {
+      const { text, resolution, isVisual } = await withDocumentWatchdog(async () => {
         const format = getDocumentFormat(resource.name);
         const pdf = format.key === "pdf";
         const image = ["jpg", "jpeg", "png", "webp"].includes(format.key);
@@ -122,7 +122,7 @@ export async function runLibraryPass2({
           ...resource,
           preparedIntelligence: { ...(resource.preparedIntelligence || {}), textSample: text },
           pass2LocalAttempted: true,
-          pass2Completed: !resource.glimpse?.kind || resource.glimpse.kind !== "scanned",
+          pass2Completed: !isVisual,
         };
         await saveResource(unresolvedResource);
         unresolved.push(unresolvedResource);
@@ -168,15 +168,19 @@ export async function runLibraryPass2({
     const chunk = visualCandidates.slice(offset, offset + ORGANIZE_GEMINI_CHUNK_SIZE);
     const documents = [];
     for (const resource of chunk) {
-      let pages = resource.preparedIntelligence.pages || [];
+      let pages = [];
       try {
-        if (/\.pdf$/i.test(resource.name)) {
+        const format = getDocumentFormat(resource.name);
+        if (format.key === "pdf") {
+          const pageCount = Math.max(1, Number(resource.glimpse?.pageCount || resource.preparedIntelligence?.pageCount) || 1);
           pages = await renderPdfPagesForGemini(
             resource.blob,
             null,
-            [...new Set([1, 2, Math.ceil((Number(resource.preparedIntelligence.pageCount) || 1) / 2), Number(resource.preparedIntelligence.pageCount) || 1])].slice(0, ORGANIZE_PASS2_GEMINI_PAGES),
+            [1, 2].filter((pageNumber) => pageNumber <= pageCount).slice(0, ORGANIZE_PASS2_GEMINI_PAGES),
             { signal },
           );
+        } else if (["png", "jpg", "jpeg", "webp"].includes(format.key)) {
+          pages = [await prepareImageForGemini(resource.blob, { pageNumber: 1 })];
         }
       } catch (error) {
         if (error?.name === "AbortError") throw error;
