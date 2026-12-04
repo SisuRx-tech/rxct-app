@@ -138,16 +138,33 @@ async function readZipEntries(bytes, formatKey, { glimpseOnly = false } = {}) {
   };
   if (formatKey === "docx") {
     selected.add("word/document.xml");
-    names.filter((name) => /^word\/(?:header|footer)\d+\.xml$/i.test(name)).slice(0, 2).forEach((name) => selected.add(name));
-    chooseFirstAndMiddle(names.filter((name) => /^word\/media\/[^/]+\.(?:png|jpe?g|webp|bmp)$/i.test(name)));
+    if (glimpseOnly) {
+      selected.add("docProps/app.xml");
+    } else {
+      names.filter((name) => /^word\/(?:header|footer)\d+\.xml$/i.test(name)).slice(0, 2).forEach((name) => selected.add(name));
+      chooseFirstAndMiddle(names.filter((name) => /^word\/media\/[^/]+\.(?:png|jpe?g|webp|bmp)$/i.test(name)));
+    }
   } else if (formatKey === "pptx") {
-    chooseFirstAndMiddle(names.filter((name) => /^ppt\/slides\/slide\d+\.xml$/i.test(name)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })));
-    chooseFirstAndMiddle(names.filter((name) => /^ppt\/media\/[^/]+\.(?:png|jpe?g|webp|bmp)$/i.test(name)));
+    const slides = names.filter((name) => /^ppt\/slides\/slide\d+\.xml$/i.test(name)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    if (glimpseOnly) {
+      if (slides[0]) selected.add(slides[0]);
+      selected.add("docProps/app.xml");
+    } else {
+      chooseFirstAndMiddle(slides);
+      chooseFirstAndMiddle(names.filter((name) => /^ppt\/media\/[^/]+\.(?:png|jpe?g|webp|bmp)$/i.test(name)));
+    }
   } else if (formatKey === "xlsx") {
     selected.add("xl/sharedStrings.xml");
-    chooseFirstAndMiddle(names.filter((name) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(name)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })));
+    const sheets = names.filter((name) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(name)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    if (glimpseOnly) {
+      if (sheets[0]) selected.add(sheets[0]);
+      selected.add("docProps/app.xml");
+    } else {
+      chooseFirstAndMiddle(sheets);
+    }
   } else {
     selected.add("content.xml");
+    if (glimpseOnly) selected.add("meta.xml");
   }
 
   const entries = new Map();
