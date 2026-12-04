@@ -61,8 +61,10 @@ function classifyPrepared(resource, profile, visualEvidence = null) {
     ? "past-question"
     : resource.documentType || "lecture-material";
   const assigned = Boolean(canSilentlyPlace(recognition.confidence) && recognition.best);
+  const resourceRecord = { ...resource };
+  delete resourceRecord.preparedIntelligence;
   return {
-    ...resource,
+    ...resourceRecord,
     ...(assigned ? {
       subjectId: recognition.best.subjectId,
       subject: recognition.best.name,
@@ -93,7 +95,7 @@ function classifyPrepared(resource, profile, visualEvidence = null) {
 }
 
 /**
- * The single V1 organization entry point. It classifies prepared text locally,
+ * The single V1 organization entry point. It classifies bounded glimpses locally,
  * batches only scans/images through the shared Gemini queue, persists every
  * document independently, and checkpoints queued work for automatic resumption.
  */
@@ -238,7 +240,9 @@ export async function organizeLibrary({
     } catch (error) {
       if (error?.name === "AbortError") throw error;
       logImportFailure("library.organize.document-isolated", error, { documentId: resource.id });
-      await saveResource({ ...resource, organizationStatus: "unorganized", assignmentStatus: "unassigned", subjectId: null, subject: null, organizationError: null }).catch(() => {});
+      const failedResource = { ...resource, organizationStatus: "unorganized", assignmentStatus: "unassigned", subjectId: null, subject: null, organizationError: null };
+      delete failedResource.preparedIntelligence;
+      await saveResource(failedResource).catch(() => {});
     }
     completedIds.add(resource.id);
     await updateBackgroundJob(accountId, job.id, {
@@ -307,13 +311,15 @@ export async function organizeLibrary({
       const result = results.get(resource.id);
       if (!result || result.status === "queued" || result.status === "failed") {
         queuedIds.add(resource.id);
-        await saveResource({
+        const queuedResource = {
           ...resource,
           organizationStatus: "queued",
           organizationRetryAt: new Date(Date.now() + Math.max(30_000, Number(result?.retryAfterMs) || 60_000)).toISOString(),
           organizationError: null,
           updatedAt: new Date().toISOString(),
-        });
+        };
+        delete queuedResource.preparedIntelligence;
+        await saveResource(queuedResource);
         await updateBackgroundJob(accountId, job.id, {
           status: "running", stage: "queued", processedItems: completedIds.size,
           checkpoint: { resourceIds: prepared.map((item) => item.id), completedIds: [...completedIds], queuedIds: [...queuedIds], foregroundElapsedMs: elapsed() },
