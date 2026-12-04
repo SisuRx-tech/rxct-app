@@ -1,6 +1,7 @@
 import "./App.css";
 import { lazy, Suspense } from "react";
 import { Routes, Route, Navigate, Link, useLocation } from "react-router-dom";
+import { Analytics } from "@vercel/analytics/react";
 
 import { AuthProvider } from "./context/AuthContext";
 import { useAuth } from "./context/useAuth";
@@ -173,6 +174,7 @@ function App() {
     <AuthProvider>
       <AuthGate />
       <Splash />
+      <Analytics />
     </AuthProvider>
   );
 }
