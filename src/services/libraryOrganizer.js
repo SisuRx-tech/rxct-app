@@ -59,7 +59,7 @@ function classifyPrepared(resource, profile, visualEvidence = null) {
     detectedType?.type === "past-question"
     ? "past-question"
     : resource.documentType || "lecture-material";
-  const assigned = Boolean(canSilentlyPlace(recognition.confidence) && recognition.best);
+  const assigned = Boolean(recognition.highConfidence && canSilentlyPlace(recognition.confidence) && recognition.best);
   const resourceRecord = { ...resource };
   delete resourceRecord.preparedIntelligence;
   return {
