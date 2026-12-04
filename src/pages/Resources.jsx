@@ -1346,6 +1346,13 @@ if (controller.signal.aborted) return;
               if (bytes.byteLength !== Number(item.file_size)) throw new Error(`${item.name} has an unexpected file size.`);
             },
             onProgress: (progress) => {
+              if (progress.stage === "saved" && progress.resources?.length) {
+                const saved = progress.resources.filter(isLibraryVisibleResource);
+                setResources((current) => [
+                  ...saved,
+                  ...current.filter((resource) => !saved.some((item) => item.id === resource.id)),
+                ]);
+              }
               updateProgress(progress);
               updateBackgroundJob(accountId, job.id, {
                 stage: progress.stage,
@@ -1479,6 +1486,13 @@ if (controller.signal.aborted) return;
           file: await downloadDrivePdf(item, activeDriveToken, signal),
         }),
         onProgress: (progress) => {
+          if (progress.stage === "saved" && progress.resources?.length) {
+            const saved = progress.resources.filter(isLibraryVisibleResource);
+            setResources((current) => [
+              ...saved,
+              ...current.filter((resource) => !saved.some((item) => item.id === resource.id)),
+            ]);
+          }
           updateProgress(progress);
           updateBackgroundJob(accountId, job.id, {
             stage: progress.stage,
