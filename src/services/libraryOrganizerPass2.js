@@ -1,6 +1,6 @@
-import { extractPdfText, saveResource, getResources } from "./resourceLibrary";
-import { extractDocumentContent, getDocumentFormat } from "./documentExtraction";
-import { ocrPdfPages, renderPdfPagesForGemini } from "./localOcr";
+import { saveResource, getResources } from "./resourceLibrary";
+import { getDocumentFormat } from "./documentExtraction";
+import { ocrPdfPages, ocrImage, prepareImageForGemini, renderPdfPagesForGemini } from "./localOcr";
 import { recognizeSubject, buildSubjectCatalog } from "./subjectRecognition";
 import { requestGeminiBatchEvidence } from "./geminiIntelligence";
 import { RXCT_SUBJECTS } from "../data/rxctSubjects.js";
@@ -21,8 +21,7 @@ function withDocumentWatchdog(task, milliseconds = PASS2_LOCAL_WATCHDOG_MS) {
 
 function pageSample(pageCount) {
   const count = Math.max(1, Number(pageCount) || 1);
-  if (count <= 12) return Array.from({ length: count }, (_, index) => index + 1);
-  return [...new Set([1, 2, Math.ceil(count * 0.25), Math.ceil(count * 0.5), Math.ceil(count * 0.75), count - 1, count])].filter((page) => page > 0);
+  return [1, 2].filter((page) => page <= count);
 }
 
 function placement(resource, recognition, resolution) {
@@ -77,21 +76,21 @@ export async function runLibraryPass2({
         const pdf = format.key === "pdf";
         const image = ["jpg", "jpeg", "png", "webp"].includes(format.key);
         const handwritten = resource.visualEvidence?.isHandwritten === true;
-        let extractedText = "";
-        let method = "full-text";
+        const isVisual = resource.glimpse?.kind === "scanned" || resource.preparedIntelligence?.kind === "visual";
+        let extractedText = String(resource.glimpse?.text || resource.preparedIntelligence?.textSample || "").slice(0, 1_500);
+        let method = "glimpse-text";
 
-        if (pdf && resource.preparedIntelligence?.kind === "visual" && !handwritten) {
-          const pages = pageSample(resource.preparedIntelligence.pageCount);
+        if (pdf && isVisual && !handwritten) {
+          const pages = pageSample(resource.glimpse?.pageCount || resource.preparedIntelligence?.pageCount);
           const ocr = await ocrPdfPages(resource.blob, null, pages, { signal: localController.signal });
-          extractedText = String(ocr.text || "").slice(0, 80_000);
+          extractedText = String(ocr.text || extractedText).slice(0, 1_500);
           method = "local-ocr";
-        } else if (!image && resource.preparedIntelligence?.kind !== "visual") {
-          const extracted = pdf
-            ? await extractPdfText(resource.blob, null, { maxPages: 12, maxChars: 80_000 })
-            : await extractDocumentContent(resource.blob, null);
-          extractedText = String(extracted.text || "").slice(0, 80_000);
+        } else if (image && isVisual) {
+          const ocr = await ocrImage(resource.blob, { signal: localController.signal });
+          extractedText = String(ocr.text || extractedText).slice(0, 1_500);
+          method = "local-ocr";
         }
-        return { isPdf: pdf, isImage: image, isHandwritten: handwritten, text: extractedText, resolution: method };
+        return { isPdf: pdf, isImage: image, isHandwritten: handwritten, isVisual, text: extractedText, resolution: method };
       });
 
       if (text.trim()) {
@@ -123,7 +122,7 @@ export async function runLibraryPass2({
           ...resource,
           preparedIntelligence: { ...(resource.preparedIntelligence || {}), textSample: text },
           pass2LocalAttempted: true,
-          pass2Completed: resource.preparedIntelligence?.kind !== "visual",
+          pass2Completed: !resource.glimpse?.kind || resource.glimpse.kind !== "scanned",
         };
         await saveResource(unresolvedResource);
         unresolved.push(unresolvedResource);
@@ -147,9 +146,17 @@ export async function runLibraryPass2({
     }
   }
 
-  const visualCandidates = unresolved.filter((resource) =>
-    resource.preparedIntelligence?.kind === "visual" && !resource.pass2GeminiEscalated,
-  );
+  const visualCandidates = unresolved.filter((resource) => {
+    if (resource.pass2GeminiEscalated) return false;
+    const isVisual = resource.glimpse?.kind === "scanned" || resource.preparedIntelligence?.kind === "visual";
+    if (!isVisual) return false;
+    try {
+      const format = getDocumentFormat(resource.name);
+      return format.key === "pdf" || ["png", "jpg", "jpeg", "webp"].includes(format.key);
+    } catch {
+      return false;
+    }
+  });
   const geminiResults = new Map();
   const queuedIds = new Set();
   for (let offset = 0; offset < visualCandidates.length; offset += ORGANIZE_GEMINI_CHUNK_SIZE) {
@@ -180,7 +187,7 @@ export async function runLibraryPass2({
         filename: resource.name,
         contentHash: resource.contentHash,
         passLevel: "pass2",
-        existingText: resource.preparedIntelligence.textSample || "",
+        existingText: resource.glimpse?.text || resource.preparedIntelligence?.textSample || "",
         pages,
         maxPages: ORGANIZE_PASS2_GEMINI_PAGES,
         subjects: buildSubjectCatalog(RXCT_SUBJECTS),
@@ -219,7 +226,7 @@ export async function runLibraryPass2({
     if (!result) continue;
     const recognition = recognizeSubject({
       filename: resource.name,
-      text: resource.preparedIntelligence?.textSample || "",
+      text: resource.glimpse?.text || resource.preparedIntelligence?.textSample || "",
       visualEvidence: result.evidence || {},
     }, profile);
     const promoted = placement({ ...resource, visualEvidence: result.evidence || {} }, recognition, "gemini-escalation");
