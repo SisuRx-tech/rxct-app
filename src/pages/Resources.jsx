@@ -243,6 +243,7 @@ function Resources() {
   const [organizeSummary, setOrganizeSummary] = useState(null);
   const [pausedOrganizeJob, setPausedOrganizeJob] = useState(null);
   const organizeAbortController = useRef(null);
+  const pendingLibraryUpdatesRef = useRef(new Map());
   const organizeJobRef = useRef(null);
   const organizeResumeOnVisible = useRef(false);
   const pausedOrganizeJobIdRef = useRef(null);
@@ -366,7 +367,7 @@ function Resources() {
         return;
       }
       const updated = await getResources(accountId);
-      setResources(updated.filter(isLibraryVisibleResource));
+      if (!organizeAbortController.current) setResources(updated.filter(isLibraryVisibleResource));
       const needsUserReview = (result.uncertain || []).filter((resource) =>
         resource.needsUserReview === true || resource.pass2NoUsableEvidence === true,
       );
@@ -399,6 +400,11 @@ function Resources() {
       }
     } finally {
       organizeAbortController.current = null;
+      if (pendingLibraryUpdatesRef.current.size) {
+        const pendingUpdates = [...pendingLibraryUpdatesRef.current.values()];
+        pendingLibraryUpdatesRef.current.clear();
+        mergeLibraryResourceUpdates(pendingUpdates);
+      }
       organizeJobRef.current = null;
       const shouldResume = organizeResumeOnVisible.current && document.visibilityState === "visible";
       organizeResumeOnVisible.current = false;
@@ -407,7 +413,7 @@ function Resources() {
       setOrganizing(false);
       if (shouldResume) globalThis.setTimeout?.(() => runOrganization({ resumeJobId: pausedOrganizeJob?.id || resumeJobId || null }), 0);
     }
-  }, [accountId, organizing, notify, profileLevel, profileSemester, selectedCourses, pausedOrganizeJob?.id]);
+  }, [accountId, organizing, notify, profileLevel, profileSemester, selectedCourses, mergeLibraryResourceUpdates, pausedOrganizeJob?.id]);
 
   useEffect(() => {
     if (!accountId) return undefined;
@@ -441,6 +447,23 @@ function Resources() {
       window.removeEventListener("pagehide", pauseRun);
     };
   }, [accountId, pausedOrganizeJob?.id, runOrganization]);
+
+  const mergeLibraryResourceUpdates = useCallback((updates = []) => {
+    const list = (Array.isArray(updates) ? updates : [updates]).filter(Boolean).filter(isLibraryVisibleResource);
+    if (!list.length) return;
+    if (organizeAbortController.current) {
+      list.forEach((resource) => pendingLibraryUpdatesRef.current.set(resource.id, resource));
+      return;
+    }
+    setResources((current) => {
+      const byId = new Map(list.map((resource) => [resource.id, resource]));
+      const existingIds = new Set(current.map((resource) => resource.id));
+      return [
+        ...current.map((resource) => byId.get(resource.id) || resource),
+        ...list.filter((resource) => !existingIds.has(resource.id)),
+      ];
+    });
+  }, []);
 
   const dismissToast = () => setToastClosing(true);
 
@@ -479,7 +502,7 @@ function Resources() {
     }));
     const placedLocalItems = applyCurriculumPlacement(currentLocalItems);
     let items = placedLocalItems;
-    setResources(items.filter(isLibraryVisibleResource));
+    if (!organizeAbortController.current) setResources(items.filter(isLibraryVisibleResource));
 
     const organizeJob = activeJobs.find((job) => job.type === "organize" && ["running", "paused"].includes(job.status));
     if (organizeJob) {
@@ -760,14 +783,10 @@ function Resources() {
         accountId,
         items: validFiles.map((file) => ({ file, name: file.name })),
         signal: controller.signal,
-        onGlimpse: (resource) => setResources((current) => current.map((item) => item.id === resource.id ? resource : item)),
+        onGlimpse: (resource) => mergeLibraryResourceUpdates([resource]),
         onProgress: (progress) => {
           if (progress.stage === "saved" && progress.resources?.length) {
-            const saved = progress.resources.filter(isLibraryVisibleResource);
-            setResources((current) => [
-              ...saved,
-              ...current.filter((resource) => !saved.some((item) => item.id === resource.id)),
-            ]);
+            mergeLibraryResourceUpdates(progress.resources);
           }
           setUploadStatus({
             status: "uploading",
@@ -801,7 +820,7 @@ function Resources() {
         },
         onDuplicate: async ({ item }, duplicate) => {
           const renamed = await renameDuplicateResource(accountId, duplicate, item.name);
-          setResources((current) => current.map((resource) => resource.id === renamed.id ? renamed : resource));
+          mergeLibraryResourceUpdates([renamed]);
           return renamed;
         },
         buildResource: (item, contentHash, status) => buildImportedResource(item, contentHash, accountId, status, "local"),
@@ -810,10 +829,7 @@ function Resources() {
       logImportEvent("ui.importDocuments.returned", { importId, stored: batch.stored, imported: batch.imported, duplicates: batch.duplicates, failed: batch.failed });
       // Upload is deliberately local-only. Publish the saved originals as
       // Save unorganized records immediately; glimpses finish independently.
-      setResources((current) => [
-        ...batch.resources.filter(isLibraryVisibleResource),
-        ...current.filter((resource) => !batch.resources.some((saved) => saved.id === resource.id)),
-      ]);
+      mergeLibraryResourceUpdates(batch.resources);
 
       const summary = [
         `${batch.stored ?? batch.imported} stored`,
@@ -1342,7 +1358,7 @@ if (controller.signal.aborted) return;
               if (contentHash !== item.content_hash) throw new Error(`${item.name} failed hash validation.`);
               if (bytes.byteLength !== Number(item.file_size)) throw new Error(`${item.name} has an unexpected file size.`);
             },
-          onGlimpse: (resource) => setResources((current) => current.map((item) => item.id === resource.id ? resource : item)),
+          onGlimpse: (resource) => mergeLibraryResourceUpdates([resource]),
           onProgress: (progress) => {
               if (progress.stage === "saved" && progress.resources?.length) {
                 const saved = progress.resources.filter(isLibraryVisibleResource);
@@ -1426,14 +1442,10 @@ if (controller.signal.aborted) return;
             const blob = await response.blob();
             return { ...item, file: new File([blob], item.name, { type: "application/pdf", lastModified: Date.now() }) };
           },
-          onGlimpse: (resource) => setResources((current) => current.map((item) => item.id === resource.id ? resource : item)),
+          onGlimpse: (resource) => mergeLibraryResourceUpdates([resource]),
           onProgress: (progress) => {
             if (progress.stage === "saved" && progress.resources?.length) {
-              const saved = progress.resources.filter(isLibraryVisibleResource);
-              setResources((current) => [
-                ...saved,
-                ...current.filter((resource) => !saved.some((item) => item.id === resource.id)),
-              ]);
+              mergeLibraryResourceUpdates(progress.resources);
             }
             updateProgress(progress);
             updateBackgroundJob(accountId, job.id, {
@@ -1484,14 +1496,10 @@ if (controller.signal.aborted) return;
           ...item,
           file: await downloadDrivePdf(item, activeDriveToken, signal),
         }),
-        onGlimpse: (resource) => setResources((current) => current.map((item) => item.id === resource.id ? resource : item)),
+        onGlimpse: (resource) => mergeLibraryResourceUpdates([resource]),
         onProgress: (progress) => {
           if (progress.stage === "saved" && progress.resources?.length) {
-            const saved = progress.resources.filter(isLibraryVisibleResource);
-            setResources((current) => [
-              ...saved,
-              ...current.filter((resource) => !saved.some((item) => item.id === resource.id)),
-            ]);
+            mergeLibraryResourceUpdates(progress.resources);
           }
           updateProgress(progress);
           updateBackgroundJob(accountId, job.id, {
