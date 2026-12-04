@@ -687,7 +687,7 @@ function Resources() {
   const pastQuestionResources = filteredResources.filter((item) => item.documentType === "past-question");
   const librarySectionOrder = getLibrarySectionOrder(filteredResources);
 
-  const effectiveActiveTab = effectiveActiveTab === "Coverage" || librarySectionOrder.some((section) => section.key === activeTab)
+  const effectiveActiveTab = activeTab === "Coverage" || librarySectionOrder.some((section) => section.key === activeTab)
     ? activeTab
     : librarySectionOrder[0]?.key || "All";
   const activeSubject = LIBRARY_SUBJECTS.find((subject) => subject.id === activeCourseId);
