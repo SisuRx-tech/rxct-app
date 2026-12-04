@@ -100,12 +100,12 @@ function scoreSubject(subject, document) {
 const ACADEMIC_DOMAIN_TERMS = new Set([
   "anatomy", "physiology", "biology", "biochemistry", "chemistry", "microbiology",
   "pharmacology", "pharmacokinetics", "pharmacognosy", "pharmaceutics", "pharmacy",
-  "medicine", "medical", "clinical", "pathology", "toxicology", "immunology",
-  "therapeutics", "nutrition", "genetics", "genomics", "biotechnology", "botany",
-  "zoology", "epidemiology", "statistics", "biostatistics", "radiology",
-  "radiopharmacy", "mathematics", "physics", "neuroscience", "neuroanatomy",
-  "public", "health", "molecular", "histology", "histopathology", "virology",
-  "parasitology", "haematology", "hematology", "oncology", "dermatology",
+  "pharmaceutical", "medicine", "medical", "clinical", "pathology", "toxicology",
+  "immunology", "therapeutics", "nutrition", "genetics", "genomics", "biotechnology",
+  "botany", "epidemiology", "statistics", "biostatistics", "radiopharmacy",
+  "molecular", "histology", "histopathology", "virology", "parasitology",
+  "haematology", "hematology", "oncology", "dermatology", "cardiology",
+  "nephrology", "neurology", "endocrinology", "veterinary", "radiology",
 ]);
 
 function externalSubjectCandidate(document) {
@@ -137,13 +137,15 @@ function externalSubjectCandidate(document) {
     return {
       subjectId: `external-${slug}`,
       name: words.map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(" "),
-      score: 0.72,
+      score: 0.82,
+      evidenceScore: 0.82,
       curriculumStatus: "external-reference",
       curriculumCourses: [],
       evidence: {
         titleMatch: true,
         headingMatch: candidate.value === heading && Boolean(heading),
         filenameMatch: candidate.value === filename && Boolean(filename),
+        externalSubjectCandidate: true,
         matchedTopics: [],
         matchedHeadings: [],
         source: candidate.value === heading ? "document-heading" : "filename",
@@ -216,8 +218,9 @@ export function recognizeSubject(document, profile = {}) {
     evidenceTop.evidenceScore - best.evidenceScore <= 0.12 &&
     best.evidenceScore >= 0.58 && best.profilePrior > 0,
   );
+  const clearExternalSubject = Boolean(best?.evidence?.externalSubjectCandidate && (best.evidence.headingMatch || best.evidence.filenameMatch));
   const highConfidence = Boolean(
-    best && best.evidenceScore >= 0.58 && (evidenceGap >= 0.09 || profileBreaksNearTie) &&
+    best && best.evidenceScore >= 0.58 && (evidenceGap >= 0.09 || profileBreaksNearTie || clearExternalSubject) &&
     (best.evidence.headingMatch || best.evidence.filenameMatch ||
       best.evidence.matchedTopics.length >= 4 ||
       (best.evidence.modelSubjectCandidate && best.evidenceScore >= 0.72)),
