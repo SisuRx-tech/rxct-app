@@ -680,7 +680,7 @@ function Resources() {
   const hasResources = resources.length > 0;
   const organizeCandidates = resources.filter((item) => !getResourceSubject(item) && item.assignmentStatus !== "skipped");
   const organizeRemaining = Math.max(0, (Number(organizeProgress?.total) || organizeCandidates.length) - (Number(organizeProgress?.completed) || 0));
-  const scannedRemaining = organizeCandidates.filter((item) => (item.glimpse?.kind || item.preparedIntelligence?.kind) === "scanned" || item.preparedIntelligence?.kind === "visual").length;
+  const scannedRemaining = Math.min(organizeRemaining, organizeCandidates.filter((item) => (item.glimpse?.kind || item.preparedIntelligence?.kind) === "scanned" || item.preparedIntelligence?.kind === "visual").length);
   const estimatedSeconds = Math.max(20, Math.min(180, (organizeRemaining - scannedRemaining) * 1.5 + scannedRemaining * 12));
   const organizeEstimateLabel = estimatedSeconds < 60 ? "under 1 min" : estimatedSeconds < 150 ? "about 2 min" : "about 3 min";
   const visibleProgressPercent = Math.max(4, organizeProgressPercent);
@@ -1844,8 +1844,8 @@ if (controller.signal.aborted) return;
               <div className="libraryOrganizeOverlay" role="status" aria-live="polite">
                 <div className="libraryOrganizeOverlayCard">
                   <span className="libraryOrganizeOverlayMark"><i className="fa-solid fa-wand-magic-sparkles" /></span>
-                  <h3>Organizing your library</h3>
-                  <p>This can take a moment. Your documents will stay right where they are.</p>
+                  <h3>Organizing your library, this can take a moment</h3>
+                  <p>Your documents will stay right where they are.</p>
                   <span className="libraryOrganizeEstimate">Estimated time · {organizeEstimateLabel}</span>
                   <div className="libraryOrganizeProgress" role="progressbar" aria-label="Library organization progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={visibleProgressPercent}>
                     <span style={{ width: `${visibleProgressPercent}%` }} />
