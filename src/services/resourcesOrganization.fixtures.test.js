@@ -102,7 +102,7 @@ test("selects the highest silent-placement threshold that meets the measured saf
     measurement.wrong === 0 && measurement.falsePlacements === 0,
   );
   const selected = safeThresholds.sort((left, right) =>
-    right.coverage - left.coverage || right.threshold - left.threshold,
+    right.threshold - left.threshold,
   )[0];
   assert.ok(selected && selected.coverage >= 0.9, `No threshold met the measured safety and coverage targets: ${JSON.stringify(measurements)}`);
   assert.equal(SILENT_PLACEMENT_THRESHOLD, selected.threshold, `Threshold calibration: ${JSON.stringify(measurements)}`);
