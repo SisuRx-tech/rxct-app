@@ -34,9 +34,9 @@ test("Pass 2 sorts nearest uncertain candidates first and no-evidence last", () 
   assert.deepEqual(ranked.map((item) => item.id), ["near", "middle", "far", "none"]);
 });
 
-test("silent placement requires at least 85 confidence", () => {
-  assert.equal(canSilentlyPlace(84.99), false);
-  assert.equal(canSilentlyPlace(85), true);
+test("silent placement uses the calibrated 80-point threshold", () => {
+  assert.equal(canSilentlyPlace(79.99), false);
+  assert.equal(canSilentlyPlace(80), true);
   assert.equal(canSilentlyPlace(100), true);
 });
 
