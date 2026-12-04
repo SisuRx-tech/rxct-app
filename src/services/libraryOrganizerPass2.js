@@ -14,7 +14,7 @@ function pageSample(pageCount) {
 }
 
 function placement(resource, recognition, resolution) {
-  if (!recognition.best || recognition.confidence < SILENT_PLACEMENT_THRESHOLD) return null;
+  if (!recognition.best || !recognition.highConfidence || recognition.confidence < SILENT_PLACEMENT_THRESHOLD) return null;
   return {
     ...resource,
     subjectId: recognition.best.subjectId,
@@ -27,6 +27,7 @@ function placement(resource, recognition, resolution) {
       subjectId: item.subjectId,
       subject: item.name,
       score: item.score,
+      evidenceScore: item.evidenceScore ?? item.score,
       suggestionStrength: item.score >= 0.62 ? "strong" : "moderate",
     })),
     organizationStatus: "organized",
