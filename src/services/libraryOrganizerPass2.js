@@ -32,7 +32,6 @@ function placement(resource, recognition, resolution) {
       evidenceScore: item.evidenceScore ?? item.score,
       suggestionStrength: item.score >= 0.62 ? "strong" : "moderate",
     })),
-    organizationStatus: "organized",
     pass2Completed: true,
     pass2Resolution: resolution,
     organizationError: null,
