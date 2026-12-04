@@ -176,7 +176,7 @@ export function recognizeSubject(document, profile = {}) {
       })
       .filter(Boolean),
   );
-  const ranked = RXCT_SUBJECTS
+  const candidates = RXCT_SUBJECTS
     .map((subject) => {
       const result = scoreSubject(subject, enrichedDocument);
       const candidateConfidence = candidateMap.get(subject.id) || 0;
@@ -192,12 +192,12 @@ export function recognizeSubject(document, profile = {}) {
           : result.evidence,
       };
     });
-  const evidenceRanked = [...ranked].sort((a, b) => b.evidenceScore - a.evidenceScore);
+  const evidenceRanked = [...candidates].sort((a, b) => b.evidenceScore - a.evidenceScore);
   const strongestEvidence = evidenceRanked[0]?.evidenceScore || 0;
   const nearTieIds = new Set(evidenceRanked
     .filter((candidate) => strongestEvidence - candidate.evidenceScore <= 0.12)
     .map((candidate) => candidate.subjectId));
-  ranked = [
+  const ranked = [
     ...evidenceRanked.filter((candidate) => nearTieIds.has(candidate.subjectId))
       .sort((a, b) => b.score - a.score),
     ...evidenceRanked.filter((candidate) => !nearTieIds.has(candidate.subjectId)),
