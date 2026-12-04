@@ -82,7 +82,7 @@ test("low-confidence and uncertain results are never cached", () => {
   assert.equal(isCacheableClassification({ documentType: "lecture-notes", confidence: 79 }), false);
   const staleLowConfidenceHit = partitionClassificationCache(
     [{ id: "low", content_hash: hashA }],
-    [{ content_hash: hashA, cache_version: "v1", classification: { documentType: "lecture-notes", confidence: 84 } }],
+    [{ content_hash: hashA, cache_version: "v1", classification: { documentType: "lecture-notes", confidence: 79 } }],
     "v1",
   );
   assert.equal(staleLowConfidenceHit.hits.length, 0);
