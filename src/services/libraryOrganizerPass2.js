@@ -1,34 +1,24 @@
-import { extractPdfText, saveResource, getResources } from "./resourceLibrary";
-import { extractDocumentContent, getDocumentFormat } from "./documentExtraction";
-import { ocrPdfPages, renderPdfPagesForGemini } from "./localOcr";
+import { saveResource, getResources } from "./resourceLibrary";
+import { getDocumentFormat } from "./documentExtraction";
+import { ocrPdfPages, ocrImage, prepareImageForGemini, renderPdfPagesForGemini } from "./localOcr";
 import { recognizeSubject, buildSubjectCatalog } from "./subjectRecognition";
 import { requestGeminiBatchEvidence } from "./geminiIntelligence";
 import { RXCT_SUBJECTS } from "../data/rxctSubjects.js";
 import { rankPass2Candidates, SILENT_PLACEMENT_THRESHOLD, ORGANIZE_GEMINI_CHUNK_SIZE, ORGANIZE_PASS2_GEMINI_PAGES } from "./organizeRunPolicy.js";
 import { logImportFailure } from "./importDiagnostics";
-
-const PASS2_LOCAL_WATCHDOG_MS = 20_000;
-
-function withDocumentWatchdog(task, milliseconds = PASS2_LOCAL_WATCHDOG_MS) {
-  let timer;
-  return Promise.race([
-    Promise.resolve().then(task),
-    new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error("This document took too long to read automatically.")), milliseconds);
-    }),
-  ]).finally(() => clearTimeout(timer));
-}
+import { detectDocumentType } from "./recognition/documentTypeDetection.js";
 
 function pageSample(pageCount) {
   const count = Math.max(1, Number(pageCount) || 1);
-  if (count <= 12) return Array.from({ length: count }, (_, index) => index + 1);
-  return [...new Set([1, 2, Math.ceil(count * 0.25), Math.ceil(count * 0.5), Math.ceil(count * 0.75), count - 1, count])].filter((page) => page > 0);
+  return [1, 2].filter((page) => page <= count);
 }
 
 function placement(resource, recognition, resolution) {
-  if (!recognition.best || recognition.confidence < SILENT_PLACEMENT_THRESHOLD) return null;
+  if (!recognition.best || !recognition.highConfidence || recognition.confidence < SILENT_PLACEMENT_THRESHOLD) return null;
   return {
     ...resource,
+    needsUserReview: false,
+    organizationStatus: "organized",
     subjectId: recognition.best.subjectId,
     subject: recognition.best.name,
     assignmentStatus: "auto",
@@ -39,9 +29,9 @@ function placement(resource, recognition, resolution) {
       subjectId: item.subjectId,
       subject: item.name,
       score: item.score,
+      evidenceScore: item.evidenceScore ?? item.score,
       suggestionStrength: item.score >= 0.62 ? "strong" : "moderate",
     })),
-    organizationStatus: "organized",
     pass2Completed: true,
     pass2Resolution: resolution,
     organizationError: null,
@@ -69,30 +59,29 @@ export async function runLibraryPass2({
     if (budgetRemaining() <= 0) { unresolved.push(resource); continue; }
     const localController = new AbortController();
     const abortLocal = () => localController.abort();
+    const isVisual = resource.glimpse?.kind === "scanned" || resource.preparedIntelligence?.kind === "visual";
     signal?.addEventListener("abort", abortLocal, { once: true });
-    const watchdog = setTimeout(() => localController.abort(), 20_000);
     try {
-      const { text, resolution } = await withDocumentWatchdog(async () => {
+      const { text, resolution } = await (async () => {
         const format = getDocumentFormat(resource.name);
         const pdf = format.key === "pdf";
         const image = ["jpg", "jpeg", "png", "webp"].includes(format.key);
         const handwritten = resource.visualEvidence?.isHandwritten === true;
-        let extractedText = "";
-        let method = "full-text";
+        let extractedText = String(resource.glimpse?.text || resource.preparedIntelligence?.textSample || "").slice(0, 1_500);
+        let method = "glimpse-text";
 
-        if (pdf && resource.preparedIntelligence?.kind === "visual" && !handwritten) {
-          const pages = pageSample(resource.preparedIntelligence.pageCount);
+        if (pdf && isVisual && !handwritten) {
+          const pages = pageSample(resource.glimpse?.pageCount || resource.preparedIntelligence?.pageCount);
           const ocr = await ocrPdfPages(resource.blob, null, pages, { signal: localController.signal });
-          extractedText = String(ocr.text || "").slice(0, 80_000);
+          extractedText = String(ocr.text || extractedText).slice(0, 1_500);
           method = "local-ocr";
-        } else if (!image && resource.preparedIntelligence?.kind !== "visual") {
-          const extracted = pdf
-            ? await extractPdfText(resource.blob, null, { maxPages: 12, maxChars: 80_000 })
-            : await extractDocumentContent(resource.blob, null);
-          extractedText = String(extracted.text || "").slice(0, 80_000);
+        } else if (image && isVisual) {
+          const ocr = await ocrImage(resource.blob, { signal: localController.signal });
+          extractedText = String(ocr.text || extractedText).slice(0, 1_500);
+          method = "local-ocr";
         }
-        return { isPdf: pdf, isImage: image, isHandwritten: handwritten, text: extractedText, resolution: method };
-      });
+        return { isPdf: pdf, isImage: image, isHandwritten: handwritten, isVisual, text: extractedText, resolution: method };
+      })();
 
       if (text.trim()) {
         const recognition = recognizeSubject({
@@ -100,9 +89,24 @@ export async function runLibraryPass2({
           text,
           visualEvidence: resource.visualEvidence || {},
         }, profile);
+        const detectedType = detectDocumentType({ filename: resource.name, text });
+        const documentType = detectedType?.type === "past-question"
+          ? "past-question"
+          : resource.documentType || "lecture-material";
+        const hasUsableEvidence = (recognition.suggestions || []).some((suggestion) =>
+          Number(suggestion.evidenceScore ?? suggestion.score) >= 0.2,
+        );
+        const clearlyNonPharmaceutical = resource.visualEvidence?.documentType === "other" &&
+          Number(resource.visualEvidence?.confidence) >= 85;
+        const needsUserReview = !hasUsableEvidence || clearlyNonPharmaceutical;
         const promoted = placement({
           ...resource,
-          preparedIntelligence: { ...(resource.preparedIntelligence || {}), textSample: text },
+          documentType,
+          ...(isVisual ? { preparedIntelligence: { ...(resource.preparedIntelligence || {}), textSample: text } } : {}),
+          needsUserReview,
+          organizationStatus: "unorganized",
+          assignmentStatus: "unassigned",
+          recognitionStatus: "unorganized",
         }, recognition, resolution);
         if (promoted) {
           await saveResource(promoted);
@@ -112,24 +116,21 @@ export async function runLibraryPass2({
           onProgress?.({ stage: "pass-2-local", completed, total: ordered.length });
           continue;
         }
-        await saveResource({
-          ...resource,
-          preparedIntelligence: { ...(resource.preparedIntelligence || {}), textSample: text },
-          pass2LocalAttempted: true,
-          pass2TextEvidence: Boolean(text.trim()),
-          updatedAt: new Date().toISOString(),
-        });
         const unresolvedResource = {
           ...resource,
-          preparedIntelligence: { ...(resource.preparedIntelligence || {}), textSample: text },
+          documentType,
+          ...(isVisual ? { preparedIntelligence: { ...(resource.preparedIntelligence || {}), textSample: text } } : {}),
           pass2LocalAttempted: true,
-          pass2Completed: resource.preparedIntelligence?.kind !== "visual",
+          pass2TextEvidence: Boolean(text.trim()),
+          pass2Completed: !isVisual,
+          needsUserReview,
+          updatedAt: new Date().toISOString(),
         };
         await saveResource(unresolvedResource);
         unresolved.push(unresolvedResource);
         await onCheckpoint?.({ resource: unresolvedResource, stats, completed });
       } else {
-        const unresolvedResource = { ...resource, pass2LocalAttempted: true, pass2NoUsableEvidence: true };
+        const unresolvedResource = { ...resource, pass2LocalAttempted: true, pass2NoUsableEvidence: true, pass2Completed: !isVisual, needsUserReview: true, organizationStatus: "unorganized", assignmentStatus: "unassigned", recognitionStatus: "unorganized" };
         await saveResource(unresolvedResource);
         unresolved.push(unresolvedResource);
         await onCheckpoint?.({ resource: unresolvedResource, stats, completed });
@@ -137,19 +138,26 @@ export async function runLibraryPass2({
     } catch (error) {
       if (signal?.aborted || error?.name === "AbortError") throw new DOMException("Organization was paused.", "AbortError");
       logImportFailure("library.organize.pass2.local-isolated", error, { documentId: resource.id });
-      const unresolvedResource = { ...resource, pass2LocalAttempted: true };
+      const unresolvedResource = { ...resource, pass2LocalAttempted: true, pass2Completed: !isVisual, needsUserReview: resource.needsUserReview === true, organizationStatus: "unorganized", assignmentStatus: "unassigned", recognitionStatus: "unorganized" };
       await saveResource(unresolvedResource).catch(() => {});
       unresolved.push(unresolvedResource);
       await onCheckpoint?.({ resource: unresolvedResource, stats, completed });
     } finally {
-      clearTimeout(watchdog);
       signal?.removeEventListener("abort", abortLocal);
     }
   }
 
-  const visualCandidates = unresolved.filter((resource) =>
-    resource.preparedIntelligence?.kind === "visual" && !resource.pass2GeminiEscalated,
-  );
+  const visualCandidates = unresolved.filter((resource) => {
+    if (resource.pass2GeminiEscalated) return false;
+    const isVisual = resource.glimpse?.kind === "scanned" || resource.preparedIntelligence?.kind === "visual";
+    if (!isVisual) return false;
+    try {
+      const format = getDocumentFormat(resource.name);
+      return format.key === "pdf" || ["png", "jpg", "jpeg", "webp"].includes(format.key);
+    } catch {
+      return false;
+    }
+  });
   const geminiResults = new Map();
   const queuedIds = new Set();
   for (let offset = 0; offset < visualCandidates.length; offset += ORGANIZE_GEMINI_CHUNK_SIZE) {
@@ -161,15 +169,19 @@ export async function runLibraryPass2({
     const chunk = visualCandidates.slice(offset, offset + ORGANIZE_GEMINI_CHUNK_SIZE);
     const documents = [];
     for (const resource of chunk) {
-      let pages = resource.preparedIntelligence.pages || [];
+      let pages = [];
       try {
-        if (/\.pdf$/i.test(resource.name)) {
+        const format = getDocumentFormat(resource.name);
+        if (format.key === "pdf") {
+          const pageCount = Math.max(1, Number(resource.glimpse?.pageCount || resource.preparedIntelligence?.pageCount) || 1);
           pages = await renderPdfPagesForGemini(
             resource.blob,
             null,
-            [...new Set([1, 2, Math.ceil((Number(resource.preparedIntelligence.pageCount) || 1) / 2), Number(resource.preparedIntelligence.pageCount) || 1])].slice(0, ORGANIZE_PASS2_GEMINI_PAGES),
+            [1, 2].filter((pageNumber) => pageNumber <= pageCount).slice(0, ORGANIZE_PASS2_GEMINI_PAGES),
             { signal },
           );
+        } else if (["png", "jpg", "jpeg", "webp"].includes(format.key)) {
+          pages = [await prepareImageForGemini(resource.blob, { pageNumber: 1 })];
         }
       } catch (error) {
         if (error?.name === "AbortError") throw error;
@@ -180,7 +192,7 @@ export async function runLibraryPass2({
         filename: resource.name,
         contentHash: resource.contentHash,
         passLevel: "pass2",
-        existingText: resource.preparedIntelligence.textSample || "",
+        existingText: resource.glimpse?.text || resource.preparedIntelligence?.textSample || "",
         pages,
         maxPages: ORGANIZE_PASS2_GEMINI_PAGES,
         subjects: buildSubjectCatalog(RXCT_SUBJECTS),
@@ -219,7 +231,7 @@ export async function runLibraryPass2({
     if (!result) continue;
     const recognition = recognizeSubject({
       filename: resource.name,
-      text: resource.preparedIntelligence?.textSample || "",
+      text: resource.glimpse?.text || resource.preparedIntelligence?.textSample || "",
       visualEvidence: result.evidence || {},
     }, profile);
     const promoted = placement({ ...resource, visualEvidence: result.evidence || {} }, recognition, "gemini-escalation");

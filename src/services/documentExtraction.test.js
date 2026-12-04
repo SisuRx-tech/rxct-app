@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { extractDocumentContent, getDocumentFormat, isSupportedDocumentFile } from "./documentExtraction.js";
+import { extractDocumentContent, extractDocumentGlimpse, getDocumentFormat, isSupportedDocumentFile } from "./documentExtraction.js";
 
 function storedZip(entries) {
   const encoder = new TextEncoder();
@@ -97,6 +97,38 @@ test("preserves DOCX paragraphs, PPTX slides, and XLSX sheet rows", async () => 
   })));
   assert.match(xlsx.text, /SHEET 1/);
   assert.match(xlsx.text, /PCG 201/);
+});
+
+
+test("extracts a bounded first-paragraph DOCX glimpse and estimated page count", async () => {
+  const result = await extractDocumentGlimpse(file("histology.docx", storedZip({
+    "docProps/app.xml": "<Properties><Pages>8</Pages><Words>2800</Words></Properties>",
+    "word/document.xml": "<w:document><w:body><w:p><w:r><w:t>Introduction to Histology and the structure of epithelial tissue.</w:t></w:r></w:p><w:p><w:r><w:t>This later paragraph must not appear in the glimpse.</w:t></w:r></w:p></w:body></w:document>",
+  })));
+  assert.match(result.text, /Introduction to Histology/);
+  assert.doesNotMatch(result.text, /later paragraph/);
+  assert.equal(result.pageCount, 8);
+  assert.equal(result.pageCountEstimate, true);
+  assert.equal(result.kind, "text");
+});
+
+test("extracts only the first PPTX slide and reads its slide count", async () => {
+  const result = await extractDocumentGlimpse(file("pharmaceutics.pptx", storedZip({
+    "docProps/app.xml": "<Properties><Slides>24</Slides></Properties>",
+    "ppt/slides/slide1.xml": "<p:sld><a:t>Tablet formulation, granulation and powder compression.</a:t></p:sld>",
+    "ppt/slides/slide2.xml": "<p:sld><a:t>This second slide must not appear.</a:t></p:sld>",
+  })));
+  assert.match(result.text, /Tablet formulation/);
+  assert.doesNotMatch(result.text, /second slide/);
+  assert.equal(result.pageCount, 24);
+  assert.equal(result.pageCountEstimate, false);
+});
+
+test("returns image metadata without decoding image bytes", async () => {
+  const result = await extractDocumentGlimpse(file("scan.png", "not-decoded-image-data", "image/png"));
+  assert.equal(result.kind, "scanned");
+  assert.equal(result.pageCount, 1);
+  assert.equal(result.text, "");
 });
 
 test("extracts OpenDocument XML and fails malformed archives clearly", async () => {

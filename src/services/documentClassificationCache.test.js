@@ -75,14 +75,14 @@ test("classification sanitizer drops fields outside the cache contract", () => {
 test("low-confidence and uncertain results are never cached", () => {
   const documents = [{ id: "low", content_hash: hashA }, { id: "uncertain", content_hash: hashB }];
   const rows = buildClassificationCacheRows([
-    { id: "low", status: "completed", evidence: { documentType: "lecture-notes", confidence: 84 } },
+    { id: "low", status: "completed", evidence: { documentType: "lecture-notes", confidence: 79 } },
     { id: "uncertain", status: "completed", evidence: { documentType: "uncertain", confidence: 99 } },
   ], documents, "v1", "flash");
   assert.equal(rows.length, 0);
-  assert.equal(isCacheableClassification({ documentType: "lecture-notes", confidence: 84 }), false);
+  assert.equal(isCacheableClassification({ documentType: "lecture-notes", confidence: 79 }), false);
   const staleLowConfidenceHit = partitionClassificationCache(
     [{ id: "low", content_hash: hashA }],
-    [{ content_hash: hashA, cache_version: "v1", classification: { documentType: "lecture-notes", confidence: 84 } }],
+    [{ content_hash: hashA, cache_version: "v1", classification: { documentType: "lecture-notes", confidence: 79 } }],
     "v1",
   );
   assert.equal(staleLowConfidenceHit.hits.length, 0);

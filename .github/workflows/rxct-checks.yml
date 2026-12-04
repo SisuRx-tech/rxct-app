@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - gemini-batch-classification
+      - resources-rebuild
   pull_request:
     branches:
       - main

@@ -1688,216 +1688,383 @@
 }
 
 
-/* Organization belongs to the library it changes. */
-.organizePanel {
-  margin: 0 14px 10px;
-  padding: 14px 15px;
-  border: 1px solid rgba(22, 74, 69, 0.14);
-  border-radius: 13px;
-  background: linear-gradient(115deg, rgba(22, 74, 69, 0.055), rgba(250, 249, 245, 0.96) 58%);
-  color: var(--ink, #243b36);
+/* Empty library preview — a quiet glimpse of the organized library. */
+.resourceEmptyPreview {
+  display: grid;
+  gap: 16px;
+  margin: 8px 14px 18px;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
 }
-.organizePanelTop {
+
+.resourceEmptyPreviewEyebrow {
+  display: block;
+  margin-bottom: 9px;
+  color: var(--accent);
+  font-size: .56rem;
+  font-weight: 800;
+  letter-spacing: .12em;
+}
+
+.resourceEmptyPreviewSubjectGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.resourceEmptyPreviewSubject {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 10px 9px;
+  border: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--bg) 65%, var(--surface));
+  color: color-mix(in srgb, var(--muted) 72%, transparent);
+  font-size: .62rem;
+}
+
+.resourceEmptyPreviewFolder {
+  width: 13px;
+  height: 10px;
+  flex: 0 0 auto;
+  border: 1px solid color-mix(in srgb, var(--primary) 28%, transparent);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--primary) 7%, transparent);
+}
+
+.resourceEmptyPreviewSubject i {
+  width: 18px;
+  height: 4px;
+  flex: 0 0 18px;
+  margin-left: auto;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--muted) 13%, transparent);
+}
+
+.resourceEmptyPreviewDocument {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 11px;
+  border: 1px dashed color-mix(in srgb, var(--primary) 22%, var(--border));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg) 55%, var(--surface));
+}
+
+.resourceEmptyPreviewFileIcon {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  place-items: center;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: color-mix(in srgb, var(--accent) 65%, var(--muted));
+}
+
+.resourceEmptyPreviewFileCopy {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+
+.resourceEmptyPreviewFileCopy strong {
+  overflow: hidden;
+  color: color-mix(in srgb, var(--text) 68%, transparent);
+  font-size: .68rem;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.resourceEmptyPreviewFileCopy small,
+.resourceEmptyPreviewFilePages {
+  color: var(--muted);
+  font-size: .58rem;
+}
+
+.resourceEmptyPreviewFilePages {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.resourceEmptyPreviewFooter {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 14px;
+  padding-top: 2px;
 }
-.organizePanelIdentity {
+
+.resourceEmptyPreviewFooter h3 {
+  margin: 0;
+  color: var(--text);
+  font-size: .82rem;
+  font-weight: 760;
+}
+
+.resourceEmptyPreviewFooter p {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: .64rem;
+  line-height: 1.5;
+}
+
+@media (max-width: 620px) {
+  .resourceEmptyPreview {
+    margin: 8px 10px 14px;
+    padding: 13px;
+  }
+
+  .resourceEmptyPreviewSubjectGrid {
+    grid-template-columns: 1fr;
+  }
+
+  .resourceEmptyPreviewSubject {
+    padding: 8px 9px;
+  }
+
+  .resourceEmptyPreviewFooter {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .resourceEmptyPreviewFooter .primaryAction {
+    width: 100%;
+  }
+}
+
+
+/* Organization controls stay attached to the library shell. */
+.libraryOrganizeActionRow {
   display: flex;
   align-items: center;
-  gap: 11px;
-  min-width: 0;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 14px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: .68rem;
+  font-weight: 650;
 }
-.organizePanelIcon {
-  display: grid;
-  flex: 0 0 39px;
-  width: 39px;
-  height: 39px;
-  place-items: center;
-  border-radius: 11px;
-  background: rgba(22, 74, 69, 0.1);
-  color: var(--primary, #164a45);
-  font-size: 15px;
-}
-.organizePanelRunning .organizePanelIcon i {
-  animation: rxct-organize-turn 1.8s linear infinite;
-}
-.organizePanelCopy {
-  min-width: 0;
-}
-.organizePanelEyebrow {
-  display: block;
-  color: var(--accent, #ba7d46);
-  font-size: 9px;
-  font-weight: 800;
-  letter-spacing: .11em;
-}
-.organizePanelCopy h3 {
-  margin: 3px 0 2px;
-  color: var(--ink, #243b36);
-  font-size: 13px;
-  font-weight: 760;
-  letter-spacing: -.02em;
-}
-.organizePanelCopy p {
-  margin: 0;
-  color: var(--muted, #71817a);
-  font-size: 10px;
-  line-height: 1.45;
-}
-.organizeButton {
+
+.libraryOrganizeAction {
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
   justify-content: center;
   gap: 7px;
-  min-height: 36px;
-  padding: 9px 12px;
+  min-height: 35px;
+  padding: 8px 12px;
   border: 0;
-  border-radius: 9px;
-  background: var(--primary, #164a45);
-  color: #fff;
+  border-radius: 8px;
+  background: var(--primary);
+  color: var(--text-light);
   font: inherit;
-  font-size: 10px;
+  font-size: .66rem;
   font-weight: 750;
   cursor: pointer;
-  transition: transform .18s ease, opacity .18s ease;
 }
-.organizeButton:not(:disabled):active {
-  transform: scale(.97);
-}
-.organizeButton:disabled {
+
+.libraryOrganizeAction:disabled {
   cursor: wait;
-  opacity: .72;
+  opacity: .7;
 }
-.organizeComplete {
-  display: inline-flex;
-  flex: 0 0 auto;
+
+.libraryOrganizeSummary {
+  display: flex;
   align-items: center;
-  gap: 6px;
-  color: var(--primary, #164a45);
-  font-size: 10px;
+  gap: 9px;
+  margin: 8px 14px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface-alt);
+  font-size: .64rem;
+}
+
+.libraryOrganizeSummary strong {
+  color: var(--primary);
   font-weight: 750;
 }
-.organizeProgressBlock {
-  margin: 13px 0 0 50px;
+
+.libraryOrganizeSummary span {
+  color: var(--muted);
 }
-.organizeProgressTrack {
+
+.libraryOrganizeSummary button {
+  margin-left: auto;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--class-bg);
+  color: var(--primary);
+  font: inherit;
+  font-size: .62rem;
+  font-weight: 750;
+}
+
+/* The overlay is positioned over document content only; it never changes
+   the toolbar, tabs, scroll position, or document layout beneath it. */
+.libraryOrganizeViewport {
+  position: relative;
+  isolation: isolate;
+  min-height: 190px;
+}
+
+.libraryOrganizeContent {
+  min-height: inherit;
+}
+
+.libraryOrganizeOverlay {
+  position: absolute;
+  z-index: 4;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  overflow: hidden;
+  border-radius: 0 0 12px 12px;
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  pointer-events: auto;
+}
+
+.libraryOrganizeOverlay::before {
+  position: absolute;
+  inset: 0;
+  border: 1px solid color-mix(in srgb, var(--accent) 46%, transparent);
+  border-radius: inherit;
+  box-shadow: inset 0 0 24px color-mix(in srgb, var(--accent) 10%, transparent);
+  content: "";
+  pointer-events: none;
+}
+
+.libraryOrganizeOverlay::after {
+  position: absolute;
+  top: -30%;
+  bottom: -30%;
+  left: -45%;
+  width: 38%;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--accent) 8%, transparent), transparent);
+  content: "";
+  transform: skewX(-12deg);
+  animation: library-organize-shimmer 3.4s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.libraryOrganizeOverlayCard {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  justify-items: center;
+  width: min(100%, 330px);
+  padding: 19px 18px;
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border));
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--surface) 96%, white);
+  box-shadow: 0 10px 30px color-mix(in srgb, var(--primary) 10%, transparent);
+  text-align: center;
+}
+
+.libraryOrganizeOverlayMark {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border-radius: 10px;
+  background: var(--class-bg);
+  color: var(--primary);
+  font-size: .82rem;
+}
+
+.libraryOrganizeOverlayCard h3 {
+  margin: 10px 0 4px;
+  color: var(--ink);
+  font-size: .82rem;
+  font-weight: 760;
+}
+
+.libraryOrganizeOverlayCard p {
+  max-width: 250px;
+  margin: 0;
+  color: var(--muted);
+  font-size: .63rem;
+  line-height: 1.5;
+}
+
+.libraryOrganizeEstimate {
+  margin-top: 11px;
+  color: var(--primary);
+  font-size: .62rem;
+  font-weight: 750;
+}
+
+.libraryOrganizeProgress {
+  width: 100%;
   height: 5px;
+  margin-top: 12px;
   overflow: hidden;
   border-radius: 10px;
-  background: rgba(22, 74, 69, .12);
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
 }
-.organizeProgressTrack > span {
+
+.libraryOrganizeProgress span {
   display: block;
   height: 100%;
+  min-width: 4%;
   border-radius: inherit;
-  background: var(--primary, #164a45);
+  background: var(--primary);
   transition: width .35s ease;
 }
-.organizeProgressTrack > .organizeProgressIndeterminate {
-  width: 38%;
-  background: linear-gradient(90deg, transparent, var(--primary, #164a45), transparent);
-  animation: rxct-organize-sweep 1.25s ease-in-out infinite;
-}
-.organizeProgressMeta {
-  display: flex;
-  justify-content: space-between;
-  gap: 10px;
+
+.libraryOrganizeProgressText {
   margin-top: 6px;
-  color: var(--muted, #71817a);
-  font-size: 9px;
-}
-.organizeProgressMeta strong {
-  flex: 0 0 auto;
-  color: var(--primary, #164a45);
+  color: var(--muted);
+  font-size: .57rem;
   font-variant-numeric: tabular-nums;
 }
-.organizePreparation {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  margin: 10px 0 0 50px;
-  color: var(--muted, #71817a);
-  font-size: 9px;
+
+@keyframes library-organize-shimmer {
+  0% {
+    transform: translateX(0) skewX(-12deg);
+  }
+
+  100% {
+    transform: translateX(440%) skewX(-12deg);
+  }
 }
-.organizePreparationDot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent, #ba7d46);
-  box-shadow: 0 0 0 3px rgba(186, 125, 70, .13);
-  animation: rxct-organize-pulse 1.5s ease-in-out infinite;
+
+@media (prefers-reduced-motion: reduce) {
+  .libraryOrganizeOverlay::after {
+    display: none;
+  }
+
+  .libraryOrganizeOverlay::before {
+    box-shadow: inset 0 0 22px color-mix(in srgb, var(--accent) 14%, transparent);
+  }
+
+  .libraryOrganizeProgress span {
+    transition: none;
+  }
 }
-.organizeSummaryCard {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin: 12px 0 0 50px;
-  padding-top: 10px;
-  border-top: 1px solid rgba(22, 74, 69, .1);
-}
-.organizeSummaryCard > div:first-child {
-  display: grid;
-  gap: 2px;
-}
-.organizeSummaryCard strong {
-  color: var(--primary, #164a45);
-  font-size: 11px;
-}
-.organizeSummaryCard span,
-.organizeSummaryCard small {
-  color: var(--muted, #71817a);
-  font-size: 9px;
-}
-.organizeSummaryActions {
-  display: flex;
-  flex: 0 0 auto;
-  gap: 7px;
-}
-.organizeSummaryActions button {
-  padding: 7px 9px;
-  border: 1px solid rgba(22, 74, 69, .18);
-  border-radius: 7px;
-  background: transparent;
-  color: var(--primary, #164a45);
-  font: inherit;
-  font-size: 9px;
-  font-weight: 750;
-  cursor: pointer;
-}
-@keyframes rxct-organize-turn {
-  to { transform: rotate(360deg); }
-}
-@keyframes rxct-organize-sweep {
-  0% { transform: translateX(-110%); }
-  100% { transform: translateX(290%); }
-}
-@keyframes rxct-organize-pulse {
-  50% { opacity: .45; transform: scale(.8); }
-}
+
 @media (max-width: 620px) {
-  .organizePanel {
-    margin: 0 10px 9px;
+  .libraryOrganizeActionRow {
+    margin: 0 10px;
+  }
+
+  .libraryOrganizeSummary {
+    margin-right: 10px;
+    margin-left: 10px;
+  }
+
+  .libraryOrganizeOverlay {
     padding: 12px;
-  }
-  .organizePanelTop {
-    align-items: flex-start;
-    flex-direction: column;
-    gap: 11px;
-  }
-  .organizeButton {
-    width: 100%;
-  }
-  .organizeProgressBlock,
-  .organizePreparation,
-  .organizeSummaryCard {
-    margin-left: 0;
-  }
-  .organizeSummaryCard {
-    align-items: flex-start;
-    flex-direction: column;
   }
 }

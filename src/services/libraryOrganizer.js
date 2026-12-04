@@ -10,11 +10,14 @@ import {
 } from "./backgroundJobs";
 import { logImportEvent, logImportFailure } from "./importDiagnostics";
 import { runLibraryPass2 } from "./libraryOrganizerPass2";
+import { detectDocumentType } from "./recognition/documentTypeDetection.js";
+import { createDocumentGlimpseFromBlob, clearPendingDocumentGlimpse, getPendingDocumentGlimpse } from "./documentGlimpse.js";
+import { getDocumentFormat } from "./documentExtraction.js";
+import { prepareImageForGemini, renderPdfPagesForGemini } from "./localOcr.js";
 import {
   ORGANIZE_MAX_MS,
   LAST_REQUEST_START_MS,
   ORGANIZE_PROGRESS_INTERVAL_MS,
-  ORGANIZE_DOCUMENT_WATCHDOG_MS,
   canSilentlyPlace,
   getResumedForegroundElapsed,
   restoreOrganizeCheckpoint,
@@ -27,11 +30,15 @@ const chunksOf = (items, size = 10) => {
 };
 
 function getVisualDocuments(resources) {
-  return resources.filter((resource) =>
-    resource.preparedIntelligence?.kind === "visual" &&
-    Array.isArray(resource.preparedIntelligence.pages) &&
-    resource.preparedIntelligence.pages.length,
-  );
+  return resources.filter((resource) => {
+    if (resource.preparedIntelligence?.kind !== "visual") return false;
+    try {
+      const format = getDocumentFormat(resource.name);
+      return format.key === "pdf" || ["png", "jpg", "jpeg", "webp"].includes(format.key);
+    } catch {
+      return false;
+    }
+  });
 }
 
 function classifyPrepared(resource, profile, visualEvidence = null) {
@@ -41,13 +48,31 @@ function classifyPrepared(resource, profile, visualEvidence = null) {
     text: prepared.textSample || "",
     visualEvidence: visualEvidence || {},
   }, profile);
+  const detectedType = prepared.kind === "visual"
+    ? null
+    : detectDocumentType({
+      filename: resource.name,
+      text: prepared.textSample || resource.glimpse?.text || "",
+    });
   const documentType = visualEvidence?.documentType === "past-question" ||
-    visualEvidence?.isQuestionHeavy === true
+    visualEvidence?.isQuestionHeavy === true ||
+    detectedType?.type === "past-question"
     ? "past-question"
     : resource.documentType || "lecture-material";
-  const assigned = Boolean(canSilentlyPlace(recognition.confidence) && recognition.best);
+  const assigned = Boolean(recognition.highConfidence && canSilentlyPlace(recognition.confidence) && recognition.best);
+  const suggestions = (recognition.suggestions || []).slice(0, 5).map((item) => ({
+    subjectId: item.subjectId,
+    subject: item.name,
+    score: item.score,
+    evidenceScore: item.evidenceScore ?? item.score,
+    suggestionStrength: item.score >= 0.62 ? "strong" : "moderate",
+  }));
+  const resourceRecord = { ...resource };
+  delete resourceRecord.preparedIntelligence;
+  const hasUsableEvidence = suggestions.some((suggestion) => Number(suggestion.evidenceScore ?? suggestion.score) >= 0.2);
+  const clearlyNonPharmaceutical = visualEvidence?.documentType === "other" && Number(visualEvidence?.confidence) >= 85;
   return {
-    ...resource,
+    ...resourceRecord,
     ...(assigned ? {
       subjectId: recognition.best.subjectId,
       subject: recognition.best.name,
@@ -59,26 +84,22 @@ function classifyPrepared(resource, profile, visualEvidence = null) {
       subjectId: null,
       subject: null,
       assignmentStatus: "unassigned",
-      recognitionStatus: "awaiting-classification",
+      recognitionStatus: "unorganized",
       publicationStatus: "published",
       confidence: recognition.confidence,
     }),
     documentType,
-    suggestions: recognition.suggestions.slice(0, 5).map((item) => ({
-      subjectId: item.subjectId,
-      subject: item.name,
-      score: item.score,
-      suggestionStrength: item.score >= 0.62 ? "strong" : "moderate",
-    })),
+    suggestions,
     visualEvidence: visualEvidence || null,
-    organizationStatus: assigned ? "organized" : "needs-assignment",
+    needsUserReview: !assigned && (!hasUsableEvidence || clearlyNonPharmaceutical),
+    organizationStatus: assigned ? "organized" : "unorganized",
     organizationError: null,
     updatedAt: new Date().toISOString(),
   };
 }
 
 /**
- * The single V1 organization entry point. It classifies prepared text locally,
+ * The single V1 organization entry point. It classifies bounded glimpses locally,
  * batches only scans/images through the shared Gemini queue, persists every
  * document independently, and checkpoints queued work for automatic resumption.
  */
@@ -133,8 +154,39 @@ export async function organizeLibrary({
     !resource.pass2Completed &&
     !(resource.contentHash && organizedHashes.has(resource.contentHash)),
   );
-  const prepared = eligible.filter((resource) => resource.preparedIntelligence);
-  const waitingPreparation = eligible.length - prepared.length;
+  const prepared = [];
+  for (const batch of chunksOf(eligible, 4)) {
+    if (signal?.aborted) throw new DOMException("Organization was paused.", "AbortError");
+    const preparedBatch = await Promise.all(batch.map(async (resource) => {
+      let glimpse = resource.glimpse || null;
+      const glimpseKey = resource.contentHash || resource.id;
+      if (!glimpse) {
+        try {
+          const pending = getPendingDocumentGlimpse(glimpseKey);
+          glimpse = pending
+            ? await pending
+            : await createDocumentGlimpseFromBlob(resource);
+        } catch (error) {
+          logImportFailure("library.organize.glimpse-failed", error, { documentId: resource.id });
+        }
+      }
+      const preparedResource = {
+        ...resource,
+        ...(glimpse ? { glimpse, glimpseStatus: "ready" } : { glimpseStatus: "failed" }),
+        preparedIntelligence: {
+          kind: glimpse?.kind === "scanned" ? "visual" : "text",
+          textSample: String(glimpse?.text || resource.preparedIntelligence?.textSample || "").slice(0, 1_500),
+          pages: [],
+          pageCount: Number(glimpse?.pageCount || resource.preparedIntelligence?.pageCount) || 0,
+        },
+      };
+      if (glimpse && !resource.glimpse) await saveResource({ ...resource, glimpse, glimpseStatus: "ready" });
+      clearPendingDocumentGlimpse(glimpseKey);
+      return preparedResource;
+    }));
+    prepared.push(...preparedBatch);
+  }
+  const waitingPreparation = 0;
   const visual = getVisualDocuments(prepared);
   if (visual.length && !hasGeminiConsent(accountId) && !skipVisual) {
     return { consentRequired: true, waitingPreparation, waiting: visual.length, organized: 0, uncertain: [] };
@@ -179,20 +231,17 @@ export async function organizeLibrary({
   for (const resource of textItems) {
     if (signal?.aborted || budgetRemaining() <= 0) break;
     try {
-      const localStartedAt = Date.now();
-      const result = await Promise.race([
-        Promise.resolve().then(() => classifyPrepared(resource, profile)),
-        new Promise((_, reject) => globalThis.setTimeout(() => reject(new Error("Document classification exceeded its safety window.")), ORGANIZE_DOCUMENT_WATCHDOG_MS)),
-      ]);
+      const result = classifyPrepared(resource, profile);
       if (signal?.aborted) throw new DOMException("Organization was paused.", "AbortError");
-      if (Date.now() - localStartedAt > ORGANIZE_DOCUMENT_WATCHDOG_MS) throw new Error("Document classification exceeded its safety window.");
       await saveResource(result);
       if (result.organizationStatus === "organized") organized += 1;
       else uncertain.push(result);
     } catch (error) {
       if (error?.name === "AbortError") throw error;
       logImportFailure("library.organize.document-isolated", error, { documentId: resource.id });
-      await saveResource({ ...resource, organizationStatus: "unorganized", assignmentStatus: "unassigned", subjectId: null, subject: null, organizationError: null }).catch(() => {});
+      const failedResource = { ...resource, organizationStatus: "unorganized", assignmentStatus: "unassigned", subjectId: null, subject: null, organizationError: null };
+      delete failedResource.preparedIntelligence;
+      await saveResource(failedResource).catch(() => {});
     }
     completedIds.add(resource.id);
     await updateBackgroundJob(accountId, job.id, {
@@ -210,13 +259,29 @@ export async function organizeLibrary({
       for (const remaining of visualChunks.slice(chunkIndex).flat()) queuedIds.add(remaining.id);
       break;
     }
-    const docs = chunk.map((resource) => ({
-      id: resource.id,
-      filename: resource.name,
-      contentHash: resource.contentHash,
-      existingText: resource.preparedIntelligence.textSample || "",
-      pages: resource.preparedIntelligence.pages,
-      subjects: buildSubjectCatalog(RXCT_SUBJECTS),
+    const docs = await Promise.all(chunk.map(async (resource) => {
+      let pages = [];
+      const format = getDocumentFormat(resource.name);
+      if (format.key === "pdf") {
+        const pageCount = Math.max(1, Number(resource.glimpse?.pageCount) || 1);
+        pages = await renderPdfPagesForGemini(
+          resource.blob,
+          null,
+          [1, 2].filter((pageNumber) => pageNumber <= pageCount),
+          { signal },
+        );
+      } else if (["png", "jpg", "jpeg", "webp"].includes(format.key)) {
+        pages = [await prepareImageForGemini(resource.blob, { pageNumber: 1 })];
+      }
+      return {
+        id: resource.id,
+        filename: resource.name,
+        contentHash: resource.contentHash,
+        existingText: resource.glimpse?.text || resource.preparedIntelligence.textSample || "",
+        pages: pages.slice(0, 2),
+        maxPages: 2,
+        subjects: buildSubjectCatalog(RXCT_SUBJECTS),
+      };
     }));
     let results;
     try {
@@ -245,13 +310,15 @@ export async function organizeLibrary({
       const result = results.get(resource.id);
       if (!result || result.status === "queued" || result.status === "failed") {
         queuedIds.add(resource.id);
-        await saveResource({
+        const queuedResource = {
           ...resource,
           organizationStatus: "queued",
           organizationRetryAt: new Date(Date.now() + Math.max(30_000, Number(result?.retryAfterMs) || 60_000)).toISOString(),
           organizationError: null,
           updatedAt: new Date().toISOString(),
-        });
+        };
+        delete queuedResource.preparedIntelligence;
+        await saveResource(queuedResource);
         await updateBackgroundJob(accountId, job.id, {
           status: "running", stage: "queued", processedItems: completedIds.size,
           checkpoint: { resourceIds: prepared.map((item) => item.id), completedIds: [...completedIds], queuedIds: [...queuedIds], foregroundElapsedMs: elapsed() },
@@ -314,7 +381,7 @@ export async function organizeLibrary({
 
   const pass2Candidates = (await getResources(accountId)).filter((item) =>
     prepared.some((candidate) => candidate.id === item.id) &&
-    item.organizationStatus === "needs-assignment" &&
+    ["unorganized", "needs-assignment"].includes(item.organizationStatus) &&
     item.assignmentStatus !== "skipped" &&
     !item.pass2Completed,
   );
@@ -356,7 +423,7 @@ export async function organizeLibrary({
   const refreshed = await getResources(accountId);
   uncertain = refreshed.filter((item) =>
     prepared.some((candidate) => candidate.id === item.id) &&
-    item.organizationStatus === "needs-assignment" &&
+    ["unorganized", "needs-assignment"].includes(item.organizationStatus) &&
     item.assignmentStatus !== "skipped",
   );
   if (!queuedIds.size) {

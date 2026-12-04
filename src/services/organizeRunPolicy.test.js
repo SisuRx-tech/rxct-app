@@ -12,15 +12,16 @@ import {
   canSilentlyPlace,
 } from "./organizeRunPolicy.js";
 
-test("foreground budget excludes paused time", () => {
+test("foreground accounting excludes paused time without imposing a hard stop", () => {
   assert.equal(getForegroundElapsed(1_000, 20_000, 61_000), 40_000);
-  assert.equal(hasOrganizeBudget(1_000, 20_000, 111_000), false);
-  assert.equal(ORGANIZE_MAX_MS, 90_000);
+  assert.equal(hasOrganizeBudget(1_000, 20_000, 181_000), true);
+  assert.equal(ORGANIZE_MAX_MS, Number.POSITIVE_INFINITY);
 });
 
-test("Gemini cannot start after the 75 second boundary", () => {
-  assert.equal(canStartGeminiRequest(0, 0, LAST_REQUEST_START_MS - 1), true);
-  assert.equal(canStartGeminiRequest(0, 0, LAST_REQUEST_START_MS), false);
+test("Gemini requests remain eligible after the former 75 second boundary", () => {
+  assert.equal(canStartGeminiRequest(0, 0, 75_000), true);
+  assert.equal(canStartGeminiRequest(0, 0, 180_000), true);
+  assert.equal(LAST_REQUEST_START_MS, Number.POSITIVE_INFINITY);
 });
 
 test("Pass 2 sorts nearest uncertain candidates first and no-evidence last", () => {
@@ -33,9 +34,9 @@ test("Pass 2 sorts nearest uncertain candidates first and no-evidence last", () 
   assert.deepEqual(ranked.map((item) => item.id), ["near", "middle", "far", "none"]);
 });
 
-test("silent placement requires at least 85 confidence", () => {
-  assert.equal(canSilentlyPlace(84.99), false);
-  assert.equal(canSilentlyPlace(85), true);
+test("silent placement uses the calibrated 90-point threshold", () => {
+  assert.equal(canSilentlyPlace(89.99), false);
+  assert.equal(canSilentlyPlace(90), true);
   assert.equal(canSilentlyPlace(100), true);
 });
 

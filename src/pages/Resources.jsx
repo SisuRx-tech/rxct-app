@@ -13,10 +13,9 @@ import {
   saveResource,
 } from "../services/resourceLibrary";
 import { importDocuments } from "../services/documentImport";
-import { prepareLibraryDocuments } from "../services/libraryPreparation";
 import { organizeLibrary } from "../services/libraryOrganizer";
+import { getLibrarySectionOrder } from "../services/librarySections.js";
 import { startImportTrace, logImportEvent, logImportFailure, endImportTrace, setImportDiagnosticDeliveryEnabled } from "../services/importDiagnostics";
-import { MAX_IMPORT_FILES } from "../services/importLimits";
 import {
   getDocumentMimeType,
   isSupportedDocumentFile,
@@ -81,14 +80,14 @@ function progressLabel(progress, mode = "import") {
     : `Saving documents · ${count} complete`;
   if (stage === "scanning") return progress.message || "Scanning Drive folder…";
   if (stage === "connecting") return "Connecting to Google Drive…";
-  if (stage === "visual-preparing") return `Preparing visual pages · ${count}`;
+  if (stage === "visual-preparing") return `Reading document pages · ${count}`;
   if (stage === "visual-analysis") return `Reading document pages · ${count}`;
-  if (stage === "ocr" || stage === "ocr-loading") return "Preparing document…";
+  if (stage === "ocr" || stage === "ocr-loading") return "Reading document…";
   if (stage === "resolving") return "Checking the shared library link…";
   if (stage === "manifest") return "Reading the shared library list…";
   if (stage === "complete") return "Transfer complete.";
   if (stage === "file") return name ? `Processing: ${name}` : progress.message || "Processing document…";
-  return progress.message || (mode === "export" ? "Preparing export…" : "Preparing import…");
+  return progress.message || (mode === "export" ? "Building export…" : "Loading import…");
 }
 
 function formatBytes(bytes) {
@@ -230,7 +229,7 @@ function Resources() {
   const { setUploadStatus } = useOutletContext();
   const fileInput = useRef(null);
   const [resources, setResources] = useState([]);
-  const [activeTab, setActiveTab] = useState("All");
+  const [activeTab, setActiveTab] = useState(null);
   const tabsRef = useRef(null);
   const [activeCourseId, setActiveCourseId] = useState(null);
   const [query, setQuery] = useState("");
@@ -244,12 +243,12 @@ function Resources() {
   const [organizeSummary, setOrganizeSummary] = useState(null);
   const [pausedOrganizeJob, setPausedOrganizeJob] = useState(null);
   const organizeAbortController = useRef(null);
+  const pendingLibraryUpdatesRef = useRef(new Map());
   const organizeJobRef = useRef(null);
   const organizeResumeOnVisible = useRef(false);
   const pausedOrganizeJobIdRef = useRef(null);
   const wakeLockRef = useRef(null);
   const [consentOpen, setConsentOpen] = useState(false);
-  const [preparationWaiting, setPreparationWaiting] = useState(0);
   const [pendingResources, setPendingResources] = useState([]);
   const [pendingCourseId, setPendingCourseId] = useState("");
   const [assigningCourse, setAssigningCourse] = useState(false);
@@ -337,24 +336,7 @@ function Resources() {
     setToast({ type, message, id: Date.now() });
   }, []);
 
-  const startBackgroundPreparation = useCallback((items) => {
-    if (!accountId || !items?.length) return;
-    setPreparationWaiting((current) => current + items.length);
-    void prepareLibraryDocuments({
-      accountId,
-      resourceIds: items.map((item) => item.id),
-    }).then(async () => {
-      const updated = await getResources(accountId);
-      setResources(updated.filter(isLibraryVisibleResource));
-      setPreparationWaiting(updated.filter((resource) =>
-        !getResourceSubject(resource) &&
-        resource.assignmentStatus !== "skipped" &&
-        !resource.preparedIntelligence,
-      ).length);
-    }).catch((error) => {
-      console.warn("Local document preparation will resume from the saved library.", error);
-    });
-  }, [accountId]);
+
 
   const runOrganization = useCallback(async ({ resumeJobId = null, skipVisual = false } = {}) => {
     if (!accountId || organizing) return;
@@ -372,7 +354,7 @@ function Resources() {
       const consentAlreadyPrompted = readAccountStorage("rxct-visual-consent-prompted-v1", false, accountId) === true;
       const result = await organizeLibrary({
         accountId,
-        profile: { level: profileLevel, semester: profileSemester },
+        profile: { level: profileLevel, semester: profileSemester, selectedCourseIds: selectedCourses.map((course) => course.id) },
         resumeJobId,
         onJob: (job) => { organizeJobRef.current = job.id; },
         signal: controller.signal,
@@ -385,8 +367,11 @@ function Resources() {
         return;
       }
       const updated = await getResources(accountId);
-      setResources(updated.filter(isLibraryVisibleResource));
-      const unresolved = (result.uncertain || []).map((resource) => ({
+      if (!organizeAbortController.current) setResources(updated.filter(isLibraryVisibleResource));
+      const needsUserReview = (result.uncertain || []).filter((resource) =>
+        resource.needsUserReview === true || resource.pass2NoUsableEvidence === true,
+      );
+      const unresolved = needsUserReview.map((resource) => ({
         resource,
         suggestedCourseId: resource.suggestions?.[0]?.subjectId || "",
       }));
@@ -399,6 +384,7 @@ function Resources() {
         busy: result.busy === true,
         jobId: result.jobId,
       });
+      notify("success", `${Number(result.organized) || 0} organized · ${unresolved.length} need you`);
       setPausedOrganizeJob(null);
       pausedOrganizeJobIdRef.current = null;
     } catch (error) {
@@ -414,6 +400,11 @@ function Resources() {
       }
     } finally {
       organizeAbortController.current = null;
+      if (pendingLibraryUpdatesRef.current.size) {
+        const pendingUpdates = [...pendingLibraryUpdatesRef.current.values()];
+        pendingLibraryUpdatesRef.current.clear();
+        mergeLibraryResourceUpdates(pendingUpdates);
+      }
       organizeJobRef.current = null;
       const shouldResume = organizeResumeOnVisible.current && document.visibilityState === "visible";
       organizeResumeOnVisible.current = false;
@@ -422,7 +413,7 @@ function Resources() {
       setOrganizing(false);
       if (shouldResume) globalThis.setTimeout?.(() => runOrganization({ resumeJobId: pausedOrganizeJob?.id || resumeJobId || null }), 0);
     }
-  }, [accountId, organizing, notify, profileLevel, profileSemester, pausedOrganizeJob?.id]);
+  }, [accountId, organizing, notify, profileLevel, profileSemester, selectedCourses, mergeLibraryResourceUpdates, pausedOrganizeJob?.id]);
 
   useEffect(() => {
     if (!accountId) return undefined;
@@ -456,6 +447,23 @@ function Resources() {
       window.removeEventListener("pagehide", pauseRun);
     };
   }, [accountId, pausedOrganizeJob?.id, runOrganization]);
+
+  const mergeLibraryResourceUpdates = useCallback((updates = []) => {
+    const list = (Array.isArray(updates) ? updates : [updates]).filter(Boolean).filter(isLibraryVisibleResource);
+    if (!list.length) return;
+    if (organizeAbortController.current) {
+      list.forEach((resource) => pendingLibraryUpdatesRef.current.set(resource.id, resource));
+      return;
+    }
+    setResources((current) => {
+      const byId = new Map(list.map((resource) => [resource.id, resource]));
+      const existingIds = new Set(current.map((resource) => resource.id));
+      return [
+        ...current.map((resource) => byId.get(resource.id) || resource),
+        ...list.filter((resource) => !existingIds.has(resource.id)),
+      ];
+    });
+  }, []);
 
   const dismissToast = () => setToastClosing(true);
 
@@ -494,40 +502,7 @@ function Resources() {
     }));
     const placedLocalItems = applyCurriculumPlacement(currentLocalItems);
     let items = placedLocalItems;
-    setResources(items.filter(isLibraryVisibleResource));
-
-    // Resume local-only preparation from IndexedDB checkpoints after an app
-    // close. This does not classify documents or contact Gemini.
-    const preparationJobs = activeJobs.filter((job) => job.type === "document-preparation" && job.status === "running");
-    const preparationJob = preparationJobs[0] || null;
-    const unpreparedIds = currentLocalItems
-      .filter((item) => !getResourceSubject(item) && item.assignmentStatus !== "skipped" && !item.preparedIntelligence)
-      .map((item) => item.id);
-    if (preparationJob || unpreparedIds.length) {
-      const resourceIds = [...new Set([
-        ...preparationJobs.flatMap((job) => job.checkpoint?.resourceIds || []),
-        ...unpreparedIds,
-      ])];
-      void prepareLibraryDocuments({
-        accountId,
-        resourceIds,
-        jobId: preparationJob?.id || null,
-      }).then(async () => {
-        await Promise.all(preparationJobs.slice(1).map((job) =>
-          completeBackgroundJob(accountId, job.id, { checkpoint: { ...job.checkpoint, consolidatedInto: preparationJob?.id || null } }),
-        ));
-        const preparedItems = await getResources(accountId);
-        setResources(preparedItems.filter(isLibraryVisibleResource));
-        setPreparationWaiting(preparedItems.filter((resource) =>
-          !getResourceSubject(resource) &&
-          resource.assignmentStatus !== "skipped" &&
-          !resource.preparedIntelligence,
-        ).length);
-      }).catch((error) => {
-        console.warn("Background document preparation will resume later.", error);
-      });
-      setPreparationWaiting(unpreparedIds.length);
-    }
+    if (!organizeAbortController.current) setResources(items.filter(isLibraryVisibleResource));
 
     const organizeJob = activeJobs.find((job) => job.type === "organize" && ["running", "paused"].includes(job.status));
     if (organizeJob) {
@@ -540,8 +515,11 @@ function Resources() {
       .filter((item) =>
         !getResourceSubject(item) &&
         item.assignmentStatus !== "skipped" &&
-        (item.documentType === "past-question" ||
-          ["awaiting-classification", "recognition-uncertain", "recognition-failed", "needs-assignment"].includes(item.recognitionStatus)),
+        (
+          item.needsUserReview === true ||
+          (["awaiting-classification", "recognition-uncertain", "recognition-failed", "needs-assignment"].includes(item.recognitionStatus) &&
+            !(item.suggestions || []).some((suggestion) => Number(suggestion.evidenceScore ?? suggestion.score) >= 0.2))
+        ),
       )
       .map((resource) => ({
         resource,
@@ -570,8 +548,8 @@ function Resources() {
     } catch {
       // Offline access is expected; local resources are already visible.
     }
-    setResources(items.filter(isLibraryVisibleResource));
-  }, [accountId, currentCurriculumIds, runOrganization]);
+    if (!organizeAbortController.current) setResources(items.filter(isLibraryVisibleResource));
+  }, [accountId, currentCurriculumIds]);
 
 
 
@@ -728,19 +706,19 @@ function Resources() {
   const organizeProgressPercent = organizeProgress?.total
     ? Math.min(100, Math.round(((Number(organizeProgress.completed) || 0) / Number(organizeProgress.total)) * 100))
     : 0;
-  const organizeStageLabel = organizeProgress?.stage === "queued"
-    ? "Waiting for shared processing capacity"
-    : organizeProgress?.stage === "pass-2"
-      ? "Checking uncertain course matches"
-      : organizeProgress?.stage === "visual-analysis"
-        ? "Reading document pages"
-        : organizeProgress?.stage === "visual-preparing"
-          ? "Preparing visual pages"
-          : organizeProgress?.stage === "organizing-local"
-            ? "Matching document content to courses"
-            : "Organizing your documents";
   const hasResources = resources.length > 0;
+  const organizeCandidates = resources.filter((item) => !getResourceSubject(item) && item.assignmentStatus !== "skipped");
+  const organizeRemaining = Math.max(0, (Number(organizeProgress?.total) || organizeCandidates.length) - (Number(organizeProgress?.completed) || 0));
+  const scannedRemaining = Math.min(organizeRemaining, organizeCandidates.filter((item) => (item.glimpse?.kind || item.preparedIntelligence?.kind) === "scanned" || item.preparedIntelligence?.kind === "visual").length);
+  const estimatedSeconds = Math.max(20, Math.min(180, (organizeRemaining - scannedRemaining) * 1.5 + scannedRemaining * 12));
+  const organizeEstimateLabel = estimatedSeconds < 60 ? "under 1 min" : estimatedSeconds < 150 ? "about 2 min" : "about 3 min";
+  const visibleProgressPercent = Math.max(4, organizeProgressPercent);
   const pastQuestionResources = filteredResources.filter((item) => item.documentType === "past-question");
+  const librarySectionOrder = getLibrarySectionOrder(filteredResources);
+
+  const effectiveActiveTab = activeTab === "Coverage" || librarySectionOrder.some((section) => section.key === activeTab)
+    ? activeTab
+    : librarySectionOrder[0]?.key || "All";
   const activeSubject = LIBRARY_SUBJECTS.find((subject) => subject.id === activeCourseId);
   const courseResources = activeSubject
     ? organizedResources.filter((item) => getResourceSubject(item)?.id === activeSubject.id)
@@ -759,14 +737,6 @@ function Resources() {
     const previousDiagnosticDelivery = setImportDiagnosticDeliveryEnabled(false);
     const importId = startImportTrace({ selectedCount: files.length, totalBytes: files.reduce((sum, file) => sum + file.size, 0), source: "file-picker" });
     logImportEvent("file-picker.selection", { importId, files: files.map((file) => ({ name: String(file.name || "").slice(0, 120), sizeBytes: file.size, mimeType: file.type || "unknown" })) });
-
-    if (files.length > MAX_IMPORT_FILES) {
-      logImportEvent("file-picker.rejected", { importId, reason: "batch-limit", selectedCount: files.length, limit: MAX_IMPORT_FILES }, "warn");
-      endImportTrace({ importId, outcome: "rejected" });
-      setImportDiagnosticDeliveryEnabled(previousDiagnosticDelivery);
-      notify("error", `You selected ${files.length} documents. RxCT allows a maximum of ${MAX_IMPORT_FILES} per import; nothing was imported.`);
-      return;
-    }
 
     const validFiles = files.filter(isSupportedDocumentFile);
     const unsupported = files.length - validFiles.length;
@@ -808,14 +778,18 @@ function Resources() {
         completed: 0,
         total: validFiles.length,
         activeFiles: [],
-        message: "Preparing documents for your library…",
+        message: "Checking selected documents…",
       });
 
       const batch = await importDocuments({
         accountId,
         items: validFiles.map((file) => ({ file, name: file.name })),
         signal: controller.signal,
+        onGlimpse: (resource) => mergeLibraryResourceUpdates([resource]),
         onProgress: (progress) => {
+          if (progress.stage === "saved" && progress.resources?.length) {
+            mergeLibraryResourceUpdates(progress.resources);
+          }
           setUploadStatus({
             status: "uploading",
             stage: progress.stage,
@@ -847,24 +821,22 @@ function Resources() {
           }).catch(() => {});
         },
         onDuplicate: async ({ item }, duplicate) => {
-          await renameDuplicateResource(accountId, duplicate, item.name);
+          const renamed = await renameDuplicateResource(accountId, duplicate, item.name);
+          mergeLibraryResourceUpdates([renamed]);
+          return renamed;
         },
         buildResource: (item, contentHash, status) => buildImportedResource(item, contentHash, accountId, status, "local"),
       });
 
       logImportEvent("ui.importDocuments.returned", { importId, stored: batch.stored, imported: batch.imported, duplicates: batch.duplicates, failed: batch.failed });
       // Upload is deliberately local-only. Publish the saved originals as
-      // Unorganized immediately; preparation starts quietly after persistence.
-      setResources((current) => [
-        ...batch.resources.filter(isLibraryVisibleResource),
-        ...current.filter((resource) => !batch.resources.some((saved) => saved.id === resource.id)),
-      ]);
-      startBackgroundPreparation(batch.resources);
+      // Save unorganized records immediately; glimpses finish independently.
+      mergeLibraryResourceUpdates(batch.resources);
 
       const summary = [
         `${batch.stored ?? batch.imported} stored`,
         ...(batch.imported !== (batch.stored ?? batch.imported) ? [`${batch.imported} organized`] : []),
-        `${batch.duplicates} duplicate${batch.duplicates === 1 ? "" : "s"} skipped`,
+        `${batch.duplicates} duplicate${batch.duplicates === 1 ? "" : "s"} merged`,
         ...(batch.failed ? [`${batch.failed} failed (${batch.failures.slice(0, 2).map(({ item }) => item.name).join(", ")}${batch.failed > 2 ? ", …" : ""})`] : []),
         ...(unsupported ? [`${unsupported} unsupported file${unsupported === 1 ? "" : "s"} skipped`] : []),
       ].join(" · ");
@@ -1345,7 +1317,7 @@ if (controller.signal.aborted) return;
     const controller = new AbortController();
     importController.current = controller;
     setBusyImport(true);
-    setImportFeedback({ type: "progress", message: "Preparing import…" });
+    setImportFeedback({ type: "progress", message: "Loading import…" });
 
     const selectedItems = importPayload.items.filter((item) =>
       importSelection.includes(item.id),
@@ -1388,7 +1360,11 @@ if (controller.signal.aborted) return;
               if (contentHash !== item.content_hash) throw new Error(`${item.name} failed hash validation.`);
               if (bytes.byteLength !== Number(item.file_size)) throw new Error(`${item.name} has an unexpected file size.`);
             },
-            onProgress: (progress) => {
+          onGlimpse: (resource) => mergeLibraryResourceUpdates([resource]),
+          onProgress: (progress) => {
+              if (progress.stage === "saved" && progress.resources?.length) {
+                mergeLibraryResourceUpdates(progress.resources);
+              }
               updateProgress(progress);
               updateBackgroundJob(accountId, job.id, {
                 stage: progress.stage,
@@ -1408,8 +1384,7 @@ if (controller.signal.aborted) return;
           });
           importedCount = batch.imported;
           failedFiles.push(...batch.failures.map(({ item, error }) => `${item.name}: ${error.message || "could not be imported"}`));
-          startBackgroundPreparation(batch.resources);
-          await completeBackgroundJob(accountId, job.id, {
+              await completeBackgroundJob(accountId, job.id, {
             processedItems: selectedItems.length,
             processedBytes: selectedItems.reduce((sum, item) => sum + Number(item.file_size || 0), 0),
             checkpoint: { imported: batch.imported, duplicates: batch.duplicates, failed: batch.failed },
@@ -1465,7 +1440,11 @@ if (controller.signal.aborted) return;
             const blob = await response.blob();
             return { ...item, file: new File([blob], item.name, { type: "application/pdf", lastModified: Date.now() }) };
           },
+          onGlimpse: (resource) => mergeLibraryResourceUpdates([resource]),
           onProgress: (progress) => {
+            if (progress.stage === "saved" && progress.resources?.length) {
+              mergeLibraryResourceUpdates(progress.resources);
+            }
             updateProgress(progress);
             updateBackgroundJob(accountId, job.id, {
               stage: progress.stage,
@@ -1482,8 +1461,7 @@ if (controller.signal.aborted) return;
         });
         importedCount = batch.imported;
         failedFiles.push(...batch.failures.map(({ item, error }) => `${item.name}: ${error.message || "could not be imported"}`));
-        startBackgroundPreparation(batch.resources);
-
+  
         await completeBackgroundJob(accountId, job.id, {
           processedItems: importedCount,
           checkpoint: { imported: importedCount, failed: failedFiles.length },
@@ -1516,7 +1494,11 @@ if (controller.signal.aborted) return;
           ...item,
           file: await downloadDrivePdf(item, activeDriveToken, signal),
         }),
+        onGlimpse: (resource) => mergeLibraryResourceUpdates([resource]),
         onProgress: (progress) => {
+          if (progress.stage === "saved" && progress.resources?.length) {
+            mergeLibraryResourceUpdates(progress.resources);
+          }
           updateProgress(progress);
           updateBackgroundJob(accountId, job.id, {
             stage: progress.stage,
@@ -1538,7 +1520,9 @@ if (controller.signal.aborted) return;
           processedItems: checkpoint.processed || 0,
         }).catch(() => {}),
         onDuplicate: async ({ item }, duplicate) => {
-          await renameDuplicateResource(accountId, duplicate, item.name);
+          const renamed = await renameDuplicateResource(accountId, duplicate, item.name);
+          mergeLibraryResourceUpdates([renamed]);
+          return renamed;
         },
         buildResource: (item, contentHash, status) => ({
           ...buildImportedResource(item, contentHash, accountId, status, "google-drive"),
@@ -1548,7 +1532,6 @@ if (controller.signal.aborted) return;
 
       importedCount = batch.imported;
       failedFiles.push(...batch.failures.map(({ item, error }) => `${item.name}: ${error.message || "could not be imported"}`));
-      startBackgroundPreparation(batch.resources);
 
       await refresh();
 
@@ -1725,145 +1708,88 @@ if (controller.signal.aborted) return;
           </label>
         </div>
 
-        {hasResources && (
+        {hasResources && waitingToOrganizeCount > 0 && (
           <ResourceErrorBoundary message="Organization is temporarily unavailable. Your documents remain saved.">
-            <section className={`organizePanel ${organizing ? "organizePanelRunning" : ""}`} aria-label="Organize your library">
-              <div className="organizePanelTop">
-                <div className="organizePanelIdentity">
-                  <div className="organizePanelIcon" aria-hidden="true">
-                    <i className={organizing ? "fa-solid fa-arrows-rotate" : "fa-solid fa-wand-magic-sparkles"} />
-                  </div>
-                  <div className="organizePanelCopy">
-                    <span className="organizePanelEyebrow">
-                      {organizing ? "RXCT IS WORKING" : pausedOrganizeJob ? "ORGANIZATION PAUSED" : "SMART ORGANIZATION"}
-                    </span>
-                    <h3>
-                      {organizing
-                        ? "Putting your documents in the right place"
-                        : pausedOrganizeJob
-                          ? "Pick up where RxCT paused"
-                          : waitingToOrganizeCount > 0
-                            ? `${waitingToOrganizeCount} documents need a subject`
-                            : "Your library is in order"}
-                    </h3>
-                    <p>
-                      {organizing
-                        ? organizeStageLabel
-                        : preparationWaiting > 0
-                          ? `Preparing ${preparationWaiting} documents locally before organization can begin.`
-                          : pausedOrganizeJob
-                            ? "Your progress is saved on this device. Resume whenever you're ready."
-                            : waitingToOrganizeCount > 0
-                              ? "RxCT checks document content and course context, then places confident matches into your subject folders."
-                              : "New materials will appear here when they need organizing."}
-                    </p>
-                  </div>
-                </div>
-
-                {organizing ? (
-                  <button className="organizeButton" type="button" disabled>
-                    <i className="fa-solid fa-spinner fa-spin" /> Working…
-                  </button>
-                ) : preparationWaiting > 0 ? (
-                  <button className="organizeButton" type="button" disabled>
-                    <i className="fa-solid fa-circle-notch fa-spin" /> Preparing…
-                  </button>
-                ) : pausedOrganizeJob ? (
-                  <button className="organizeButton" type="button" onClick={() => runOrganization({ resumeJobId: pausedOrganizeJob.id })}>
-                    <i className="fa-solid fa-play" /> Resume
-                  </button>
-                ) : waitingToOrganizeCount > 0 ? (
-                  <button className="organizeButton" type="button" onClick={() => runOrganization()}>
-                    <i className="fa-solid fa-wand-magic-sparkles" /> Organize all · {waitingToOrganizeCount}
-                  </button>
-                ) : (
-                  <span className="organizeComplete"><i className="fa-solid fa-check" /> Up to date</span>
-                )}
-              </div>
-
-              {organizing && (
-                <div className="organizeProgressBlock" role="status" aria-live="polite">
-                  <div className="organizeProgressTrack" role="progressbar" aria-label="Documents organized" aria-valuemin={0} aria-valuemax={organizeProgress?.total || 100} aria-valuenow={organizeProgress?.completed || 0}>
-                    <span className={organizeProgress?.total ? "" : "organizeProgressIndeterminate"} style={organizeProgress?.total ? { width: `${organizeProgressPercent}%` } : undefined} />
-                  </div>
-                  <div className="organizeProgressMeta">
-                    <span>{organizeProgress?.waiting ? `${organizeProgress.waiting} waiting for preparation or retry` : organizeStageLabel}</span>
-                    <strong>{organizeProgress?.total ? `${organizeProgress.completed || 0} / ${organizeProgress.total}` : "Starting…"}</strong>
-                  </div>
-                </div>
-              )}
-
-              {preparationWaiting > 0 && !organizing && (
-                <div className="organizePreparation" role="status">
-                  <span className="organizePreparationDot" />
-                  Preparing documents in the background · {preparationWaiting} left
-                </div>
-              )}
-
-              {organizeSummary && (
-                <div className="organizeSummaryCard" role="status">
-                  <div>
-                    <strong>{organizeSummary.organized} organized</strong>
-                    <span>{organizeSummary.needYou} need your review{organizeSummary.waiting ? ` · ${organizeSummary.waiting} waiting` : ""}</span>
-                    {organizeSummary.busy && <small>RxCT has saved the remaining work and will retry when capacity is available.</small>}
-                    {organizeSummary.stats && <small>{organizeSummary.stats.escalated} escalated · {organizeSummary.stats.leftOver} left · {(organizeSummary.stats.elapsedMs / 1000).toFixed(1)}s</small>}
-                  </div>
-                  <div className="organizeSummaryActions">
-                    {organizeSummary.needYou > 0 && (
-                      <button type="button" onClick={() => {
-                        setPendingResources(organizeSummary.uncertain);
-                        setPendingCourseId(organizeSummary.uncertain[0]?.suggestedCourseId || "");
-                      }}>Review documents</button>
-                    )}
-                    {organizeSummary.waiting > 0 && (
-                      <button type="button" onClick={() => runOrganization()}>Keep going</button>
-                    )}
-                  </div>
-                </div>
-              )}
-            </section>
+            <div className="libraryOrganizeActionRow" aria-label="Organize your library">
+              <span>{waitingToOrganizeCount} {waitingToOrganizeCount === 1 ? "document" : "documents"} ready to organize</span>
+              <button
+                className="libraryOrganizeAction"
+                type="button"
+                onClick={() => runOrganization({ resumeJobId: pausedOrganizeJob?.id || null })}
+                disabled={organizing}
+              >
+                <i className={organizing ? "fa-solid fa-spinner fa-spin" : "fa-solid fa-wand-magic-sparkles"} />
+                {organizing ? "Organizing…" : pausedOrganizeJob ? "Resume organization" : "Organize library"}
+              </button>
+            </div>
           </ResourceErrorBoundary>
+        )}
+
+        {organizeSummary && (
+          <div className="libraryOrganizeSummary" role="status">
+            <strong>{organizeSummary.organized} organized</strong>
+            <span>{organizeSummary.needYou} need you</span>
+            {organizeSummary.needYou > 0 && (
+              <button type="button" onClick={() => {
+                setPendingResources(organizeSummary.uncertain);
+                setPendingCourseId(organizeSummary.uncertain[0]?.suggestedCourseId || "");
+              }}>Review documents</button>
+            )}
+          </div>
         )}
 
         <div ref={tabsRef} className={`${styles.libraryTabs} libraryTabsRoot`} role="tablist" aria-label="Library organization">
           {[
-            ["All", resources.length],
-            ["Organized", organizedResources.length],
-            ["Unorganized", unorganizedResources.length],
-            ["Past Questions", pastQuestionResources.length],
-            ["Coverage", null],
-          ].map(([tab, count]) => (
+            ...librarySectionOrder,
+            { key: "Coverage", label: "Coverage", count: null },
+          ].map(({ key: tab, label, count }) => (
             <button
               type="button"
               key={tab}
-              className={activeTab === tab ? styles.activeTab : ""}
+              className={effectiveActiveTab === tab ? styles.activeTab : ""}
               onClick={() => {
                 setActiveTab(tab);
                 setActiveCourseId(null);
               }}
               role="tab"
-              aria-selected={activeTab === tab}
+              aria-selected={effectiveActiveTab === tab}
             >
-              {tab === "All" ? "All documents" : tab}
+              {label}
               {count !== null && <span>{count}</span>}
             </button>
           ))}
         </div>
 
         {!hasResources ? (
-          <div className={styles.empty}>
-            <div className={styles.emptyIcon}><i className="fa-regular fa-folder-open" /></div>
-            <div><h3>Your library is empty</h3><p>Upload your first course materials to start building your study archive.</p></div>
-            <button className={styles.primaryAction} type="button" onClick={openUpload} disabled={uploading}><i className="fa-solid fa-cloud-arrow-up" /> Upload documents</button>
+          <div className="resourceEmptyPreview">
+            <div className="resourceEmptyPreviewSubjects">
+              <span className="resourceEmptyPreviewEyebrow">YOUR SUBJECTS</span>
+              <div className="resourceEmptyPreviewSubjectGrid" aria-hidden="true">
+                <div className="resourceEmptyPreviewSubject"><span className="resourceEmptyPreviewFolder" /><span>Anatomy</span><i /></div>
+                <div className="resourceEmptyPreviewSubject"><span className="resourceEmptyPreviewFolder" /><span>Pharmaceutics</span><i /></div>
+                <div className="resourceEmptyPreviewSubject"><span className="resourceEmptyPreviewFolder" /><span>Biochemistry</span><i /></div>
+              </div>
+            </div>
+            <div className="resourceEmptyPreviewDocument" aria-hidden="true">
+              <span className="resourceEmptyPreviewFileIcon"><i className="fa-regular fa-file-pdf" /></span>
+              <span className="resourceEmptyPreviewFileCopy"><strong>Lecture notes.pdf</strong><small>PDF document · 12 pages</small></span>
+              <span className="resourceEmptyPreviewFilePages">12 pages</span>
+            </div>
+            <div className="resourceEmptyPreviewFooter">
+              <div><h3>Your study materials, in one place.</h3><p>Upload your course documents and RxCT will help arrange them by subject.</p></div>
+              <button className={styles.primaryAction} type="button" onClick={openUpload} disabled={uploading}><i className="fa-solid fa-cloud-arrow-up" /> Upload documents</button>
+            </div>
           </div>
-        ) : <div className={`${styles.libraryContent} libraryContentRoot`}>
-          {activeTab === "Coverage" ? (
+        ) : (
+          <div className={`${styles.libraryContent} libraryContentRoot libraryOrganizeViewport`}>
+            <div className="libraryOrganizeContent" aria-busy={organizing} inert={organizing}>
+          {effectiveActiveTab === "Coverage" ? (
             <CourseCoverage
               courses={offeredCourses}
               resources={organizedResources}
               onOpen={openResource}
             />
-          ) : activeTab === "Organized" && activeSubject ? (
+          ) : effectiveActiveTab === "Organized" && activeSubject ? (
             <CourseFolder
               key={`${accountId}:${activeSubject.id}`}
               accountId={accountId}
@@ -1876,7 +1802,7 @@ if (controller.signal.aborted) return;
               onAssign={assignResource}
               onDelete={deleteResource}
             />
-          ) : activeTab === "Organized" ? (
+          ) : effectiveActiveTab === "Organized" ? (
             LIBRARY_SUBJECTS.length ? (
               <div className="resourceCourseGrid">
                 {LIBRARY_SUBJECTS.map((subject) => {
@@ -1895,7 +1821,7 @@ if (controller.signal.aborted) return;
             ) : (
               <div className={styles.empty}><div className={styles.emptyIcon}><i className="fa-regular fa-folder-open" /></div><div><h3>No subjects yet</h3><p>Upload documents and RxCT will organize them by subject.</p></div></div>
             )
-          ) : activeTab === "Unorganized" ? (
+          ) : effectiveActiveTab === "Unorganized" ? (
             <ResourceList
               resources={unorganizedResources}
               emptyTitle="Nothing needs organizing"
@@ -1904,11 +1830,11 @@ if (controller.signal.aborted) return;
               onAssign={assignResource}
               onDelete={deleteResource}
             />
-          ) : activeTab === "Past Questions" ? (
+          ) : effectiveActiveTab === "Practice questions" ? (
             <ResourceList
               resources={pastQuestionResources}
-              emptyTitle="No past questions yet"
-              emptyText="Past-question PDFs will appear here independently of course organization."
+              emptyTitle="No practice questions yet"
+              emptyText="Practice-question documents will appear here independently of course organization."
               onOpen={openResource}
               onAssign={assignResource}
               onDelete={deleteResource}
@@ -1923,7 +1849,23 @@ if (controller.signal.aborted) return;
               onDelete={deleteResource}
             />
           )}
-        </div>}
+            </div>
+            {organizing && (
+              <div className="libraryOrganizeOverlay" role="status" aria-live="polite">
+                <div className="libraryOrganizeOverlayCard">
+                  <span className="libraryOrganizeOverlayMark"><i className="fa-solid fa-wand-magic-sparkles" /></span>
+                  <h3>Organizing your library, this can take a moment</h3>
+                  <p>Your documents will stay right where they are.</p>
+                  <span className="libraryOrganizeEstimate">Estimated time · {organizeEstimateLabel}</span>
+                  <div className="libraryOrganizeProgress" role="progressbar" aria-label="Library organization progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={visibleProgressPercent}>
+                    <span style={{ width: `${visibleProgressPercent}%` }} />
+                  </div>
+                  <span className="libraryOrganizeProgressText">{organizeProgress?.completed || 0} of {organizeProgress?.total || organizeCandidates.length} documents checked</span>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </section>
 
       {hasResources && <div className={styles.libraryFooterActions}>
@@ -2602,7 +2544,7 @@ function ResourceCard({ resource, onOpen, onAssign, onDelete }) {
       </span>
       <div className={styles.cardBody}>
         <div className={styles.cardTop}>
-          <span className={styles.fileType}>{String(resource.name || "").split(".").pop()?.toUpperCase()} · {resource.pageCount || "?"} pages</span>
+          <span className={styles.fileType}>{String(resource.name || "").split(".").pop()?.toUpperCase()} · {resource.glimpse?.pageCount ?? resource.pageCount ?? "?"} pages{resource.glimpse?.pageCountEstimate ? " (est.)" : ""}</span>
           <span className={styles.cardUpdated}>
             <i className={`fa-solid ${hasDriveSource || resource.cloudItemId ? "fa-cloud" : "fa-hard-drive"}`} />
             {hasDriveSource ? "Google Drive" : resource.cloudItemId ? "Cloud saved" : "Local only"}
@@ -2611,7 +2553,7 @@ function ResourceCard({ resource, onOpen, onAssign, onDelete }) {
         <h4>{resource.name}</h4>
         <p>
           {resource.documentType === "past-question"
-            ? <><i className="fa-solid fa-clipboard-question" /> Past Questions{currentSubject ? ` · ${currentSubject.name}` : ""}</>
+            ? <><i className="fa-solid fa-clipboard-question" /> Practice questions{currentSubject ? ` · ${currentSubject.name}` : ""}</>
             : currentSubject
               ? <><i className="fa-solid fa-layer-group" /> {currentSubject.name}</>
               : "Needs a subject assignment"}

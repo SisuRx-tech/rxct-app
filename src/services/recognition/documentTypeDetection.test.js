@@ -2,6 +2,25 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { detectDocumentType } from "./documentTypeDetection.js";
 
+
+test("uses exam timing and section headings as supporting question-paper evidence", () => {
+  const result = detectDocumentType({
+    filename: "PCH 201 assessment.pdf",
+    text: [
+      "UNIVERSITY EXAMINATION",
+      "TIME ALLOWED: 2 HOURS",
+      "SECTION A",
+      "Answer all questions.",
+      "1. Explain the principles of acid-base chemistry.",
+      "2. Describe the preparation of aromatic compounds.",
+      "3. Compare electrophilic and nucleophilic substitution.",
+      "4. State the factors affecting reaction rates.",
+    ].join("\n"),
+  });
+  assert.equal(result.type, "past-question");
+  assert.equal(result.evidence.examStructure, true);
+});
+
 test("detects MCQ-heavy past questions from substantive coverage", () => {
   const result = detectDocumentType({
     filename: "PCG 201 past questions.pdf",
