@@ -107,7 +107,7 @@ export async function runLibraryPass2({
         const promoted = placement({
           ...resource,
           documentType,
-          preparedIntelligence: { ...(resource.preparedIntelligence || {}), textSample: text },
+          ...(isVisual ? { preparedIntelligence: { ...(resource.preparedIntelligence || {}), textSample: text } } : {}),
         }, recognition, resolution);
         if (promoted) {
           await saveResource(promoted);
