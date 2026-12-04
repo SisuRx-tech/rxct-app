@@ -515,9 +515,11 @@ function Resources() {
       .filter((item) =>
         !getResourceSubject(item) &&
         item.assignmentStatus !== "skipped" &&
-        item.needsUserReview === true ||
-        (["awaiting-classification", "recognition-uncertain", "recognition-failed", "needs-assignment"].includes(item.recognitionStatus) &&
-          !(item.suggestions || []).some((suggestion) => Number(suggestion.evidenceScore ?? suggestion.score) >= 0.2)),
+        (
+          item.needsUserReview === true ||
+          (["awaiting-classification", "recognition-uncertain", "recognition-failed", "needs-assignment"].includes(item.recognitionStatus) &&
+            !(item.suggestions || []).some((suggestion) => Number(suggestion.evidenceScore ?? suggestion.score) >= 0.2))
+        ),
       )
       .map((resource) => ({
         resource,
