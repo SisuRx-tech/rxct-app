@@ -546,7 +546,7 @@ function Resources() {
     } catch {
       // Offline access is expected; local resources are already visible.
     }
-    setResources(items.filter(isLibraryVisibleResource));
+    if (!organizeAbortController.current) setResources(items.filter(isLibraryVisibleResource));
   }, [accountId, currentCurriculumIds]);
 
 
@@ -1361,11 +1361,7 @@ if (controller.signal.aborted) return;
           onGlimpse: (resource) => mergeLibraryResourceUpdates([resource]),
           onProgress: (progress) => {
               if (progress.stage === "saved" && progress.resources?.length) {
-                const saved = progress.resources.filter(isLibraryVisibleResource);
-                setResources((current) => [
-                  ...saved,
-                  ...current.filter((resource) => !saved.some((item) => item.id === resource.id)),
-                ]);
+                mergeLibraryResourceUpdates(progress.resources);
               }
               updateProgress(progress);
               updateBackgroundJob(accountId, job.id, {
@@ -1523,7 +1519,7 @@ if (controller.signal.aborted) return;
         }).catch(() => {}),
         onDuplicate: async ({ item }, duplicate) => {
           const renamed = await renameDuplicateResource(accountId, duplicate, item.name);
-          setResources((current) => current.map((resource) => resource.id === renamed.id ? renamed : resource));
+          mergeLibraryResourceUpdates([renamed]);
           return renamed;
         },
         buildResource: (item, contentHash, status) => ({
