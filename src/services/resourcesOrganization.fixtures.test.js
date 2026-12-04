@@ -42,11 +42,15 @@ const fixtures = [
   { name: "PHY 101 Mechanics Laboratory Report.pdf", subject: null, text: "PHYSICS LABORATORY REPORT\nMeasurement of acceleration due to gravity, pendulum oscillation, Newton's laws, friction, uncertainty analysis and experimental apparatus." },
 ];
 
-function classify(fixture) {
+function classify(fixture, selectedProfile = profile) {
   return recognizeSubject({
     filename: fixture.name,
     text: fixture.text,
-  }, profile);
+  }, selectedProfile);
+}
+
+function canPlace(result) {
+  return Boolean(result.best && result.highConfidence && canSilentlyPlace(result.confidence));
 }
 
 test("contains at least 30 realistic filename and first-page fixtures", () => {
@@ -64,20 +68,26 @@ test("practice-question fixtures are detected from text, not only visual evidenc
   }
 });
 
+
+test("topic-only slides can be placed from several distinct topics without a subject heading or filename match", () => {
+  const fixture = fixtures.find((item) => item.name === "Week 04 - Lecture Slides.pdf");
+  const result = classify(fixture);
+  assert.equal(result.best?.subjectId, "pharmaceutics");
+  assert.equal(result.highConfidence, true);
+  assert.ok(canPlace(result), `topic-only evidence confidence was ${result.confidence}`);
+});
+
 test("calibrates silent placement against mixed and non-pharmaceutical fixtures", () => {
   const classifiable = fixtures.filter((fixture) => fixture.subject);
   const ambiguous = fixtures.filter((fixture) => !fixture.subject);
   const outcomes = classifiable.map((fixture) => ({ fixture, result: classify(fixture) }));
   const wrongPlacements = outcomes.filter(({ fixture, result }) =>
-    canSilentlyPlace(result.confidence) && result.best?.subjectId !== fixture.subject,
+    canPlace(result) && result.best?.subjectId !== fixture.subject,
   );
   const correctPlacements = outcomes.filter(({ fixture, result }) =>
-    canSilentlyPlace(result.confidence) && result.best?.subjectId === fixture.subject,
+    canPlace(result) && result.best?.subjectId === fixture.subject,
   );
-  const falsePlacements = ambiguous.filter((fixture) => {
-    const result = classify(fixture);
-    return canSilentlyPlace(result.confidence) && result.best;
-  });
+  const falsePlacements = ambiguous.filter((fixture) => canPlace(classify(fixture)));
 
   assert.equal(wrongPlacements.length, 0, "wrong placements must be avoided, even if that leaves documents unorganized");
   assert.equal(falsePlacements.length, 0, "mixed and non-pharmaceutical files must not be silently placed");
@@ -95,13 +105,13 @@ test("simulates 100 different libraries and targets at least 90 perfectly safe l
     );
     const results = documents.map((fixture) => ({ fixture, result: classify(fixture) }));
     const correct = results.filter(({ fixture, result }) =>
-      canSilentlyPlace(result.confidence) && result.best?.subjectId === fixture.subject,
+      canPlace(result) && result.best?.subjectId === fixture.subject,
     ).length;
     const wrong = results.filter(({ fixture, result }) =>
-      canSilentlyPlace(result.confidence) && result.best?.subjectId !== fixture.subject,
+      canPlace(result) && result.best?.subjectId !== fixture.subject,
     ).length;
     const unrelated = classify(ambiguous[libraryIndex % ambiguous.length]);
-    const safeUnrelated = !canSilentlyPlace(unrelated.confidence) || !unrelated.best;
+    const safeUnrelated = !canPlace(unrelated);
     libraryOutcomes.push(wrong === 0 && correct >= 9 && safeUnrelated);
   }
 
