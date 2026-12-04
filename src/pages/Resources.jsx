@@ -15,6 +15,7 @@ import {
 import { importDocuments } from "../services/documentImport";
 import { prepareLibraryDocuments } from "../services/libraryPreparation";
 import { organizeLibrary } from "../services/libraryOrganizer";
+import { getLibrarySectionOrder } from "../services/librarySections.js";
 import { startImportTrace, logImportEvent, logImportFailure, endImportTrace, setImportDiagnosticDeliveryEnabled } from "../services/importDiagnostics";
 import { MAX_IMPORT_FILES } from "../services/importLimits";
 import {
@@ -231,6 +232,7 @@ function Resources() {
   const fileInput = useRef(null);
   const [resources, setResources] = useState([]);
   const [activeTab, setActiveTab] = useState("All");
+  const initialLibraryTabSet = useRef(false);
   const tabsRef = useRef(null);
   const [activeCourseId, setActiveCourseId] = useState(null);
   const [query, setQuery] = useState("");
@@ -741,6 +743,18 @@ function Resources() {
             : "Organizing your documents";
   const hasResources = resources.length > 0;
   const pastQuestionResources = filteredResources.filter((item) => item.documentType === "past-question");
+  const librarySectionOrder = getLibrarySectionOrder(filteredResources);
+
+  useEffect(() => {
+    if (!initialLibraryTabSet.current && resources.length) {
+      setActiveTab(librarySectionOrder[0]?.key || "All");
+      initialLibraryTabSet.current = true;
+      return;
+    }
+    if (activeTab !== "Coverage" && !librarySectionOrder.some((section) => section.key === activeTab)) {
+      setActiveTab(librarySectionOrder[0]?.key || "All");
+    }
+  }, [activeTab, librarySectionOrder, resources.length]);
   const activeSubject = LIBRARY_SUBJECTS.find((subject) => subject.id === activeCourseId);
   const courseResources = activeSubject
     ? organizedResources.filter((item) => getResourceSubject(item)?.id === activeSubject.id)
@@ -1827,12 +1841,9 @@ if (controller.signal.aborted) return;
 
         <div ref={tabsRef} className={`${styles.libraryTabs} libraryTabsRoot`} role="tablist" aria-label="Library organization">
           {[
-            ["All", resources.length],
-            ["Organized", organizedResources.length],
-            ["Unorganized", unorganizedResources.length],
-            ["Past Questions", pastQuestionResources.length],
-            ["Coverage", null],
-          ].map(([tab, count]) => (
+            ...librarySectionOrder,
+            { key: "Coverage", label: "Coverage", count: null },
+          ].map(({ key: tab, label, count }) => (
             <button
               type="button"
               key={tab}
@@ -1844,7 +1855,7 @@ if (controller.signal.aborted) return;
               role="tab"
               aria-selected={activeTab === tab}
             >
-              {tab === "All" ? "All documents" : tab}
+              {label}
               {count !== null && <span>{count}</span>}
             </button>
           ))}
@@ -1904,11 +1915,11 @@ if (controller.signal.aborted) return;
               onAssign={assignResource}
               onDelete={deleteResource}
             />
-          ) : activeTab === "Past Questions" ? (
+          ) : activeTab === "Practice questions" ? (
             <ResourceList
               resources={pastQuestionResources}
-              emptyTitle="No past questions yet"
-              emptyText="Past-question PDFs will appear here independently of course organization."
+              emptyTitle="No practice questions yet"
+              emptyText="Practice-question documents will appear here independently of course organization."
               onOpen={openResource}
               onAssign={assignResource}
               onDelete={deleteResource}
