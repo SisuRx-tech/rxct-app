@@ -13,11 +13,9 @@ import {
   saveResource,
 } from "../services/resourceLibrary";
 import { importDocuments } from "../services/documentImport";
-import { prepareLibraryDocuments } from "../services/libraryPreparation";
 import { organizeLibrary } from "../services/libraryOrganizer";
 import { getLibrarySectionOrder } from "../services/librarySections.js";
 import { startImportTrace, logImportEvent, logImportFailure, endImportTrace, setImportDiagnosticDeliveryEnabled } from "../services/importDiagnostics";
-import { MAX_IMPORT_FILES } from "../services/importLimits";
 import {
   getDocumentMimeType,
   isSupportedDocumentFile,
@@ -82,14 +80,14 @@ function progressLabel(progress, mode = "import") {
     : `Saving documents · ${count} complete`;
   if (stage === "scanning") return progress.message || "Scanning Drive folder…";
   if (stage === "connecting") return "Connecting to Google Drive…";
-  if (stage === "visual-preparing") return `Preparing visual pages · ${count}`;
+  if (stage === "visual-preparing") return `Reading document pages · ${count}`;
   if (stage === "visual-analysis") return `Reading document pages · ${count}`;
-  if (stage === "ocr" || stage === "ocr-loading") return "Preparing document…";
+  if (stage === "ocr" || stage === "ocr-loading") return "Reading document…";
   if (stage === "resolving") return "Checking the shared library link…";
   if (stage === "manifest") return "Reading the shared library list…";
   if (stage === "complete") return "Transfer complete.";
   if (stage === "file") return name ? `Processing: ${name}` : progress.message || "Processing document…";
-  return progress.message || (mode === "export" ? "Preparing export…" : "Preparing import…");
+  return progress.message || (mode === "export" ? "Building export…" : "Loading import…");
 }
 
 function formatBytes(bytes) {
@@ -251,7 +249,6 @@ function Resources() {
   const pausedOrganizeJobIdRef = useRef(null);
   const wakeLockRef = useRef(null);
   const [consentOpen, setConsentOpen] = useState(false);
-  const [preparationWaiting, setPreparationWaiting] = useState(0);
   const [pendingResources, setPendingResources] = useState([]);
   const [pendingCourseId, setPendingCourseId] = useState("");
   const [assigningCourse, setAssigningCourse] = useState(false);
@@ -339,24 +336,7 @@ function Resources() {
     setToast({ type, message, id: Date.now() });
   }, []);
 
-  const startBackgroundPreparation = useCallback((items) => {
-    if (!accountId || !items?.length) return;
-    setPreparationWaiting((current) => current + items.length);
-    void prepareLibraryDocuments({
-      accountId,
-      resourceIds: items.map((item) => item.id),
-    }).then(async () => {
-      const updated = await getResources(accountId);
-      setResources(updated.filter(isLibraryVisibleResource));
-      setPreparationWaiting(updated.filter((resource) =>
-        !getResourceSubject(resource) &&
-        resource.assignmentStatus !== "skipped" &&
-        !resource.preparedIntelligence,
-      ).length);
-    }).catch((error) => {
-      console.warn("Local document preparation will resume from the saved library.", error);
-    });
-  }, [accountId]);
+
 
   const runOrganization = useCallback(async ({ resumeJobId = null, skipVisual = false } = {}) => {
     if (!accountId || organizing) return;
@@ -498,39 +478,6 @@ function Resources() {
     const placedLocalItems = applyCurriculumPlacement(currentLocalItems);
     let items = placedLocalItems;
     setResources(items.filter(isLibraryVisibleResource));
-
-    // Resume local-only preparation from IndexedDB checkpoints after an app
-    // close. This does not classify documents or contact Gemini.
-    const preparationJobs = activeJobs.filter((job) => job.type === "document-preparation" && job.status === "running");
-    const preparationJob = preparationJobs[0] || null;
-    const unpreparedIds = currentLocalItems
-      .filter((item) => !getResourceSubject(item) && item.assignmentStatus !== "skipped" && !item.preparedIntelligence)
-      .map((item) => item.id);
-    if (preparationJob || unpreparedIds.length) {
-      const resourceIds = [...new Set([
-        ...preparationJobs.flatMap((job) => job.checkpoint?.resourceIds || []),
-        ...unpreparedIds,
-      ])];
-      void prepareLibraryDocuments({
-        accountId,
-        resourceIds,
-        jobId: preparationJob?.id || null,
-      }).then(async () => {
-        await Promise.all(preparationJobs.slice(1).map((job) =>
-          completeBackgroundJob(accountId, job.id, { checkpoint: { ...job.checkpoint, consolidatedInto: preparationJob?.id || null } }),
-        ));
-        const preparedItems = await getResources(accountId);
-        setResources(preparedItems.filter(isLibraryVisibleResource));
-        setPreparationWaiting(preparedItems.filter((resource) =>
-          !getResourceSubject(resource) &&
-          resource.assignmentStatus !== "skipped" &&
-          !resource.preparedIntelligence,
-        ).length);
-      }).catch((error) => {
-        console.warn("Background document preparation will resume later.", error);
-      });
-      setPreparationWaiting(unpreparedIds.length);
-    }
 
     const organizeJob = activeJobs.find((job) => job.type === "organize" && ["running", "paused"].includes(job.status));
     if (organizeJob) {
@@ -731,17 +678,6 @@ function Resources() {
   const organizeProgressPercent = organizeProgress?.total
     ? Math.min(100, Math.round(((Number(organizeProgress.completed) || 0) / Number(organizeProgress.total)) * 100))
     : 0;
-  const organizeStageLabel = organizeProgress?.stage === "queued"
-    ? "Waiting for shared processing capacity"
-    : organizeProgress?.stage === "pass-2"
-      ? "Checking uncertain course matches"
-      : organizeProgress?.stage === "visual-analysis"
-        ? "Reading document pages"
-        : organizeProgress?.stage === "visual-preparing"
-          ? "Preparing visual pages"
-          : organizeProgress?.stage === "organizing-local"
-            ? "Matching document content to courses"
-            : "Organizing your documents";
   const hasResources = resources.length > 0;
   const organizeCandidates = resources.filter((item) => !getResourceSubject(item) && item.assignmentStatus !== "skipped");
   const organizeRemaining = Math.max(0, (Number(organizeProgress?.total) || organizeCandidates.length) - (Number(organizeProgress?.completed) || 0));
@@ -780,14 +716,6 @@ function Resources() {
     const previousDiagnosticDelivery = setImportDiagnosticDeliveryEnabled(false);
     const importId = startImportTrace({ selectedCount: files.length, totalBytes: files.reduce((sum, file) => sum + file.size, 0), source: "file-picker" });
     logImportEvent("file-picker.selection", { importId, files: files.map((file) => ({ name: String(file.name || "").slice(0, 120), sizeBytes: file.size, mimeType: file.type || "unknown" })) });
-
-    if (files.length > MAX_IMPORT_FILES) {
-      logImportEvent("file-picker.rejected", { importId, reason: "batch-limit", selectedCount: files.length, limit: MAX_IMPORT_FILES }, "warn");
-      endImportTrace({ importId, outcome: "rejected" });
-      setImportDiagnosticDeliveryEnabled(previousDiagnosticDelivery);
-      notify("error", `You selected ${files.length} documents. RxCT allows a maximum of ${MAX_IMPORT_FILES} per import; nothing was imported.`);
-      return;
-    }
 
     const validFiles = files.filter(isSupportedDocumentFile);
     const unsupported = files.length - validFiles.length;
@@ -829,7 +757,7 @@ function Resources() {
         completed: 0,
         total: validFiles.length,
         activeFiles: [],
-        message: "Preparing documents for your library…",
+        message: "Checking selected documents…",
       });
 
       const batch = await importDocuments({
@@ -875,12 +803,11 @@ function Resources() {
 
       logImportEvent("ui.importDocuments.returned", { importId, stored: batch.stored, imported: batch.imported, duplicates: batch.duplicates, failed: batch.failed });
       // Upload is deliberately local-only. Publish the saved originals as
-      // Unorganized immediately; preparation starts quietly after persistence.
+      // Save unorganized records immediately; glimpses finish independently.
       setResources((current) => [
         ...batch.resources.filter(isLibraryVisibleResource),
         ...current.filter((resource) => !batch.resources.some((saved) => saved.id === resource.id)),
       ]);
-      startBackgroundPreparation(batch.resources);
 
       const summary = [
         `${batch.stored ?? batch.imported} stored`,
@@ -1366,7 +1293,7 @@ if (controller.signal.aborted) return;
     const controller = new AbortController();
     importController.current = controller;
     setBusyImport(true);
-    setImportFeedback({ type: "progress", message: "Preparing import…" });
+    setImportFeedback({ type: "progress", message: "Loading import…" });
 
     const selectedItems = importPayload.items.filter((item) =>
       importSelection.includes(item.id),
@@ -1429,8 +1356,7 @@ if (controller.signal.aborted) return;
           });
           importedCount = batch.imported;
           failedFiles.push(...batch.failures.map(({ item, error }) => `${item.name}: ${error.message || "could not be imported"}`));
-          startBackgroundPreparation(batch.resources);
-          await completeBackgroundJob(accountId, job.id, {
+              await completeBackgroundJob(accountId, job.id, {
             processedItems: selectedItems.length,
             processedBytes: selectedItems.reduce((sum, item) => sum + Number(item.file_size || 0), 0),
             checkpoint: { imported: batch.imported, duplicates: batch.duplicates, failed: batch.failed },
@@ -1503,8 +1429,7 @@ if (controller.signal.aborted) return;
         });
         importedCount = batch.imported;
         failedFiles.push(...batch.failures.map(({ item, error }) => `${item.name}: ${error.message || "could not be imported"}`));
-        startBackgroundPreparation(batch.resources);
-
+  
         await completeBackgroundJob(accountId, job.id, {
           processedItems: importedCount,
           checkpoint: { imported: importedCount, failed: failedFiles.length },
@@ -1569,7 +1494,6 @@ if (controller.signal.aborted) return;
 
       importedCount = batch.imported;
       failedFiles.push(...batch.failures.map(({ item, error }) => `${item.name}: ${error.message || "could not be imported"}`));
-      startBackgroundPreparation(batch.resources);
 
       await refresh();
 
