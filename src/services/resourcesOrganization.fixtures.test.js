@@ -30,6 +30,9 @@ const fixtures = [
   { name: "BTG 401 - Recombinant DNA and PCR.pdf", subject: "pharmaceutical-biotechnology", text: "PHARMACEUTICAL BIOTECHNOLOGY\nRecombinant DNA, PCR, monoclonal antibodies, gene therapy, recombinant insulin, pharmacogenetics, pharmacogenomics and vaccine production." },
   { name: "PSM 402 - Research Methods and Biostatistics.pdf", subject: "research-statistics", text: "RESEARCH AND BIOSTATISTICS\nStudy design, sampling, hypothesis testing, ANOVA, regression, correlation, research methodology, statistical analysis and dissertation methods." },
   { name: "Week 04 - Lecture Slides.pdf", subject: "pharmaceutics", text: "This session introduces pharmaceutics through the design of dosage forms. Formulation studies compare wet granulation, tablet compression, capsule filling, powder flow, rheology, emulsions and dissolution testing." },
+  { name: "Week 06 - Class Slides.pptx", subject: "anatomy", text: "This lecture introduces anatomy through regional study of the human body. It compares body planes, thoracic wall, abdominal regions, musculoskeletal structures, skeletal landmarks, organ systems and anatomical relationships." },
+  { name: "Week 07 - Lecture Notes.pdf", subject: "physiology", text: "This session introduces physiology through homeostasis. It explains the cardiac cycle, blood pressure regulation, renal function, respiratory mechanics, endocrine feedback and skeletal muscle contraction." },
+  { name: "Week 08 - Lecture Slides.pptx", subject: "pharmaceutical-microbiology", text: "This lecture introduces microbiology through bacterial cell structure, bacterial spores, culture media, microbial enumeration, fungi, viruses, microbial contamination and sterilization." },
   { name: "PCH 201 Past Questions - Organic Chemistry.pdf", subject: "pharmaceutical-chemistry", question: true, text: "PHARMACEUTICAL CHEMISTRY\nTIME ALLOWED: 2 HOURS\nSECTION A\nAnswer all questions.\n1. Explain aromaticity and the substitution reactions of benzene.\n2. Discuss stereochemistry in drug molecules.\n3. Describe the synthesis of heterocyclic compounds.\n4. Explain structure activity relationships." },
   { name: "PCT 201 Examination Questions - Dosage Forms.pdf", subject: "pharmaceutics", question: true, text: "PHARMACEUTICS\nTIME ALLOWED: 90 MINUTES\nSECTION B\nAnswer any four questions.\n1. Describe wet granulation and tablet compression.\n2. Compare emulsions and suspensions.\n3. Explain capsule filling and quality control.\n4. Discuss dosage form selection." },
   { name: "PHM 201 Microbiology Past Questions.pdf", subject: "pharmaceutical-microbiology", question: true, text: "PHARMACEUTICAL MICROBIOLOGY\nDURATION: 2 HOURS\nSECTION A\nAttempt all questions.\n1. Describe bacterial spores and their resistance.\n2. Explain microbial enumeration.\n3. Compare sterilization methods.\n4. Discuss microbial contamination control." },
@@ -75,6 +78,32 @@ test("topic-only slides can be placed from several distinct topics without a sub
   assert.equal(result.best?.subjectId, "pharmaceutics");
   assert.equal(result.highConfidence, true);
   assert.ok(canPlace(result), `topic-only evidence confidence was ${result.confidence}`);
+});
+
+
+test("selects the highest silent-placement threshold that meets the measured safety and coverage targets", () => {
+  const classifiable = fixtures.filter((fixture) => fixture.subject);
+  const ambiguous = fixtures.filter((fixture) => !fixture.subject);
+  const measurements = [70, 75, 80, 85, 90].map((threshold) => {
+    const outcomes = classifiable.map((fixture) => ({ fixture, result: classify(fixture) }));
+    const correct = outcomes.filter(({ fixture, result }) =>
+      result.best && result.highConfidence && result.confidence >= threshold && result.best.subjectId === fixture.subject,
+    ).length;
+    const wrong = outcomes.filter(({ fixture, result }) =>
+      result.best && result.highConfidence && result.confidence >= threshold && result.best.subjectId !== fixture.subject,
+    ).length;
+    const falsePlacements = ambiguous.filter((fixture) => {
+      const result = classify(fixture);
+      return result.best && result.highConfidence && result.confidence >= threshold;
+    }).length;
+    return { threshold, correct, wrong, falsePlacements, coverage: correct / classifiable.length };
+  });
+  const safeThresholds = measurements.filter((measurement) =>
+    measurement.wrong === 0 && measurement.falsePlacements === 0 && measurement.coverage >= 0.9,
+  );
+  const selected = safeThresholds.sort((left, right) => right.threshold - left.threshold)[0];
+  assert.ok(selected, `No threshold met the measured safety and coverage targets: ${JSON.stringify(measurements)}`);
+  assert.equal(SILENT_PLACEMENT_THRESHOLD, selected.threshold, `Threshold calibration: ${JSON.stringify(measurements)}`);
 });
 
 test("calibrates silent placement against mixed and non-pharmaceutical fixtures", () => {
