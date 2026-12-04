@@ -1,5 +1,6 @@
-export const ORGANIZE_MAX_MS = 90_000;
-export const LAST_REQUEST_START_MS = 75_000;
+export const ORGANIZE_TARGET_MS = 180_000;
+export const ORGANIZE_MAX_MS = Number.POSITIVE_INFINITY;
+export const LAST_REQUEST_START_MS = Number.POSITIVE_INFINITY;
 import { SILENT_PLACEMENT_THRESHOLD } from "../../supabase/functions/_shared/documentClassificationCache.js";
 export { SILENT_PLACEMENT_THRESHOLD };
 export const ORGANIZE_PROGRESS_INTERVAL_MS = 250;
