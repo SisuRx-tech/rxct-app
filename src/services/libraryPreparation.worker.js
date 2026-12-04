@@ -37,7 +37,7 @@ async function readPdfGlimpse(bytes) {
         page.cleanup?.();
       }
     }
-    const text = snippets.join("\n").replace(/\\s+/g, " ").trim().slice(0, 1_500);
+    const text = snippets.join("\n").replace(/\s+/g, " ").trim().slice(0, 1_500);
     return {
       kind: text.length >= 180 ? "text" : "scanned",
       text,
