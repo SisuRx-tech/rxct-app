@@ -84,6 +84,7 @@ function classifyPrepared(resource, profile, visualEvidence = null) {
       subjectId: item.subjectId,
       subject: item.name,
       score: item.score,
+      evidenceScore: item.evidenceScore ?? item.score,
       suggestionStrength: item.score >= 0.62 ? "strong" : "moderate",
     })),
     visualEvidence: visualEvidence || null,
