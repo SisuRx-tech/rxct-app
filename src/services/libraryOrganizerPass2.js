@@ -8,24 +8,10 @@ import { RXCT_SUBJECTS } from "../data/rxctSubjects.js";
 import { rankPass2Candidates, SILENT_PLACEMENT_THRESHOLD, ORGANIZE_GEMINI_CHUNK_SIZE, ORGANIZE_PASS2_GEMINI_PAGES, ORGANIZATION_CLASSIFIER_VERSION } from "./organizeRunPolicy.js";
 import { logImportFailure } from "./importDiagnostics";
 import { detectDocumentType } from "./recognition/documentTypeDetection.js";
+import { isConfirmedNonPharmaceutical } from "./documentDomainPolicy.js";
 
 function pageSample(pageCount) {
   return pickSamplePages(pageCount, 12, 3);
-}
-
-function isConfirmedNonPharmaceutical(evidence = {}) {
-  const titles = Array.isArray(evidence.titles) ? evidence.titles.filter(Boolean) : [];
-  const topics = Array.isArray(evidence.topics) ? evidence.topics.filter(Boolean) : [];
-  const courseCodes = Array.isArray(evidence.courseCodes) ? evidence.courseCodes.filter(Boolean) : [];
-  const subjectCandidates = Array.isArray(evidence.subjectCandidates) ? evidence.subjectCandidates.filter(Boolean) : [];
-  const literalEvidence = String(evidence.evidence || "").trim();
-  return String(evidence.documentType || "").toLowerCase() === "other" &&
-    Number(evidence.confidence) >= 99 &&
-    titles.length > 0 &&
-    topics.length > 0 &&
-    literalEvidence.length >= 30 &&
-    courseCodes.length === 0 &&
-    subjectCandidates.length === 0;
 }
 
 function placement(resource, recognition, resolution) {
@@ -147,6 +133,7 @@ export async function runLibraryPass2({
           ...resource,
           subjectId: null,
           subject: null,
+          documentType: "other",
           assignmentStatus: "skipped",
           recognitionStatus: "not-pharmaceutical",
           organizationStatus: "not-pharmaceutical",
@@ -328,6 +315,7 @@ export async function runLibraryPass2({
         visualEvidence: result.evidence || {},
         subjectId: null,
         subject: null,
+        documentType: "other",
         assignmentStatus: "skipped",
         recognitionStatus: "not-pharmaceutical",
         organizationStatus: "not-pharmaceutical",
