@@ -59,6 +59,13 @@ function scoreSubject(subject, document) {
   const titleInFilename = titlePhrases.some((phrase) => includesPhrase(filename, phrase));
   const titleInFrontMatter = titlePhrases.some((phrase) => includesPhrase(firstLines, phrase));
   const titleInText = titlePhrases.some((phrase) => includesPhrase(text, phrase));
+  // A unique OAU course code in the filename or opening metadata is a strong
+  // primary anchor. Ignore codes shared by multiple subjects (e.g. ANA 203).
+  const openingIdentity = `${filename} ${firstLines}`;
+  const courseCodeMatch = (subject.courseCodes || []).some((code) =>
+    RXCT_SUBJECTS.filter((candidate) => (candidate.courseCodes || []).includes(code)).length === 1 &&
+    includesPhrase(openingIdentity, code),
+  );
 
   const topicPhrases = subject.curriculumTopics || subject.keywords;
   const matchedPhrases = topicPhrases.filter((phrase) => includesPhrase(text, phrase));
@@ -71,7 +78,8 @@ function scoreSubject(subject, document) {
   // subject. Later headings are useful corroboration, but may describe a
   // different chapter or a cross-disciplinary section inside the same file.
   let score = 0;
-  if (titleInEarlyHeading) score += 0.66;
+  if (courseCodeMatch) score += 0.68;
+  else if (titleInEarlyHeading) score += 0.66;
   else if (titleInFrontMatter) score += 0.59;
   else if (titleInFilename) score += 0.26;
   else if (titleInLaterHeading) score += 0.20;
@@ -82,7 +90,7 @@ function scoreSubject(subject, document) {
   score += Math.min(0.08, matchedLaterHeadings.length * 0.02);
   score += Math.min(0.06, matchedFilenameTerms.length * 0.02);
 
-  const earlyAnchor = titleInEarlyHeading || titleInFrontMatter || titleInFilename;
+  const earlyAnchor = courseCodeMatch || titleInEarlyHeading || titleInFrontMatter || titleInFilename;
   const sufficientlyDistinctive = matchedPhrases.length >= 3 && matchedDistinctive.length >= 5;
   if (!earlyAnchor && !sufficientlyDistinctive) score *= 0.62;
 
@@ -100,6 +108,7 @@ function scoreSubject(subject, document) {
       matchedTopics: matchedPhrases.slice(0, 12),
       matchedHeadings: [...matchedEarlyHeadings, ...matchedLaterHeadings].slice(0, 8),
       primaryTitleMatch: titleInEarlyHeading || titleInFrontMatter || titleInFilename,
+      courseCodeMatch,
       laterSectionTitleMatch: titleInLaterHeading,
     },
   };
@@ -220,7 +229,9 @@ export function recognizeSubject(document, profile = {}) {
     ? best.evidenceScore - second.evidenceScore
     : best?.evidenceScore || 0;
   const clearExternalSubject = Boolean(best?.evidence?.externalSubjectCandidate && (best.evidence.headingMatch || best.evidence.filenameMatch));
-  const hasExplicitAnchor = Boolean(best?.evidence?.headingMatch || best?.evidence?.filenameMatch);
+  const hasExplicitAnchor = Boolean(
+    best?.evidence?.primaryTitleMatch || best?.evidence?.filenameMatch || best?.evidence?.courseCodeMatch,
+  );
   const highConfidence = Boolean(
     best && best.evidenceScore >= 0.58 &&
     (hasExplicitAnchor || evidenceGap >= 0.09 || clearExternalSubject) &&

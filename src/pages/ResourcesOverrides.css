@@ -2150,3 +2150,39 @@
     max-height: 390px;
   }
 }
+
+
+/* Keep document browsing compact while leaving the search and section tabs
+   available above the list. Native scroll chaining hands gestures back to the
+   page when the list reaches either edge. */
+.resourceListViewport {
+  height: clamp(280px, 54dvh, 390px);
+  max-height: 390px;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: auto;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  scrollbar-gutter: stable;
+  padding: 1px 4px 2px 1px;
+  scroll-behavior: smooth;
+}
+
+.resourceListViewport:focus-visible {
+  outline: 2px solid rgba(22, 74, 69, .35);
+  outline-offset: 2px;
+}
+
+@media (min-width: 900px) {
+  .resourceListViewport {
+    height: clamp(320px, 52dvh, 460px);
+    max-height: 460px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .resourceListViewport {
+    scroll-behavior: auto;
+  }
+}
