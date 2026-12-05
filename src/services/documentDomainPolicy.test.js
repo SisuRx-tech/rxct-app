@@ -4,6 +4,8 @@ import { isConfirmedNonPharmaceutical } from "./documentDomainPolicy.js";
 
 const strongUnrelatedEvidence = {
   documentType: "other",
+  pharmaceuticalRelevance: "non-pharmaceutical",
+  pharmaceuticalRelevanceConfidence: 100,
   confidence: 100,
   titles: ["Football fixtures"],
   topics: ["Match schedule", "Team standings"],
@@ -18,6 +20,8 @@ test("only strong, explicit unrelated evidence is excluded from pharmacy organiz
 
 test("low confidence, incomplete evidence and pharmaceutical candidates are never excluded", () => {
   assert.equal(isConfirmedNonPharmaceutical({ ...strongUnrelatedEvidence, confidence: 98 }), false);
+  assert.equal(isConfirmedNonPharmaceutical({ ...strongUnrelatedEvidence, pharmaceuticalRelevance: "uncertain" }), false);
+  assert.equal(isConfirmedNonPharmaceutical({ ...strongUnrelatedEvidence, pharmaceuticalRelevanceConfidence: 98 }), false);
   assert.equal(isConfirmedNonPharmaceutical({ ...strongUnrelatedEvidence, topics: [] }), false);
   assert.equal(isConfirmedNonPharmaceutical({ ...strongUnrelatedEvidence, evidence: "Too short" }), false);
   assert.equal(isConfirmedNonPharmaceutical({ ...strongUnrelatedEvidence, subjectCandidates: [{ name: "Pharmaceutics" }] }), false);
