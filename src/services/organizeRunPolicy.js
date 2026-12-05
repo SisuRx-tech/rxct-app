@@ -1,7 +1,7 @@
 // Aim to finish within five minutes. Stop starting new remote requests at the
 // target and give local processing one additional minute before checkpointing
 // the remaining documents for durable retry.
-export const ORGANIZATION_CLASSIFIER_VERSION = "rxct-organizer-2026-12-05-reliability-v1";
+export const ORGANIZATION_CLASSIFIER_VERSION = "rxct-organizer-2026-12-05-course-code-v2";
 export const ORGANIZE_TARGET_MS = 300_000;
 export const ORGANIZE_MAX_MS = 360_000;
 export const LAST_REQUEST_START_MS = ORGANIZE_TARGET_MS;
