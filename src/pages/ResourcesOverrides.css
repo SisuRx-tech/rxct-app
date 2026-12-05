@@ -2122,3 +2122,31 @@
   outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
+
+
+/* Keep the library footprint stable while documents move between sections.
+   The overlay is already anchored to the shell; constrain the shell itself so
+   progress updates cannot make the page jump or push the overlay off-screen. */
+.libraryShellRoot.isOrganizing {
+  height: clamp(300px, 54dvh, 420px);
+  min-height: 300px;
+  max-height: 420px;
+  overflow: hidden;
+}
+
+.libraryShellRoot.isOrganizing .libraryOrganizeOverlay {
+  inset: 0;
+  border-radius: inherit;
+}
+
+.libraryShellRoot.isOrganizing .libraryOrganizeContent {
+  max-height: 100%;
+  overflow: hidden;
+}
+
+@media (max-width: 620px) {
+  .libraryShellRoot.isOrganizing {
+    height: clamp(300px, 52dvh, 390px);
+    max-height: 390px;
+  }
+}

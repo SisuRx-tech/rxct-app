@@ -390,14 +390,14 @@ function Resources() {
       }));
       setOrganizeSummary({
         organized: Number(result.organized) || 0,
-        needYou: unresolved.length,
+        needsMoreEvidence: unresolved.length,
         uncertain: unresolved,
         waiting: Number(result.waiting) || 0,
         stats: result.stats || null,
         busy: result.busy === true,
         jobId: result.jobId,
       });
-      notify("success", `${Number(result.organized) || 0} organized · ${unresolved.length} need you`);
+      notify("success", `${Number(result.organized) || 0} organized · ${unresolved.length} still need stronger evidence`);
       setPausedOrganizeJob(null);
       pausedOrganizeJobIdRef.current = null;
     } catch (error) {
@@ -501,26 +501,9 @@ function Resources() {
       if (organizeJob.status === "running") await pauseBackgroundJob(accountId, organizeJob.id).catch(() => {});
       setPausedOrganizeJob({ ...organizeJob, status: "paused" });
     }
-    // Rehydrate the existing assignment queue after a refresh. Skipped items
-    // are deliberately excluded so Skip keeps its established meaning.
-    const recoverableAssignments = currentLocalItems
-      .filter((item) =>
-        !getResourceSubject(item) &&
-        item.assignmentStatus !== "skipped" &&
-        (
-          item.needsUserReview === true ||
-          (["awaiting-classification", "recognition-uncertain", "recognition-failed", "needs-assignment"].includes(item.recognitionStatus) &&
-            !(item.suggestions || []).some((suggestion) => Number(suggestion.evidenceScore ?? suggestion.score) >= 0.2))
-        ),
-      )
-      .map((resource) => ({
-        resource,
-        suggestedCourseId: resource.suggestions?.[0]?.subjectId || "",
-      }));
-    setPendingResources((current) => current.length ? current : recoverableAssignments);
-    if (recoverableAssignments.length) {
-      setPendingCourseId((current) => current || recoverableAssignments[0].suggestedCourseId);
-    }
+    // Unresolved documents remain in the Unorganized section. Do not open
+    // an assignment prompt on page load: RxCT should finish its evidence and
+    // retry paths before ever asking the student to intervene.
     await Promise.all(placedLocalItems
       .filter((item, index) => item.curriculumStatus !== currentLocalItems[index].curriculumStatus)
       .map((item) => saveResource(item).catch(() => {})));
@@ -1726,13 +1709,7 @@ if (controller.signal.aborted) return;
         {organizeSummary && (
           <div className="libraryOrganizeSummary" role="status">
             <strong>{organizeSummary.organized} organized</strong>
-            <span>{organizeSummary.needYou} need you</span>
-            {organizeSummary.needYou > 0 && (
-              <button type="button" onClick={() => {
-                setPendingResources(organizeSummary.uncertain);
-                setPendingCourseId(organizeSummary.uncertain[0]?.suggestedCourseId || "");
-              }}>Review documents</button>
-            )}
+            <span>{organizeSummary.needsMoreEvidence} still need stronger evidence</span>
           </div>
         )}
 

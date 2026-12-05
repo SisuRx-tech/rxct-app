@@ -57,11 +57,13 @@ function classifyPrepared(resource, profile, visualEvidence = null) {
       filename: resource.name,
       text: prepared.textSample || resource.glimpse?.text || "",
     });
+  // Recompute the document type from current evidence. Never carry a stale
+  // "past-question" label forward from an earlier weak classification.
   const documentType = visualEvidence?.documentType === "past-question" ||
     visualEvidence?.isQuestionHeavy === true ||
     detectedType?.type === "past-question"
     ? "past-question"
-    : resource.documentType || "lecture-material";
+    : "lecture-material";
   const clearlyNonPharmaceutical = isConfirmedNonPharmaceutical(visualEvidence || {});
   const assigned = Boolean(!clearlyNonPharmaceutical && recognition.highConfidence && canSilentlyPlace(recognition.confidence) && recognition.best);
   const suggestions = (clearlyNonPharmaceutical ? [] : recognition.suggestions || []).slice(0, 5).map((item) => ({
@@ -426,7 +428,7 @@ export async function organizeLibrary({
 
   const pass2Candidates = (await getResources(accountId)).filter((item) =>
     prepared.some((candidate) => candidate.id === item.id) &&
-    ["unorganized", "needs-assignment"].includes(item.organizationStatus) &&
+    ["unorganized", "needs-assignment", "queued"].includes(item.organizationStatus) &&
     item.assignmentStatus !== "skipped" &&
     !item.pass2Completed,
   );
