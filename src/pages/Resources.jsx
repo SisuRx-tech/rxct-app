@@ -702,8 +702,10 @@ function Resources() {
   const organizeCandidates = resources.filter((item) => !getResourceSubject(item) && item.assignmentStatus !== "skipped");
   const organizeRemaining = Math.max(0, (Number(organizeProgress?.total) || organizeCandidates.length) - (Number(organizeProgress?.completed) || 0));
   const scannedRemaining = Math.min(organizeRemaining, organizeCandidates.filter((item) => (item.glimpse?.kind || item.preparedIntelligence?.kind) === "scanned" || item.preparedIntelligence?.kind === "visual").length);
-  const estimatedSeconds = Math.max(20, Math.min(180, (organizeRemaining - scannedRemaining) * 1.5 + scannedRemaining * 12));
-  const organizeEstimateLabel = estimatedSeconds < 60 ? "under 1 min" : estimatedSeconds < 150 ? "about 2 min" : "about 3 min";
+  const estimatedSeconds = Number(organizeProgress?.etaSeconds);
+  const organizeEstimateLabel = Number.isFinite(estimatedSeconds) && estimatedSeconds > 0
+    ? estimatedSeconds < 60 ? "under 1 min" : `about ${Math.ceil(estimatedSeconds / 60)} min`
+    : "calculating…";
   const visibleProgressPercent = Math.max(4, organizeProgressPercent);
   const pastQuestionResources = filteredResources.filter((item) => item.documentType === "past-question");
   const librarySectionOrder = getLibrarySectionOrder(filteredResources);
