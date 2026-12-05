@@ -160,7 +160,8 @@ async function understandBatch(body: any, traceId: string) {
   const subjectBytes = new TextEncoder().encode(JSON.stringify(subjectCatalog));
   const subjectDigest = await crypto.subtle.digest("SHA-256", subjectBytes);
   const subjectVersion = [...new Uint8Array(subjectDigest)].map((byte) => byte.toString(16).padStart(2, "0")).join("").slice(0, 20);
-  const passLevel = String(body.pass_level || "pass1").toLowerCase() === "pass2" ? "pass2" : "pass1";
+  // The web client sends camelCase; accept snake_case for older callers too.
+  const passLevel = String(body.passLevel || body.pass_level || "pass1").toLowerCase() === "pass2" ? "pass2" : "pass1";
   const cacheVersion = buildClassificationCacheVersion(PROMPT_VERSION, subjectVersion, passLevel);
   const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
   if (!serviceRoleKey) throw new Error("RxCT document analysis scheduler is not configured.");
