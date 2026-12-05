@@ -1,5 +1,5 @@
 const MAX_DOCUMENT_BYTES = 50 * 1024 * 1024;
-const MAX_EXTRACTED_CHARS = 16_000;
+const MAX_EXTRACTED_CHARS = 64_000;
 
 const FORMATS = {
   pdf: { extension: ".pdf", mimeType: "application/pdf", label: "PDF" },
@@ -64,12 +64,23 @@ function decode(bytes) {
 }
 
 function cleanText(text) {
-  return String(text || "")
+  const normalized = String(text || "")
     .split(String.fromCharCode(0)).join("")
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
-    .trim()
-    .slice(0, MAX_EXTRACTED_CHARS);
+    .trim();
+  if (normalized.length <= MAX_EXTRACTED_CHARS) return normalized;
+  // Preserve evidence from the beginning, middle and end of long native-text
+  // documents instead of silently discarding every later section.
+  const segment = Math.floor((MAX_EXTRACTED_CHARS - 80) / 3);
+  const middleStart = Math.floor((normalized.length - segment) / 2);
+  return [
+    normalized.slice(0, segment),
+    "[... middle sections sampled ...]",
+    normalized.slice(middleStart, middleStart + segment),
+    "[... later sections sampled ...]",
+    normalized.slice(-segment),
+  ].join("\n\n");
 }
 
 function stripXml(xml) {

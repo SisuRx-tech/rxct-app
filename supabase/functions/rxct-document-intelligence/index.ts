@@ -1,5 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2.118.0";
-import { assertGeminiBatchNotTruncated, GEMINI_BATCH_MAX_OUTPUT_TOKENS } from "../_shared/geminiBatchResponse.js";
+import { assertGeminiBatchNotTruncated, assertGeminiBatchComplete, GEMINI_BATCH_MAX_OUTPUT_TOKENS } from "../_shared/geminiBatchResponse.js";
 import { buildClassificationCacheVersion, buildClassificationCacheRows, isValidContentHash, sanitizeClassificationForCache, isCacheableClassification } from "../_shared/documentClassificationCache.js";
 
 const cors = {
@@ -160,7 +160,8 @@ async function understandBatch(body: any, traceId: string) {
   const subjectBytes = new TextEncoder().encode(JSON.stringify(subjectCatalog));
   const subjectDigest = await crypto.subtle.digest("SHA-256", subjectBytes);
   const subjectVersion = [...new Uint8Array(subjectDigest)].map((byte) => byte.toString(16).padStart(2, "0")).join("").slice(0, 20);
-  const passLevel = String(body.pass_level || "pass1").toLowerCase() === "pass2" ? "pass2" : "pass1";
+  // The web client sends camelCase; accept snake_case for older callers too.
+  const passLevel = String(body.passLevel || body.pass_level || "pass1").toLowerCase() === "pass2" ? "pass2" : "pass1";
   const cacheVersion = buildClassificationCacheVersion(PROMPT_VERSION, subjectVersion, passLevel);
   const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
   if (!serviceRoleKey) throw new Error("RxCT document analysis scheduler is not configured.");
@@ -208,12 +209,12 @@ async function understandBatch(body: any, traceId: string) {
 
   let totalBytes = 0;
   const parts: any[] = [{
-    text: `You are RxCT's academic document classifier for OAU pharmacy materials. Classify each supplied document independently. Do NOT transcribe pages or reproduce document text. Use only visible/extracted evidence; never invent evidence or infer a course code from profile context. RxCT taxonomy rule: all PCT (Pharmaceutics) material belongs to Pharmaceutics, including ethical dispensing, dispensing procedures, weighing, product presentation, formulation, preparation, and related pharmaceutical product topics. Do not classify these as a separate Pharmacy Practice subject; Pharmacy Practice is not a separate subject in this taxonomy. Distinguish subjects using the document's actual evidence, not isolated generic words. The allowed subject catalog is: ${JSON.stringify(subjectCatalog)}. Return compact JSON only, with exactly one result per input id: {"results":[{"id":"exact input id","documentType":"past-question|lecture-notes|slides|textbook|handout|other|uncertain","titles":["max 3 short exact titles/headings"],"topics":["max 5 short visible topics"],"courseCodes":["only explicitly visible codes"],"subjectCandidates":[{"name":"one of the supplied subject names","confidence":0}],"isQuestionHeavy":false,"isHandwritten":false,"confidence":0,"evidence":"about 300 characters of literal identifying evidence"}]}. Subject candidates must be selected only from the supplied subject catalog; return at most 3 and use exact subject ids and names when possible. Return [] if none fits. Keep evidence brief and specific.`,
+    text: `You are RxCT's academic document classifier for OAU pharmacy materials. Classify each supplied document independently. Do NOT transcribe pages or reproduce document text. Use only visible/extracted evidence; never invent evidence or infer a course code from profile context. RxCT taxonomy rule: all PCT (Pharmaceutics) material belongs to Pharmaceutics, including ethical dispensing, dispensing procedures, weighing, product presentation, formulation, preparation, and related pharmaceutical product topics. Do not classify these as a separate Pharmacy Practice subject; Pharmacy Practice is not a separate subject in this taxonomy. Distinguish subjects using the document's actual evidence, not isolated generic words. The allowed subject catalog is: ${JSON.stringify(subjectCatalog)}. Determine pharmaceutical relevance separately from course matching. Use "pharmaceutical" for pharmacy and pharmaceutical-sciences teaching, "non-pharmaceutical" only when the document is unmistakably unrelated to pharmaceutical study, and "uncertain" for interdisciplinary, prerequisite, mixed, or insufficient evidence. Never use the student's profile alone to infer relevance. Return compact JSON only, with exactly one result per input id: {"results":[{"id":"exact input id","documentType":"past-question|lecture-notes|slides|textbook|handout|other|uncertain","pharmaceuticalRelevance":"pharmaceutical|non-pharmaceutical|uncertain","pharmaceuticalRelevanceConfidence":0,"titles":["max 3 short exact titles/headings"],"topics":["max 5 short visible topics"],"courseCodes":["only explicitly visible codes"],"subjectCandidates":[{"name":"one of the supplied subject names","confidence":0}],"isQuestionHeavy":false,"isHandwritten":false,"confidence":0,"evidence":"about 300 characters of literal identifying evidence"}]}. Subject candidates must be selected only from the supplied subject catalog; return at most 3 and use exact subject ids and names when possible. Return [] if none fits. Keep evidence brief and specific.`,
   }];
   for (const doc of misses) {
     const id = String(doc.id || "").slice(0, 100);
     if (!id) continue;
-    parts.push({ text: `DOCUMENT id=${id}; filename=${String(doc.filename || "").slice(0, 255)}; extracted_text=${String(doc.existing_text || "").slice(0, 2500)}` });
+    parts.push({ text: `DOCUMENT id=${id}; filename=${String(doc.filename || "").slice(0, 255)}; extracted_text=${String(doc.existing_text || "").slice(0, 6000)}` });
     const pages = Array.isArray(doc.pages) ? doc.pages.slice(0, 4) : [];
     for (const page of pages) {
       const image = decodeImage(page.image_data);
@@ -266,11 +267,26 @@ async function understandBatch(body: any, traceId: string) {
     console.error("[RxCT document intelligence]", { traceId, event: "batch.response-parse-failed", finishReason, responseChars: raw.length, durationMs: Date.now() - startedAt });
     throw new Error("The document analysis service returned an unreadable batch result.");
   }
+  try {
+    assertGeminiBatchComplete(parsed, misses.map((doc: any) => String(doc.id)));
+  } catch (error) {
+    console.error("[RxCT document intelligence]", {
+      traceId,
+      event: "batch.response-incomplete",
+      expectedDocuments: misses.length,
+      returnedDocuments: parsed.results.length,
+      message: error instanceof Error ? error.message : "Incomplete batch response.",
+      durationMs: Date.now() - startedAt,
+    });
+    throw error;
+  }
   const allowed = new Set(misses.map((doc: any) => String(doc.id)));
   const missResults = parsed.results.filter((item: any) => allowed.has(String(item.id))).map((item: any) => {
     const source = misses.find((doc: any) => String(doc.id) === String(item.id));
     const classification = sanitizeClassificationForCache({
       documentType: item.documentType,
+      pharmaceuticalRelevance: item.pharmaceuticalRelevance,
+      pharmaceuticalRelevanceConfidence: item.pharmaceuticalRelevanceConfidence,
       titles: item.titles,
       topics: item.topics,
       courseCodes: item.courseCodes,

@@ -11,6 +11,7 @@ import {
 import { logImportEvent, logImportFailure } from "./importDiagnostics";
 import { runLibraryPass2 } from "./libraryOrganizerPass2";
 import { detectDocumentType } from "./recognition/documentTypeDetection.js";
+import { isConfirmedNonPharmaceutical } from "./documentDomainPolicy.js";
 import { createDocumentGlimpseFromBlob, createDocumentSampleFromBlob, clearPendingDocumentGlimpse, getPendingDocumentGlimpse } from "./documentGlimpse.js";
 import { ORGANIZE_SAMPLE_MAX_CHARS } from "./organizeSample.js";
 import { getDocumentFormat } from "./documentExtraction.js";
@@ -18,6 +19,7 @@ import { prepareImageForGemini, renderPdfPagesForGemini } from "./localOcr.js";
 import {
   ORGANIZE_MAX_MS,
   LAST_REQUEST_START_MS,
+  ORGANIZATION_CLASSIFIER_VERSION,
   ORGANIZE_PROGRESS_INTERVAL_MS,
   canSilentlyPlace,
   getResumedForegroundElapsed,
@@ -60,8 +62,9 @@ function classifyPrepared(resource, profile, visualEvidence = null) {
     detectedType?.type === "past-question"
     ? "past-question"
     : resource.documentType || "lecture-material";
-  const assigned = Boolean(recognition.highConfidence && canSilentlyPlace(recognition.confidence) && recognition.best);
-  const suggestions = (recognition.suggestions || []).slice(0, 5).map((item) => ({
+  const clearlyNonPharmaceutical = isConfirmedNonPharmaceutical(visualEvidence || {});
+  const assigned = Boolean(!clearlyNonPharmaceutical && recognition.highConfidence && canSilentlyPlace(recognition.confidence) && recognition.best);
+  const suggestions = (clearlyNonPharmaceutical ? [] : recognition.suggestions || []).slice(0, 5).map((item) => ({
     subjectId: item.subjectId,
     subject: item.name,
     score: item.score,
@@ -69,9 +72,9 @@ function classifyPrepared(resource, profile, visualEvidence = null) {
     suggestionStrength: item.score >= 0.62 ? "strong" : "moderate",
   }));
   const resourceRecord = { ...resource };
-  delete resourceRecord.preparedIntelligence;
-  const hasUsableEvidence = suggestions.some((suggestion) => Number(suggestion.evidenceScore ?? suggestion.score) >= 0.2);
-  const clearlyNonPharmaceutical = visualEvidence?.documentType === "other" && Number(visualEvidence?.confidence) >= 85;
+  // Keep the richer local sample on unresolved documents so Pass 2 and durable
+  // retries do not fall back to the much smaller upload-time glimpse.
+  if (assigned || clearlyNonPharmaceutical) delete resourceRecord.preparedIntelligence;
   return {
     ...resourceRecord,
     ...(assigned ? {
@@ -84,16 +87,19 @@ function classifyPrepared(resource, profile, visualEvidence = null) {
     } : {
       subjectId: null,
       subject: null,
-      assignmentStatus: "unassigned",
-      recognitionStatus: "unorganized",
+      assignmentStatus: clearlyNonPharmaceutical ? "skipped" : "unassigned",
+      recognitionStatus: clearlyNonPharmaceutical ? "not-pharmaceutical" : "unorganized",
       publicationStatus: "published",
       confidence: recognition.confidence,
     }),
-    documentType,
+    documentType: clearlyNonPharmaceutical ? "other" : documentType,
     suggestions,
     visualEvidence: visualEvidence || null,
-    needsUserReview: !assigned && (!hasUsableEvidence || clearlyNonPharmaceutical),
-    organizationStatus: assigned ? "organized" : "unorganized",
+    needsUserReview: !clearlyNonPharmaceutical && !assigned,
+    organizationStatus: clearlyNonPharmaceutical ? "not-pharmaceutical" : assigned ? "organized" : "unorganized",
+    nonPharmaceuticalReason: clearlyNonPharmaceutical ? "Verified as unrelated to pharmaceutical study materials." : null,
+    organizationVersion: ORGANIZATION_CLASSIFIER_VERSION,
+    pass2Completed: assigned || clearlyNonPharmaceutical,
     organizationError: null,
     updatedAt: new Date().toISOString(),
   };
@@ -137,26 +143,37 @@ export async function organizeLibrary({
   const stopLongTaskObserver = () => { try { longTaskObserver?.disconnect(); } catch { /* unsupported observer */ } };
   signal?.addEventListener("abort", stopLongTaskObserver, { once: true });
   sampleMemory();
+  const elapsed = () => getResumedForegroundElapsed(foregroundBaseMs, activeStartedAt, Date.now());
   const emitProgress = (progress) => {
     const now = Date.now();
     if (now - lastProgressAt < ORGANIZE_PROGRESS_INTERVAL_MS && progress.stage !== "complete") return;
     lastProgressAt = now;
     sampleMemory();
-    onProgress?.(progress);
+    const elapsedMs = elapsed();
+    const rateElapsedMs = Math.max(1, Number(progress.stageElapsedMs) || elapsedMs);
+    const completed = Math.max(0, Number(progress.completed) || 0);
+    const total = Math.max(0, Number(progress.total) || 0);
+    const documentsPerMinute = completed > 0 ? completed / (rateElapsedMs / 60_000) : 0;
+    const etaSeconds = documentsPerMinute > 0 && total > completed
+      ? Math.ceil(((total - completed) / documentsPerMinute) * 60)
+      : null;
+    onProgress?.({ ...progress, elapsedMs, etaSeconds, documentsPerMinute });
   };
-  const elapsed = () => getResumedForegroundElapsed(foregroundBaseMs, activeStartedAt, Date.now());
   const budgetRemaining = () => Math.max(0, ORGANIZE_MAX_MS - elapsed());
   const all = await getResources(accountId);
   const organizedHashes = new Set(all.filter((item) => item.organizationStatus === "organized" && item.contentHash).map((item) => item.contentHash));
-  const eligible = all.filter((resource) =>
-    !resource.subjectId &&
-    // Legacy imports may already have a courseId; they still need mapping into
-    // the subject-based library taxonomy.
-    resource.assignmentStatus !== "skipped" &&
-    resource.organizationStatus !== "organized" &&
-    !resource.pass2Completed &&
-    !(resource.contentHash && organizedHashes.has(resource.contentHash)),
-  );
+  const eligible = all.filter((resource) => {
+    const protectedAssignment = ["manual", "learned"].includes(resource.assignmentStatus) ||
+      (resource.assignmentStatus === "skipped" && resource.recognitionStatus !== "not-pharmaceutical");
+    if (protectedAssignment) return false;
+    // Re-audit automatic and previously unresolved placements when the
+    // recognition policy changes; never let an old automatic placement become
+    // permanently trusted just because it already has a subjectId.
+    const needsAudit = resource.organizationVersion !== ORGANIZATION_CLASSIFIER_VERSION;
+    const needsWork = needsAudit || (!resource.subjectId && !resource.pass2Completed);
+    if (!needsWork) return false;
+    return needsAudit || !(resource.contentHash && organizedHashes.has(resource.contentHash));
+  });
   const prepared = [];
   for (const batch of chunksOf(eligible, 4)) {
     if (signal?.aborted) throw new DOMException("Organization was paused.", "AbortError");
@@ -182,11 +199,15 @@ export async function organizeLibrary({
         logImportFailure("library.organize.sample-failed", error, { documentId: resource.id });
       }
       const evidence = sample || glimpse;
+      let formatKey = "";
+      try { formatKey = getDocumentFormat(resource.name).key; } catch { /* unsupported formats are handled by validation */ }
+      const imageFormat = ["png", "jpg", "jpeg", "webp"].includes(formatKey);
+      const hasSampleText = Boolean(String(evidence?.text || "").trim());
       const preparedResource = {
         ...resource,
         ...(glimpse ? { glimpse, glimpseStatus: "ready" } : { glimpseStatus: "failed" }),
         preparedIntelligence: {
-          kind: evidence?.kind === "scanned" ? "visual" : "text",
+          kind: evidence?.kind === "scanned" || (!hasSampleText && (formatKey === "pdf" || imageFormat || ["docx", "pptx", "odt", "odp"].includes(formatKey))) ? "visual" : "text",
           textSample: String(evidence?.text || resource.preparedIntelligence?.textSample || "").slice(0, ORGANIZE_SAMPLE_MAX_CHARS),
           pages: [],
           pageCount: Number(evidence?.pageCount || glimpse?.pageCount || resource.preparedIntelligence?.pageCount) || 0,
@@ -197,12 +218,12 @@ export async function organizeLibrary({
       return preparedResource;
     }));
     prepared.push(...preparedBatch);
+    emitProgress({ stage: "preparing", completed: prepared.length, total: eligible.length });
   }
   const waitingPreparation = 0;
   const visual = getVisualDocuments(prepared);
-  if (visual.length && !hasGeminiConsent(accountId) && !skipVisual) {
-    return { consentRequired: true, waitingPreparation, waiting: visual.length, organized: 0, uncertain: [] };
-  }
+  const geminiAllowed = hasGeminiConsent(accountId) && !skipVisual;
+  const requireGeminiConsent = !hasGeminiConsent(accountId) && !skipVisual;
 
   const previousJobs = await getBackgroundJobs(accountId, { includeCompleted: false }).catch(() => []);
   const existingJob = resumeJobId
@@ -235,6 +256,13 @@ export async function organizeLibrary({
   const restoredCheckpoint = restoreOrganizeCheckpoint(job.checkpoint, [...eligibleIds]);
   const completedIds = restoredCheckpoint.completedIds;
   const queuedIds = restoredCheckpoint.queuedIds;
+  const forcedAuditIds = eligible
+    .filter((resource) => resource.organizationVersion !== ORGANIZATION_CLASSIFIER_VERSION)
+    .map((resource) => resource.id);
+  for (const id of forcedAuditIds) {
+    completedIds.delete(id);
+    queuedIds.delete(id);
+  }
   foregroundBaseMs = Math.max(foregroundBaseMs, restoredCheckpoint.foregroundElapsedMs);
   const textItems = prepared.filter((item) =>
     item.preparedIntelligence.kind !== "visual" && !completedIds.has(item.id),
@@ -265,7 +293,7 @@ export async function organizeLibrary({
     emitProgress({ stage: "organizing-local", completed: completedIds.size, total: prepared.length, waiting: waitingPreparation + queuedIds.size });
   }
 
-  const visualItems = skipVisual ? [] : visual.filter((item) => !completedIds.has(item.id));
+  const visualItems = geminiAllowed ? visual.filter((item) => !completedIds.has(item.id)) : [];
   const visualChunks = chunksOf(visualItems, 10);
   for (const [chunkIndex, chunk] of visualChunks.entries()) {
     if (signal?.aborted) throw new DOMException("Organization was paused.", "AbortError");
@@ -291,7 +319,7 @@ export async function organizeLibrary({
         id: resource.id,
         filename: resource.name,
         contentHash: resource.contentHash,
-        existingText: resource.glimpse?.text || resource.preparedIntelligence.textSample || "",
+        existingText: resource.preparedIntelligence?.textSample || resource.glimpse?.text || "",
         pages: pages.slice(0, 2),
         maxPages: 2,
         subjects: buildSubjectCatalog(RXCT_SUBJECTS),
@@ -306,6 +334,7 @@ export async function organizeLibrary({
         maxRetryWaitMs: Math.max(0, LAST_REQUEST_START_MS - elapsed()),
         onProgress: (progress) => emitProgress({
           ...progress,
+          completed: completedIds.size + Math.max(0, Number(progress.completed) || 0),
           total: prepared.length,
           waiting: waitingPreparation + queuedIds.size,
         }),
@@ -402,6 +431,8 @@ export async function organizeLibrary({
     !item.pass2Completed,
   );
   let pass2Stats = { fullTextResolved: 0, ocrResolved: 0, geminiResolved: 0, neighborResolved: 0 };
+  let consentRequired = false;
+  const queuedBeforePass2 = queuedIds.size;
   if (pass2Candidates.length && budgetRemaining() > 0) {
     const pass2 = await runLibraryPass2({
       accountId,
@@ -410,11 +441,14 @@ export async function organizeLibrary({
       signal,
       budgetRemaining,
       requestBudgetRemaining: () => Math.max(0, LAST_REQUEST_START_MS - elapsed()),
+      allowGemini: geminiAllowed,
+      requireGeminiConsent,
       onCheckpoint: async ({ resource, stats }) => {
         if (resource) onResource?.(resource);
-        if (resource.organizationStatus === "organized") {
+        if (resource.organizationStatus === "organized" || resource.organizationStatus === "not-pharmaceutical") {
           completedIds.add(resource.id);
-          organized += 1;
+          queuedIds.delete(resource.id);
+          if (resource.organizationStatus === "organized") organized += 1;
         }
         pass2Stats = { ...stats };
         await updateBackgroundJob(accountId, job.id, {
@@ -433,7 +467,29 @@ export async function organizeLibrary({
       onProgress: emitProgress,
     });
     pass2Stats = pass2.stats;
+    consentRequired = pass2.consentRequired === true;
     for (const id of pass2.queuedIds || []) queuedIds.add(id);
+  } else if (pass2Candidates.length) {
+    for (const resource of pass2Candidates) queuedIds.add(resource.id);
+  }
+  if (queuedIds.size > queuedBeforePass2) {
+    const retryCount = Math.max(0, Number(job.checkpoint?.retryCount) || 0) + 1;
+    const retryDelayMs = Math.min(15 * 60_000, 60_000 * (2 ** Math.min(4, retryCount - 1)));
+    const retryAt = new Date(Date.now() + retryDelayMs).toISOString();
+    await updateBackgroundJob(accountId, job.id, {
+      status: "running",
+      stage: "queued",
+      processedItems: completedIds.size,
+      checkpoint: {
+        resourceIds: prepared.map((item) => item.id),
+        completedIds: [...completedIds],
+        queuedIds: [...queuedIds],
+        retryCount,
+        retryAfter: retryAt,
+        foregroundElapsedMs: elapsed(),
+        pass2Stats,
+      },
+    });
   }
   logImportEvent("library.organize.pass2.stats", pass2Stats);
 
@@ -447,9 +503,10 @@ export async function organizeLibrary({
   uncertain = refreshed.filter((item) =>
     preparedIds.has(item.id) &&
     ["unorganized", "needs-assignment"].includes(item.organizationStatus) &&
-    item.assignmentStatus !== "skipped",
+    item.assignmentStatus !== "skipped" &&
+    !queuedIds.has(item.id),
   );
-  if (!queuedIds.size) {
+  if (!queuedIds.size && !consentRequired) {
     await completeBackgroundJob(accountId, job.id, {
       processedItems: completedIds.size,
       checkpoint: { resourceIds: prepared.map((item) => item.id), completedIds: [...completedIds], queuedIds: [], foregroundElapsedMs: elapsed() },
@@ -473,7 +530,7 @@ export async function organizeLibrary({
   };
   logImportEvent("library.organize.complete", { ...stats, uncertain: uncertain.length, queued: queuedIds.size, waitingPreparation, jobId: job.id });
   return {
-    consentRequired: false,
+    consentRequired,
     organized,
     uncertain,
     waiting: waitingPreparation + queuedIds.size,

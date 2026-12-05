@@ -12,16 +12,18 @@ import {
   canSilentlyPlace,
 } from "./organizeRunPolicy.js";
 
-test("foreground accounting excludes paused time without imposing a hard stop", () => {
+test("foreground accounting preserves a five-minute target and six-minute soft maximum", () => {
   assert.equal(getForegroundElapsed(1_000, 20_000, 61_000), 40_000);
   assert.equal(hasOrganizeBudget(1_000, 20_000, 181_000), true);
-  assert.equal(ORGANIZE_MAX_MS, Number.POSITIVE_INFINITY);
+  assert.equal(hasOrganizeBudget(1_000, 20_000, 381_000), false);
+  assert.equal(ORGANIZE_MAX_MS, 360_000);
 });
 
-test("Gemini requests remain eligible after the former 75 second boundary", () => {
+test("Gemini requests stop starting after the five-minute target", () => {
   assert.equal(canStartGeminiRequest(0, 0, 75_000), true);
-  assert.equal(canStartGeminiRequest(0, 0, 180_000), true);
-  assert.equal(LAST_REQUEST_START_MS, Number.POSITIVE_INFINITY);
+  assert.equal(canStartGeminiRequest(0, 0, 299_999), true);
+  assert.equal(canStartGeminiRequest(0, 0, 300_000), false);
+  assert.equal(LAST_REQUEST_START_MS, 300_000);
 });
 
 test("Pass 2 sorts nearest uncertain candidates first and no-evidence last", () => {

@@ -158,7 +158,7 @@ export async function recoverProcessingResources(accountId) {
         publicationStatus: "published",
         updatedAt: new Date().toISOString(),
       });
-    } catch (error) {
+    } catch {
       return updateResource(accountId, resource.id, {
         glimpseStatus: "failed",
         publicationStatus: "published",

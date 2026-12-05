@@ -1,20 +1,22 @@
 import { saveResource, getResources } from "./resourceLibrary";
-import { getDocumentFormat } from "./documentExtraction";
-import { ocrPdfPages, ocrImage, prepareImageForGemini, renderPdfPagesForGemini } from "./localOcr";
+import { getDocumentFormat, extractDocumentContent } from "./documentExtraction";
+import { ocrPdfPages, ocrImage, ocrEmbeddedImages, prepareImageForGemini, renderPdfPagesForGemini } from "./localOcr";
+import { pickSamplePages } from "./organizeSample.js";
 import { recognizeSubject, buildSubjectCatalog } from "./subjectRecognition";
 import { requestGeminiBatchEvidence } from "./geminiIntelligence";
 import { RXCT_SUBJECTS } from "../data/rxctSubjects.js";
-import { rankPass2Candidates, SILENT_PLACEMENT_THRESHOLD, ORGANIZE_GEMINI_CHUNK_SIZE, ORGANIZE_PASS2_GEMINI_PAGES } from "./organizeRunPolicy.js";
+import { rankPass2Candidates, SILENT_PLACEMENT_THRESHOLD, ORGANIZE_GEMINI_CHUNK_SIZE, ORGANIZE_PASS2_GEMINI_PAGES, ORGANIZATION_CLASSIFIER_VERSION } from "./organizeRunPolicy.js";
 import { logImportFailure } from "./importDiagnostics";
 import { detectDocumentType } from "./recognition/documentTypeDetection.js";
+import { isConfirmedNonPharmaceutical } from "./documentDomainPolicy.js";
 
 function pageSample(pageCount) {
-  const count = Math.max(1, Number(pageCount) || 1);
-  return [1, 2].filter((page) => page <= count);
+  return pickSamplePages(pageCount, 12, 3);
 }
 
 function placement(resource, recognition, resolution) {
-  if (!recognition.best || !recognition.highConfidence || recognition.confidence < SILENT_PLACEMENT_THRESHOLD) return null;
+  if (resource.organizationStatus === "not-pharmaceutical" ||
+      !recognition.best || !recognition.highConfidence || recognition.confidence < SILENT_PLACEMENT_THRESHOLD) return null;
   return {
     ...resource,
     needsUserReview: false,
@@ -33,6 +35,7 @@ function placement(resource, recognition, resolution) {
       suggestionStrength: item.score >= 0.62 ? "strong" : "moderate",
     })),
     pass2Completed: true,
+    organizationVersion: ORGANIZATION_CLASSIFIER_VERSION,
     pass2Resolution: resolution,
     organizationError: null,
     updatedAt: new Date().toISOString(),
@@ -46,42 +49,114 @@ export async function runLibraryPass2({
   signal,
   budgetRemaining = () => 0,
   requestBudgetRemaining = () => 0,
+  allowGemini = true,
+  requireGeminiConsent = false,
   onCheckpoint,
   onProgress,
 }) {
   const stats = { fullTextResolved: 0, ocrResolved: 0, geminiResolved: 0, neighborResolved: 0 };
   const ordered = rankPass2Candidates(resources);
+  const visualPagesByResource = new Map();
   const unresolved = [];
+  const stageStartedAt = Date.now();
   let completed = 0;
+  let processed = 0;
 
   for (const resource of ordered) {
     if (signal?.aborted) throw new DOMException("Organization was paused.", "AbortError");
     if (budgetRemaining() <= 0) { unresolved.push(resource); continue; }
     const localController = new AbortController();
     const abortLocal = () => localController.abort();
-    const isVisual = resource.glimpse?.kind === "scanned" || resource.preparedIntelligence?.kind === "visual";
+    const isVisual = resource.preparedIntelligence?.kind
+      ? resource.preparedIntelligence.kind === "visual"
+      : resource.glimpse?.kind === "scanned";
     signal?.addEventListener("abort", abortLocal, { once: true });
     try {
-      const { text, resolution } = await (async () => {
+      const { text, resolution, visualPages = [] } = await (async () => {
         const format = getDocumentFormat(resource.name);
         const pdf = format.key === "pdf";
         const image = ["jpg", "jpeg", "png", "webp"].includes(format.key);
-        const handwritten = resource.visualEvidence?.isHandwritten === true;
-        let extractedText = String(resource.glimpse?.text || resource.preparedIntelligence?.textSample || "").slice(0, 1_500);
-        let method = "glimpse-text";
+        let extractedText = String(resource.preparedIntelligence?.textSample || resource.glimpse?.text || "").slice(0, 12_000);
+        let method = "native-text";
+        let visualPages = [];
+        const reportOcrProgress = (progress) => onProgress?.({
+          stage: "ocr",
+          completed: processed + (progress.total ? Number(progress.completed || 0) / Number(progress.total) : 0),
+          total: ordered.length,
+          pageNumber: progress.pageNumber,
+          pagesCompleted: progress.completed,
+          pagesTotal: progress.total,
+          stageElapsedMs: Date.now() - stageStartedAt,
+        });
 
-        if (pdf && isVisual && !handwritten) {
+        if (pdf && isVisual) {
           const pages = pageSample(resource.glimpse?.pageCount || resource.preparedIntelligence?.pageCount);
-          const ocr = await ocrPdfPages(resource.blob, null, pages, { signal: localController.signal });
-          extractedText = String(ocr.text || extractedText).slice(0, 1_500);
+          const ocr = await ocrPdfPages(resource.blob, null, pages, {
+            signal: localController.signal,
+            includeImages: true,
+            onProgress: reportOcrProgress,
+          });
+          extractedText = [extractedText, ocr.text].filter(Boolean).join("\n\n").slice(0, 12_000);
+          const selectedPages = new Set(pickSamplePages(
+            resource.glimpse?.pageCount || resource.preparedIntelligence?.pageCount,
+            ORGANIZE_PASS2_GEMINI_PAGES,
+            2,
+          ));
+          visualPages = ocr.pages.filter((page) => page.imageData && selectedPages.has(Number(page.pageNumber)))
+            .map((page) => ({ pageNumber: page.pageNumber, imageData: page.imageData }));
           method = "local-ocr";
         } else if (image && isVisual) {
-          const ocr = await ocrImage(resource.blob, { signal: localController.signal });
-          extractedText = String(ocr.text || extractedText).slice(0, 1_500);
+          const ocr = await ocrImage(resource.blob, { signal: localController.signal, onProgress: reportOcrProgress });
+          extractedText = [extractedText, ocr.text].filter(Boolean).join("\n\n").slice(0, 12_000);
+          const selectedImages = new Set(pickSamplePages(ocr.pages.length, ORGANIZE_PASS2_GEMINI_PAGES, 2));
+          visualPages = ocr.pages.filter((page, index) => page.imageData && selectedImages.has(index + 1))
+            .map((page) => ({ pageNumber: page.pageNumber, imageData: page.imageData }));
           method = "local-ocr";
+        } else if (["docx", "pptx", "odt", "odp"].includes(format.key)) {
+          const officeFile = {
+            name: resource.name,
+            type: resource.mimeType || resource.blob?.type || "",
+            size: resource.blob?.size || resource.size || 0,
+            arrayBuffer: () => resource.blob.arrayBuffer(),
+          };
+          const content = await extractDocumentContent(officeFile);
+          extractedText = String(content.text || extractedText).slice(0, 12_000);
+          if (content.embeddedImages?.length) {
+            const ocr = await ocrEmbeddedImages(content.embeddedImages, {
+              signal: localController.signal,
+              onProgress: reportOcrProgress,
+            });
+            extractedText = [extractedText, ocr.text].filter(Boolean).join("\n\n").slice(0, 12_000);
+            const selectedImages = new Set(pickSamplePages(ocr.pages.length, ORGANIZE_PASS2_GEMINI_PAGES, 2));
+            visualPages = ocr.pages.filter((page, index) => page.imageData && selectedImages.has(index + 1))
+              .map((page) => ({ pageNumber: page.pageNumber, imageData: page.imageData }));
+            if (ocr.text) method = "local-ocr";
+          }
         }
-        return { isPdf: pdf, isImage: image, isHandwritten: handwritten, isVisual, text: extractedText, resolution: method };
+        return { isPdf: pdf, isImage: image, isVisual, text: extractedText, resolution: method, visualPages };
       })();
+
+      if (visualPages.length) visualPagesByResource.set(resource.id, visualPages);
+      if (isConfirmedNonPharmaceutical(resource.visualEvidence || {})) {
+        const unrelated = {
+          ...resource,
+          subjectId: null,
+          subject: null,
+          documentType: "other",
+          assignmentStatus: "skipped",
+          recognitionStatus: "not-pharmaceutical",
+          organizationStatus: "not-pharmaceutical",
+          needsUserReview: false,
+          nonPharmaceuticalReason: "Verified as unrelated to pharmaceutical study materials.",
+          pass2Completed: true,
+          organizationVersion: ORGANIZATION_CLASSIFIER_VERSION,
+          updatedAt: new Date().toISOString(),
+        };
+        await saveResource(unrelated);
+        completed += 1;
+        await onCheckpoint?.({ resource: unrelated, stats, completed });
+        continue;
+      }
 
       if (text.trim()) {
         const recognition = recognizeSubject({
@@ -96,9 +171,7 @@ export async function runLibraryPass2({
         const hasUsableEvidence = (recognition.suggestions || []).some((suggestion) =>
           Number(suggestion.evidenceScore ?? suggestion.score) >= 0.2,
         );
-        const clearlyNonPharmaceutical = resource.visualEvidence?.documentType === "other" &&
-          Number(resource.visualEvidence?.confidence) >= 85;
-        const needsUserReview = !hasUsableEvidence || clearlyNonPharmaceutical;
+        const needsUserReview = !hasUsableEvidence;
         const promoted = placement({
           ...resource,
           documentType,
@@ -113,7 +186,6 @@ export async function runLibraryPass2({
           stats[resolution === "local-ocr" ? "ocrResolved" : "fullTextResolved"] += 1;
           completed += 1;
           await onCheckpoint?.({ resource: promoted, stats, completed });
-          onProgress?.({ stage: "pass-2-local", completed, total: ordered.length });
           continue;
         }
         const unresolvedResource = {
@@ -144,6 +216,13 @@ export async function runLibraryPass2({
       await onCheckpoint?.({ resource: unresolvedResource, stats, completed });
     } finally {
       signal?.removeEventListener("abort", abortLocal);
+      processed += 1;
+      onProgress?.({
+        stage: "pass-2-local",
+        completed: processed,
+        total: ordered.length,
+        stageElapsedMs: Date.now() - stageStartedAt,
+      });
     }
   }
 
@@ -151,14 +230,28 @@ export async function runLibraryPass2({
     if (resource.pass2GeminiEscalated) return false;
     const isVisual = resource.glimpse?.kind === "scanned" || resource.preparedIntelligence?.kind === "visual";
     const hasText = Boolean(String(
-      resource.glimpse?.text || resource.preparedIntelligence?.textSample || ""
+      resource.preparedIntelligence?.textSample || resource.glimpse?.text || ""
     ).trim());
     // Text-bearing documents can be classified without page images.
     // Image-only documents still require the existing visual-analysis route.
-    return hasText || isVisual;
+    return hasText || isVisual || visualPagesByResource.has(resource.id);
   });
   const geminiResults = new Map();
   const queuedIds = new Set();
+  if (geminiCandidates.length && !allowGemini) {
+    for (const resource of geminiCandidates) {
+      const waiting = { ...resource, needsGeminiConsent: requireGeminiConsent, needsUserReview: !requireGeminiConsent };
+      await saveResource(waiting);
+      await onCheckpoint?.({ resource: waiting, stats, completed });
+    }
+    return {
+      stats,
+      unresolved,
+      completed,
+      queuedIds: [],
+      consentRequired: requireGeminiConsent,
+    };
+  }
   for (let offset = 0; offset < geminiCandidates.length; offset += ORGANIZE_GEMINI_CHUNK_SIZE) {
     if (signal?.aborted) throw new DOMException("Organization was paused.", "AbortError");
     if (requestBudgetRemaining() <= 0 || budgetRemaining() <= 0) {
@@ -168,12 +261,12 @@ export async function runLibraryPass2({
     const chunk = geminiCandidates.slice(offset, offset + ORGANIZE_GEMINI_CHUNK_SIZE);
     const documents = [];
     for (const resource of chunk) {
-      let pages = [];
+      let pages = (visualPagesByResource.get(resource.id) || []).slice(0, ORGANIZE_PASS2_GEMINI_PAGES);
       try {
         const format = getDocumentFormat(resource.name);
         const isVisual = resource.glimpse?.kind === "scanned" ||
           resource.preparedIntelligence?.kind === "visual";
-        if (isVisual && format.key === "pdf") {
+        if (!pages.length && isVisual && format.key === "pdf") {
           const pageCount = Math.max(1, Number(resource.glimpse?.pageCount || resource.preparedIntelligence?.pageCount) || 1);
           pages = await renderPdfPagesForGemini(
             resource.blob,
@@ -181,7 +274,7 @@ export async function runLibraryPass2({
             [1, 2].filter((pageNumber) => pageNumber <= pageCount).slice(0, ORGANIZE_PASS2_GEMINI_PAGES),
             { signal },
           );
-        } else if (isVisual && ["png", "jpg", "jpeg", "webp"].includes(format.key)) {
+        } else if (!pages.length && isVisual && ["png", "jpg", "jpeg", "webp"].includes(format.key)) {
           pages = [await prepareImageForGemini(resource.blob, { pageNumber: 1 })];
         }
       } catch (error) {
@@ -193,7 +286,7 @@ export async function runLibraryPass2({
         filename: resource.name,
         contentHash: resource.contentHash,
         passLevel: "pass2",
-        existingText: resource.glimpse?.text || resource.preparedIntelligence?.textSample || "",
+        existingText: resource.preparedIntelligence?.textSample || resource.glimpse?.text || "",
         pages,
         maxPages: ORGANIZE_PASS2_GEMINI_PAGES,
         subjects: buildSubjectCatalog(RXCT_SUBJECTS),
@@ -230,9 +323,32 @@ export async function runLibraryPass2({
   for (const resource of unresolved) {
     const result = geminiResults.get(resource.id);
     if (!result) continue;
+    if (isConfirmedNonPharmaceutical(result.evidence || {})) {
+      const unrelated = {
+        ...resource,
+        visualEvidence: result.evidence || {},
+        subjectId: null,
+        subject: null,
+        documentType: "other",
+        assignmentStatus: "skipped",
+        recognitionStatus: "not-pharmaceutical",
+        organizationStatus: "not-pharmaceutical",
+        needsUserReview: false,
+        nonPharmaceuticalReason: "Verified as unrelated to pharmaceutical study materials.",
+        pass2Completed: true,
+        pass2GeminiEscalated: true,
+        organizationVersion: ORGANIZATION_CLASSIFIER_VERSION,
+        updatedAt: new Date().toISOString(),
+      };
+      await saveResource(unrelated);
+      completed += 1;
+      promotedIds.add(resource.id);
+      await onCheckpoint?.({ resource: unrelated, stats, completed });
+      continue;
+    }
     const recognition = recognizeSubject({
       filename: resource.name,
-      text: resource.glimpse?.text || resource.preparedIntelligence?.textSample || "",
+      text: resource.preparedIntelligence?.textSample || resource.glimpse?.text || "",
       visualEvidence: result.evidence || {},
     }, profile);
     const promoted = placement({ ...resource, visualEvidence: result.evidence || {} }, recognition, "gemini-escalation");
@@ -243,7 +359,7 @@ export async function runLibraryPass2({
       promotedIds.add(resource.id);
       await onCheckpoint?.({ resource: promoted, stats, completed });
     } else {
-      const reviewedResource = { ...resource, visualEvidence: result.evidence || {}, pass2GeminiEscalated: true, pass2LocalAttempted: true, pass2Completed: true };
+      const reviewedResource = { ...resource, visualEvidence: result.evidence || {}, pass2GeminiEscalated: true, pass2LocalAttempted: true, pass2Completed: true, organizationVersion: ORGANIZATION_CLASSIFIER_VERSION };
       await saveResource(reviewedResource);
       await onCheckpoint?.({ resource: reviewedResource, stats, completed });
     }
@@ -286,5 +402,5 @@ export async function runLibraryPass2({
     await onCheckpoint?.({ resource: promoted, stats, completed });
   }
   const remaining = unresolved.filter((resource) => !promotedIds.has(resource.id));
-  return { stats, unresolved: remaining, completed, queuedIds: [...queuedIds] };
+  return { stats, unresolved: remaining, completed, queuedIds: [...queuedIds], consentRequired: false };
 }

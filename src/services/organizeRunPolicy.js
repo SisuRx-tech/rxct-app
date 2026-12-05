@@ -1,13 +1,17 @@
-export const ORGANIZE_TARGET_MS = 180_000;
-export const ORGANIZE_MAX_MS = Number.POSITIVE_INFINITY;
-export const LAST_REQUEST_START_MS = Number.POSITIVE_INFINITY;
+// Aim to finish within five minutes. Stop starting new remote requests at the
+// target and give local processing one additional minute before checkpointing
+// the remaining documents for durable retry.
+export const ORGANIZATION_CLASSIFIER_VERSION = "rxct-organizer-2026-12-05-reliability-v1";
+export const ORGANIZE_TARGET_MS = 300_000;
+export const ORGANIZE_MAX_MS = 360_000;
+export const LAST_REQUEST_START_MS = ORGANIZE_TARGET_MS;
 import { SILENT_PLACEMENT_THRESHOLD } from "../../supabase/functions/_shared/documentClassificationCache.js";
 export { SILENT_PLACEMENT_THRESHOLD };
 export const ORGANIZE_PROGRESS_INTERVAL_MS = 250;
 export const ORGANIZE_DOCUMENT_WATCHDOG_MS = 20_000;
 export const ORGANIZE_MAX_AUTOPREP_BYTES = 80 * 1024 * 1024;
-export const ORGANIZE_PASS2_GEMINI_PAGES = 2;
-export const ORGANIZE_GEMINI_CHUNK_SIZE = 10;
+export const ORGANIZE_PASS2_GEMINI_PAGES = 4;
+export const ORGANIZE_GEMINI_CHUNK_SIZE = 4;
 
 export function getForegroundElapsed(startedAt, pausedDuration = 0, now = Date.now()) {
   return Math.max(0, now - startedAt - Math.max(0, pausedDuration));
