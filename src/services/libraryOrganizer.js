@@ -431,6 +431,7 @@ export async function organizeLibrary({
   );
   let pass2Stats = { fullTextResolved: 0, ocrResolved: 0, geminiResolved: 0, neighborResolved: 0 };
   let consentRequired = false;
+  const queuedBeforePass2 = queuedIds.size;
   if (pass2Candidates.length && budgetRemaining() > 0) {
     const pass2 = await runLibraryPass2({
       accountId,
@@ -470,6 +471,27 @@ export async function organizeLibrary({
     pass2Stats = pass2.stats;
     consentRequired = pass2.consentRequired === true;
     for (const id of pass2.queuedIds || []) queuedIds.add(id);
+  } else if (pass2Candidates.length) {
+    for (const resource of pass2Candidates) queuedIds.add(resource.id);
+  }
+  if (queuedIds.size > queuedBeforePass2) {
+    const retryCount = Math.max(0, Number(job.checkpoint?.retryCount) || 0) + 1;
+    const retryDelayMs = Math.min(15 * 60_000, 60_000 * (2 ** Math.min(4, retryCount - 1)));
+    const retryAt = new Date(Date.now() + retryDelayMs).toISOString();
+    await updateBackgroundJob(accountId, job.id, {
+      status: "running",
+      stage: "queued",
+      processedItems: completedIds.size,
+      checkpoint: {
+        resourceIds: prepared.map((item) => item.id),
+        completedIds: [...completedIds],
+        queuedIds: [...queuedIds],
+        retryCount,
+        retryAfter: retryAt,
+        foregroundElapsedMs: elapsed(),
+        pass2Stats,
+      },
+    });
   }
   logImportEvent("library.organize.pass2.stats", pass2Stats);
 
@@ -483,7 +505,8 @@ export async function organizeLibrary({
   uncertain = refreshed.filter((item) =>
     preparedIds.has(item.id) &&
     ["unorganized", "needs-assignment"].includes(item.organizationStatus) &&
-    item.assignmentStatus !== "skipped",
+    item.assignmentStatus !== "skipped" &&
+    !queuedIds.has(item.id),
   );
   if (!queuedIds.size && !consentRequired) {
     await completeBackgroundJob(accountId, job.id, {
