@@ -1,5 +1,5 @@
 const MAX_DOCUMENT_BYTES = 50 * 1024 * 1024;
-const MAX_EXTRACTED_CHARS = 16_000;
+const MAX_EXTRACTED_CHARS = 64_000;
 
 const FORMATS = {
   pdf: { extension: ".pdf", mimeType: "application/pdf", label: "PDF" },
