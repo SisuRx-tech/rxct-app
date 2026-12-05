@@ -190,3 +190,23 @@ test("does not treat a passing mention in a later section as the document title"
 
   assert.equal(result.best?.subjectId, "biochemistry");
 });
+
+
+test("uses a unique OAU course code in the opening metadata as strong subject evidence", () => {
+  const result = recognizeSubject({
+    filename: "PCT 201 lecture notes.pdf",
+    text: "Course code: PCT 201\\nDosage forms, formulation, compounding, tablet preparation and dispensing procedures.",
+  }, { level: 200, semester: "harmattan" });
+  assert.equal(result.best?.subjectId, "pharmaceutics");
+  assert.equal(result.best?.evidence?.courseCodeMatch, true);
+  assert.equal(result.highConfidence, true);
+});
+
+test("does not use a course code shared by multiple subjects as a unique subject anchor", () => {
+  const result = recognizeSubject({
+    filename: "ANA 203 lecture notes.pdf",
+    text: "ANA 203\\nTissue structure, epithelial tissue, connective tissue and microscopic tissue identification.",
+  }, { level: 200, semester: "harmattan" });
+  assert.equal(result.best?.subjectId, "histology");
+  assert.equal(result.best?.evidence?.courseCodeMatch, false);
+});
