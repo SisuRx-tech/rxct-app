@@ -241,7 +241,7 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
     // Keep model output bounded: a single 20-document response can be
     // truncated even when the image payload fits. Small independent chunks
     // let every document receive its own result and isolate failures.
-    if (currentChunk.length >= 10 || (currentChunk.length && currentBytes + pageBytes > MAX_BATCH_IMAGE_BYTES)) {
+    if (currentChunk.length >= 4 || (currentChunk.length && currentBytes + pageBytes > MAX_BATCH_IMAGE_BYTES)) {
       chunks.push(currentChunk);
       currentChunk = [];
       currentBytes = 0;
@@ -264,7 +264,7 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
         id: String(doc.id),
         filename: String(doc.filename || "document").slice(0, 255),
         content_hash: String(doc.contentHash || ""),
-        existing_text: String(doc.existingText || "").slice(0, 2500),
+        existing_text: String(doc.existingText || "").slice(0, 6000),
         pages: doc.pages.slice(0, Number(doc.maxPages) || 2).map((page) => ({
           page_number: page.pageNumber || 1,
           image_data: page.imageData || (page.data
