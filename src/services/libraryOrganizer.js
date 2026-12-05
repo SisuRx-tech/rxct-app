@@ -444,9 +444,10 @@ export async function organizeLibrary({
       requireGeminiConsent,
       onCheckpoint: async ({ resource, stats }) => {
         if (resource) onResource?.(resource);
-        if (resource.organizationStatus === "organized") {
+        if (resource.organizationStatus === "organized" || resource.organizationStatus === "not-pharmaceutical") {
           completedIds.add(resource.id);
-          organized += 1;
+          queuedIds.delete(resource.id);
+          if (resource.organizationStatus === "organized") organized += 1;
         }
         pass2Stats = { ...stats };
         await updateBackgroundJob(accountId, job.id, {
