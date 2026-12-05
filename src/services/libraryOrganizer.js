@@ -150,9 +150,10 @@ export async function organizeLibrary({
     lastProgressAt = now;
     sampleMemory();
     const elapsedMs = elapsed();
+    const rateElapsedMs = Math.max(1, Number(progress.stageElapsedMs) || elapsedMs);
     const completed = Math.max(0, Number(progress.completed) || 0);
     const total = Math.max(0, Number(progress.total) || 0);
-    const documentsPerMinute = completed > 0 && elapsedMs > 0 ? completed / (elapsedMs / 60_000) : 0;
+    const documentsPerMinute = completed > 0 ? completed / (rateElapsedMs / 60_000) : 0;
     const etaSeconds = documentsPerMinute > 0 && total > completed
       ? Math.ceil(((total - completed) / documentsPerMinute) * 60)
       : null;
@@ -463,11 +464,7 @@ export async function organizeLibrary({
           },
         });
       },
-      onProgress: (progress) => emitProgress({
-        ...progress,
-        completed: completedIds.size + Math.max(0, Number(progress.completed) || 0),
-        total: prepared.length,
-      }),
+      onProgress: emitProgress,
     });
     pass2Stats = pass2.stats;
     consentRequired = pass2.consentRequired === true;
