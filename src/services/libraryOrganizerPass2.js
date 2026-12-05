@@ -58,7 +58,9 @@ export async function runLibraryPass2({
   const ordered = rankPass2Candidates(resources);
   const visualPagesByResource = new Map();
   const unresolved = [];
+  const stageStartedAt = Date.now();
   let completed = 0;
+  let processed = 0;
 
   for (const resource of ordered) {
     if (signal?.aborted) throw new DOMException("Organization was paused.", "AbortError");
@@ -79,11 +81,12 @@ export async function runLibraryPass2({
         let visualPages = [];
         const reportOcrProgress = (progress) => onProgress?.({
           stage: "ocr",
-          completed,
+          completed: processed + (progress.total ? Number(progress.completed || 0) / Number(progress.total) : 0),
           total: ordered.length,
           pageNumber: progress.pageNumber,
           pagesCompleted: progress.completed,
           pagesTotal: progress.total,
+          stageElapsedMs: Date.now() - stageStartedAt,
         });
 
         if (pdf && isVisual) {
@@ -152,7 +155,6 @@ export async function runLibraryPass2({
         await saveResource(unrelated);
         completed += 1;
         await onCheckpoint?.({ resource: unrelated, stats, completed });
-        onProgress?.({ stage: "pass-2-local", completed, total: ordered.length });
         continue;
       }
 
@@ -184,7 +186,6 @@ export async function runLibraryPass2({
           stats[resolution === "local-ocr" ? "ocrResolved" : "fullTextResolved"] += 1;
           completed += 1;
           await onCheckpoint?.({ resource: promoted, stats, completed });
-          onProgress?.({ stage: "pass-2-local", completed, total: ordered.length });
           continue;
         }
         const unresolvedResource = {
@@ -215,6 +216,13 @@ export async function runLibraryPass2({
       await onCheckpoint?.({ resource: unresolvedResource, stats, completed });
     } finally {
       signal?.removeEventListener("abort", abortLocal);
+      processed += 1;
+      onProgress?.({
+        stage: "pass-2-local",
+        completed: processed,
+        total: ordered.length,
+        stageElapsedMs: Date.now() - stageStartedAt,
+      });
     }
   }
 
