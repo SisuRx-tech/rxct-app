@@ -278,7 +278,7 @@ export async function ocrEmbeddedImages(images, { signal, onProgress } = {}) {
   if (!images?.length) return { text: "", uncertainText: "", pages: [], status: "not-needed" };
   const candidates = images
     .filter((image) => Number(image?.data?.byteLength || image?.data?.size || 0) >= 8_000)
-    .slice(0, 3);
+    .slice(0, 6);
   if (!candidates.length) return { text: "", uncertainText: "", pages: [], status: "not-needed" };
   const worker = await getWorker(onProgress, signal);
   const pages = [];
