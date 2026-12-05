@@ -704,6 +704,12 @@ function Resources() {
   const organizeEstimateLabel = Number.isFinite(estimatedSeconds) && estimatedSeconds > 0
     ? estimatedSeconds < 60 ? "under 1 min" : `about ${Math.ceil(estimatedSeconds / 60)} min`
     : "calculating…";
+  const organizeStageLabel = organizeProgress?.stage === "preparing" ? "Preparing documents"
+    : organizeProgress?.stage === "ocr" ? "Reading scanned pages"
+    : organizeProgress?.stage === "pass-2-local" ? "Checking remaining documents"
+    : organizeProgress?.stage === "visual-analysis" || organizeProgress?.stage === "gemini-batch" ? "Reviewing document evidence"
+    : organizeProgress?.stage === "queued" ? "Saving documents for retry"
+    : "Organizing documents";
   const visibleProgressPercent = Math.max(4, organizeProgressPercent);
   const pastQuestionResources = filteredResources.filter((item) => item.documentType === "past-question");
   const librarySectionOrder = getLibrarySectionOrder(filteredResources);
@@ -1854,7 +1860,7 @@ if (controller.signal.aborted) return;
               <div className="libraryOrganizeProgress" role="progressbar" aria-label="Library organization progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={visibleProgressPercent}>
                 <span style={{ width: `${visibleProgressPercent}%` }} />
               </div>
-              <span className="libraryOrganizeProgressText">{organizeProgress?.completed || 0} of {organizeProgress?.total || organizeCandidates.length} documents checked</span>
+              <span className="libraryOrganizeProgressText">{organizeStageLabel} · {organizeProgress?.completed || 0} of {organizeProgress?.total || organizeCandidates.length} checked</span>
               <button type="button" className="libraryOrganizeCancel" onClick={() => {
                 organizeResumeOnVisible.current = false;
                 organizeAbortController.current?.abort();
