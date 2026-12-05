@@ -1,4 +1,4 @@
-export const GEMINI_BATCH_MAX_OUTPUT_TOKENS = 3600;
+export const GEMINI_BATCH_MAX_OUTPUT_TOKENS = 6000;
 
 export function assertGeminiBatchNotTruncated(candidate = {}) {
   if (String(candidate.finishReason || "") === "MAX_TOKENS") {
