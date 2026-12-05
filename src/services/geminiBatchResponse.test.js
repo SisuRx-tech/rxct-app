@@ -6,7 +6,7 @@ import {
 } from "./geminiBatchResponse.js";
 
 test("classification batch output budget leaves headroom for ten compact document results", () => {
-  assert.equal(GEMINI_BATCH_MAX_OUTPUT_TOKENS, 3600);
+  assert.equal(GEMINI_BATCH_MAX_OUTPUT_TOKENS, 6000);
 });
 
 test("accepts a complete Gemini batch response", () => {
