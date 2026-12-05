@@ -165,9 +165,13 @@ export async function runLibraryPass2({
           visualEvidence: resource.visualEvidence || {},
         }, profile);
         const detectedType = detectDocumentType({ filename: resource.name, text });
-        const documentType = detectedType?.type === "past-question"
+        // Treat the current document evidence as authoritative. A previous
+        // weak/incorrect Practice questions label must not survive re-audit.
+        const documentType = resource.visualEvidence?.documentType === "past-question" ||
+          resource.visualEvidence?.isQuestionHeavy === true ||
+          detectedType?.type === "past-question"
           ? "past-question"
-          : resource.documentType || "lecture-material";
+          : "lecture-material";
         const hasUsableEvidence = (recognition.suggestions || []).some((suggestion) =>
           Number(suggestion.evidenceScore ?? suggestion.score) >= 0.2,
         );
