@@ -16,7 +16,7 @@ test("short documents read every page", () => {
 
 test("long documents sample the start and spread through the rest, capped", () => {
   const pages = pickSamplePages(400);
-  assert.equal(pages.length, 8);
+  assert.equal(pages.length, 12);
   assert.deepEqual(pages.slice(0, 3), [1, 2, 3]);
   assert.equal(pages.at(-1), 400);
   assert.deepEqual(pages, [...pages].sort((a, b) => a - b));
