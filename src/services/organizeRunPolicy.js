@@ -9,7 +9,7 @@ export { SILENT_PLACEMENT_THRESHOLD };
 export const ORGANIZE_PROGRESS_INTERVAL_MS = 250;
 export const ORGANIZE_DOCUMENT_WATCHDOG_MS = 20_000;
 export const ORGANIZE_MAX_AUTOPREP_BYTES = 80 * 1024 * 1024;
-export const ORGANIZE_PASS2_GEMINI_PAGES = 2;
+export const ORGANIZE_PASS2_GEMINI_PAGES = 4;
 export const ORGANIZE_GEMINI_CHUNK_SIZE = 10;
 
 export function getForegroundElapsed(startedAt, pausedDuration = 0, now = Date.now()) {
