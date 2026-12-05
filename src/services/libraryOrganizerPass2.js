@@ -5,7 +5,7 @@ import { pickSamplePages } from "./organizeSample.js";
 import { recognizeSubject, buildSubjectCatalog } from "./subjectRecognition";
 import { requestGeminiBatchEvidence } from "./geminiIntelligence";
 import { RXCT_SUBJECTS } from "../data/rxctSubjects.js";
-import { rankPass2Candidates, SILENT_PLACEMENT_THRESHOLD, ORGANIZE_GEMINI_CHUNK_SIZE, ORGANIZE_PASS2_GEMINI_PAGES } from "./organizeRunPolicy.js";
+import { rankPass2Candidates, SILENT_PLACEMENT_THRESHOLD, ORGANIZE_GEMINI_CHUNK_SIZE, ORGANIZE_PASS2_GEMINI_PAGES, ORGANIZATION_CLASSIFIER_VERSION } from "./organizeRunPolicy.js";
 import { logImportFailure } from "./importDiagnostics";
 import { detectDocumentType } from "./recognition/documentTypeDetection.js";
 
@@ -49,6 +49,7 @@ function placement(resource, recognition, resolution) {
       suggestionStrength: item.score >= 0.62 ? "strong" : "moderate",
     })),
     pass2Completed: true,
+    organizationVersion: ORGANIZATION_CLASSIFIER_VERSION,
     pass2Resolution: resolution,
     organizationError: null,
     updatedAt: new Date().toISOString(),
@@ -144,6 +145,7 @@ export async function runLibraryPass2({
           needsUserReview: false,
           nonPharmaceuticalReason: "Verified as unrelated to pharmaceutical study materials.",
           pass2Completed: true,
+          organizationVersion: ORGANIZATION_CLASSIFIER_VERSION,
           updatedAt: new Date().toISOString(),
         };
         await saveResource(unrelated);
@@ -325,6 +327,7 @@ export async function runLibraryPass2({
         nonPharmaceuticalReason: "Verified as unrelated to pharmaceutical study materials.",
         pass2Completed: true,
         pass2GeminiEscalated: true,
+        organizationVersion: ORGANIZATION_CLASSIFIER_VERSION,
         updatedAt: new Date().toISOString(),
       };
       await saveResource(unrelated);
@@ -346,7 +349,7 @@ export async function runLibraryPass2({
       promotedIds.add(resource.id);
       await onCheckpoint?.({ resource: promoted, stats, completed });
     } else {
-      const reviewedResource = { ...resource, visualEvidence: result.evidence || {}, pass2GeminiEscalated: true, pass2LocalAttempted: true, pass2Completed: true };
+      const reviewedResource = { ...resource, visualEvidence: result.evidence || {}, pass2GeminiEscalated: true, pass2LocalAttempted: true, pass2Completed: true, organizationVersion: ORGANIZATION_CLASSIFIER_VERSION };
       await saveResource(reviewedResource);
       await onCheckpoint?.({ resource: reviewedResource, stats, completed });
     }
