@@ -61,19 +61,27 @@ export async function importDocuments({
       if (resource.glimpse) return;
       const updatedResource = await updateResource(resource.accountId, resource.id, {
         glimpse,
+        pageCount: glimpse.pageCount || resource.pageCount || 0,
         glimpseStatus: "ready",
+        publicationStatus: "published",
         updatedAt: new Date().toISOString(),
       });
       onGlimpse?.(updatedResource);
+      return updatedResource;
     }).catch(async (error) => {
       logImportFailure("document.glimpse.failed", error, { documentId: resource.id });
-      await updateResource(resource.accountId, resource.id, {
+      const updatedResource = await updateResource(resource.accountId, resource.id, {
         glimpseStatus: "failed",
+        publicationStatus: "published",
+        processingError: "Document page details could not be prepared. You can still organize this file.",
         updatedAt: new Date().toISOString(),
-      }).catch(() => {});
+      }).catch(() => resource);
+      onGlimpse?.(updatedResource);
+      return updatedResource;
     }).finally(() => clearPendingDocumentGlimpse(contentHash));
     pendingGlimpseTasks.add(task);
     void task.finally(() => pendingGlimpseTasks.delete(task));
+    return task;
   };
 
   for (let offset = 0; offset < items.length; offset += importChunkSize) {
@@ -146,7 +154,7 @@ export async function importDocuments({
         ...buildResource(entry.item, entry.contentHash, "unassigned"),
         assignmentStatus: "unassigned",
         recognitionStatus: "unorganized",
-        publicationStatus: "published",
+        publicationStatus: "staged",
         subjectId: null,
         subject: null,
         courseId: null,
@@ -170,8 +178,11 @@ export async function importDocuments({
       resources.push(...savedChunk);
       for (const entry of chunkResources) {
         savedByHash.set(entry.contentHash, entry.resource);
-        scheduleGlimpseSave(entry.resource, entry.contentHash, entry.bytes);
+        entry.glimpseTask = scheduleGlimpseSave(entry.resource, entry.contentHash, entry.bytes);
       }
+      // Do not announce the batch as uploaded or expose it to the library until
+      // its page-count/format glimpse has been persisted locally.
+      await Promise.all(chunkResources.map((entry) => entry.glimpseTask).filter(Boolean));
     }
 
     await onCheckpoint?.({
