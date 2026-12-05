@@ -163,3 +163,51 @@ test("simulates 100 different libraries and targets at least 90 libraries with s
   const weakFixtures = fixtureResults.filter((result) => !result.placed || result.actual !== result.expected);
   assert.ok(perfectLibraries >= 90, `${perfectLibraries}/100 simulated libraries met the safe-organization benchmark. Weak fixtures: ${JSON.stringify(weakFixtures)}`);
 });
+
+
+test("real OAU library filenames gain strong subject matches when distinctive content corroborates them", () => {
+  const realLibraryFixtures = [
+    {
+      name: "Introduction to Anatomy (1).pdf",
+      subject: "anatomy",
+      text: "INTRODUCTION TO ANATOMY\nAnatomical terminology, body planes, organ systems, musculoskeletal system, gross anatomy, regional anatomy, thoracic wall and spinal cord.",
+    },
+    {
+      name: "Pharmacognosy_Class_Notes-1.pdf",
+      subject: "pharmacognosy",
+      text: "PHARMACOGNOSY CLASS NOTES\nMedicinal plants, crude drugs, fixed oils, gums, mucilages, phytochemicals, alkaloids, glycosides, herbarium methods and natural products.",
+    },
+    {
+      name: "Histology 203 1st lecture.pdf",
+      subject: "histology",
+      text: "HISTOLOGY\nEpithelial tissue, connective tissue, muscle tissue, nervous tissue, histology slides, microscopic tissue identification and exocrine glands.",
+    },
+    {
+      name: "K Sembulingam - Essentials of Medical Physiology, 6th Edition.pdf",
+      subject: "physiology",
+      text: "ESSENTIALS OF MEDICAL PHYSIOLOGY\nHomeostasis, cardiac cycle, blood pressure, renal physiology, respiratory mechanics, neurophysiology, muscle physiology and endocrine physiology.",
+    },
+    {
+      name: "Pharmaceutics and pharmaceutical technology .pdf",
+      subject: "pharmaceutics",
+      text: "PHARMACEUTICS AND PHARMACEUTICAL TECHNOLOGY\nDosage forms, formulation, granulation, tablet compression, capsule filling, rheology, emulsions, suspensions and drug delivery systems.",
+    },
+  ];
+
+  for (const fixture of realLibraryFixtures) {
+    const result = classify(fixture);
+    assert.equal(result.best?.subjectId, fixture.subject, `${fixture.name}: wrong top subject`);
+    assert.equal(result.highConfidence, true, `${fixture.name}: should have a clear subject anchor`);
+    assert.ok(result.confidence >= SILENT_PLACEMENT_THRESHOLD, `${fixture.name}: insufficient corroborating evidence (${result.confidence}%)`);
+    assert.equal(canPlace(result), true, `${fixture.name}: should be safely auto-organizable`);
+  }
+});
+
+test("dispensing ethics is not mistaken for Pharmaceutics because of the word dispensing", () => {
+  const result = classify({
+    name: "ETHICS OF DISPENSING AND PRESENTATION OF PRODUCTS.pdf",
+    text: "ETHICS OF DISPENSING AND PRESENTATION OF PRODUCTS\nProfessional ethics, ethical dispensing, pharmacy legislation, drug regulation, patient counselling and professional conduct.",
+  });
+  assert.equal(result.best?.subjectId, "pharmacy-law-ethics");
+  assert.notEqual(result.best?.subjectId, "pharmaceutics");
+});
