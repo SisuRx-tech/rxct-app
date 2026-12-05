@@ -14,6 +14,7 @@ import {
   normalizeDocumentContent,
 } from "./documentIdentity";
 import { getDocumentFormat, readDocumentBytes } from "./documentExtraction";
+import { createDocumentGlimpseFromBlob } from "./documentGlimpse";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -137,7 +138,36 @@ export async function recoverProcessingResources(accountId) {
     }));
 
   if (interrupted.length) await saveResources(interrupted);
-  return interrupted;
+
+  // An upload may be interrupted after its original is stored but before its
+  // page/format glimpse finishes. Resume that local-only preparation on the
+  // next app load; never leave an uploaded document hidden indefinitely.
+  const pendingUploads = resources.filter((resource) =>
+    resource.publicationStatus === "staged" &&
+    resource.recognitionStatus === "unorganized" &&
+    resource.blob &&
+    resource.glimpseStatus !== "ready",
+  );
+  const recoveredUploads = await Promise.all(pendingUploads.map(async (resource) => {
+    try {
+      const glimpse = await createDocumentGlimpseFromBlob(resource);
+      return await updateResource(accountId, resource.id, {
+        glimpse,
+        pageCount: glimpse.pageCount || resource.pageCount || 0,
+        glimpseStatus: "ready",
+        publicationStatus: "published",
+        updatedAt: new Date().toISOString(),
+      });
+    } catch (error) {
+      return updateResource(accountId, resource.id, {
+        glimpseStatus: "failed",
+        publicationStatus: "published",
+        processingError: "Document page details could not be prepared. You can still organize this file.",
+        updatedAt: new Date().toISOString(),
+      });
+    }
+  }));
+  return [...interrupted, ...recoveredUploads];
 }
 
 function validateResource(resource) {
