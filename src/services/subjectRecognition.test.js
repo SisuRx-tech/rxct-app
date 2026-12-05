@@ -158,3 +158,35 @@ test("includes the canonical subject catalog in the Gemini batch request payload
     { id: "pharmaceutics", name: "Pharmaceutics" },
   ]);
 });
+
+
+test("keeps the document's primary subject ahead of a later cross-disciplinary section", () => {
+  const result = recognizeSubject({
+    filename: "Biochemistry lecture 2.pdf",
+    text: [
+      "BIOCHEMISTRY",
+      "Carbohydrate metabolism, enzyme kinetics, protein structure, amino acids and lipid metabolism.",
+      "",
+      "PHYSIOLOGY",
+      "Membrane potential, cardiac output and regulation of blood pressure.",
+    ].join("\\n"),
+  }, { level: 200, semester: "harmattan" });
+
+  assert.equal(result.best?.subjectId, "biochemistry");
+  assert.equal(result.highConfidence, true);
+});
+
+test("does not treat a passing mention in a later section as the document title", () => {
+  const result = recognizeSubject({
+    filename: "Biochemistry lecture notes.pdf",
+    text: [
+      "BIOCHEMISTRY",
+      "Enzymes, proteins, carbohydrate metabolism, amino acids and lipid metabolism.",
+      "",
+      "Further reading",
+      "Physiology is discussed briefly as background to membrane transport.",
+    ].join("\\n"),
+  }, { level: 200, semester: "harmattan" });
+
+  assert.equal(result.best?.subjectId, "biochemistry");
+});
