@@ -7,9 +7,9 @@
  * worker and the eval harness use exactly the same logic.
  */
 
-export const ORGANIZE_SAMPLE_MAX_CHARS = 6_000;
-export const ORGANIZE_SAMPLE_PAGE_CHARS = 900;
-export const ORGANIZE_SAMPLE_MAX_PAGES = 8;
+export const ORGANIZE_SAMPLE_MAX_CHARS = 12_000;
+export const ORGANIZE_SAMPLE_PAGE_CHARS = 1_400;
+export const ORGANIZE_SAMPLE_MAX_PAGES = 12;
 export const ORGANIZE_SAMPLE_HEAD_PAGES = 3;
 
 const PAGE_HAS_TEXT_CHARS = 50;
