@@ -110,7 +110,13 @@ export async function runLibraryPass2({
             .map((page) => ({ pageNumber: page.pageNumber, imageData: page.imageData }));
           method = "local-ocr";
         } else if (["docx", "pptx", "odt", "odp"].includes(format.key)) {
-          const content = await extractDocumentContent(resource.blob);
+          const officeFile = {
+            name: resource.name,
+            type: resource.mimeType || resource.blob?.type || "",
+            size: resource.blob?.size || resource.size || 0,
+            arrayBuffer: () => resource.blob.arrayBuffer(),
+          };
+          const content = await extractDocumentContent(officeFile);
           extractedText = String(content.text || extractedText).slice(0, 12_000);
           if (content.embeddedImages?.length) {
             const ocr = await ocrEmbeddedImages(content.embeddedImages, {
@@ -216,7 +222,7 @@ export async function runLibraryPass2({
     if (resource.pass2GeminiEscalated) return false;
     const isVisual = resource.glimpse?.kind === "scanned" || resource.preparedIntelligence?.kind === "visual";
     const hasText = Boolean(String(
-      resource.glimpse?.text || resource.preparedIntelligence?.textSample || ""
+      resource.preparedIntelligence?.textSample || resource.glimpse?.text || ""
     ).trim());
     // Text-bearing documents can be classified without page images.
     // Image-only documents still require the existing visual-analysis route.
