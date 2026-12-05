@@ -71,9 +71,9 @@ function scoreSubject(subject, document) {
   // subject. Later headings are useful corroboration, but may describe a
   // different chapter or a cross-disciplinary section inside the same file.
   let score = 0;
-  if (titleInEarlyHeading) score += 0.62;
-  else if (titleInFrontMatter) score += 0.55;
-  else if (titleInFilename) score += 0.22;
+  if (titleInEarlyHeading) score += 0.66;
+  else if (titleInFrontMatter) score += 0.59;
+  else if (titleInFilename) score += 0.26;
   else if (titleInLaterHeading) score += 0.20;
   else if (titleInText) score += 0.10;
 
