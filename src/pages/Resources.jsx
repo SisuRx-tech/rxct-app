@@ -2182,7 +2182,7 @@ function ResourceList({ resources, emptyTitle, emptyText, onOpen, onAssign, onDe
   }
 
   return (
-    <div>
+    <div className="resourceListViewport" role="region" aria-label="Document list" tabIndex={0}>
       {resources.map((resource) => (
         <ResourceCard
           key={`${resource.id}-${resource.courseId || "unassigned"}`}
