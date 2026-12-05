@@ -18,6 +18,7 @@ import { prepareImageForGemini, renderPdfPagesForGemini } from "./localOcr.js";
 import {
   ORGANIZE_MAX_MS,
   LAST_REQUEST_START_MS,
+  ORGANIZATION_CLASSIFIER_VERSION,
   ORGANIZE_PROGRESS_INTERVAL_MS,
   canSilentlyPlace,
   getResumedForegroundElapsed,
@@ -111,6 +112,8 @@ function classifyPrepared(resource, profile, visualEvidence = null) {
     needsUserReview: !clearlyNonPharmaceutical && !assigned,
     organizationStatus: clearlyNonPharmaceutical ? "not-pharmaceutical" : assigned ? "organized" : "unorganized",
     nonPharmaceuticalReason: clearlyNonPharmaceutical ? "Verified as unrelated to pharmaceutical study materials." : null,
+    organizationVersion: ORGANIZATION_CLASSIFIER_VERSION,
+    pass2Completed: assigned || clearlyNonPharmaceutical,
     organizationError: null,
     updatedAt: new Date().toISOString(),
   };
@@ -172,15 +175,18 @@ export async function organizeLibrary({
   const budgetRemaining = () => Math.max(0, ORGANIZE_MAX_MS - elapsed());
   const all = await getResources(accountId);
   const organizedHashes = new Set(all.filter((item) => item.organizationStatus === "organized" && item.contentHash).map((item) => item.contentHash));
-  const eligible = all.filter((resource) =>
-    !resource.subjectId &&
-    // Legacy imports may already have a courseId; they still need mapping into
-    // the subject-based library taxonomy.
-    resource.assignmentStatus !== "skipped" &&
-    resource.organizationStatus !== "organized" &&
-    !resource.pass2Completed &&
-    !(resource.contentHash && organizedHashes.has(resource.contentHash)),
-  );
+  const eligible = all.filter((resource) => {
+    const protectedAssignment = ["manual", "learned"].includes(resource.assignmentStatus) ||
+      (resource.assignmentStatus === "skipped" && resource.recognitionStatus !== "not-pharmaceutical");
+    if (protectedAssignment) return false;
+    // Re-audit automatic and previously unresolved placements when the
+    // recognition policy changes; never let an old automatic placement become
+    // permanently trusted just because it already has a subjectId.
+    const needsAudit = resource.organizationVersion !== ORGANIZATION_CLASSIFIER_VERSION;
+    const needsWork = needsAudit || (!resource.subjectId && !resource.pass2Completed);
+    if (!needsWork) return false;
+    return needsAudit || !(resource.contentHash && organizedHashes.has(resource.contentHash));
+  });
   const prepared = [];
   for (const batch of chunksOf(eligible, 4)) {
     if (signal?.aborted) throw new DOMException("Organization was paused.", "AbortError");
@@ -263,6 +269,13 @@ export async function organizeLibrary({
   const restoredCheckpoint = restoreOrganizeCheckpoint(job.checkpoint, [...eligibleIds]);
   const completedIds = restoredCheckpoint.completedIds;
   const queuedIds = restoredCheckpoint.queuedIds;
+  const forcedAuditIds = eligible
+    .filter((resource) => resource.organizationVersion !== ORGANIZATION_CLASSIFIER_VERSION)
+    .map((resource) => resource.id);
+  for (const id of forcedAuditIds) {
+    completedIds.delete(id);
+    queuedIds.delete(id);
+  }
   foregroundBaseMs = Math.max(foregroundBaseMs, restoredCheckpoint.foregroundElapsedMs);
   const textItems = prepared.filter((item) =>
     item.preparedIntelligence.kind !== "visual" && !completedIds.has(item.id),
