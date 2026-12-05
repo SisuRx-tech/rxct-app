@@ -150,7 +150,7 @@ async function readZipEntries(bytes, formatKey, { glimpseOnly = false } = {}) {
       if (slides[0]) selected.add(slides[0]);
       selected.add("docProps/app.xml");
     } else {
-      chooseFirstAndMiddle(slides);
+      pickSpreadItems(slides, PPTX_ORGANIZE_MAX_SLIDES, PPTX_ORGANIZE_HEAD_SLIDES).forEach((name) => selected.add(name));
       chooseFirstAndMiddle(names.filter((name) => /^ppt\/media\/[^/]+\.(?:png|jpe?g|webp|bmp)$/i.test(name)));
     }
   } else if (formatKey === "xlsx") {
@@ -180,6 +180,24 @@ async function readZipEntries(bytes, formatKey, { glimpseOnly = false } = {}) {
   }
   return entries;
 }
+// Organize-time reading of a presentation: the first few slides plus an even
+// spread through the rest (always including the last), instead of only the
+// first and middle slide, so a long lecture deck is judged on its content.
+const PPTX_ORGANIZE_MAX_SLIDES = 24;
+const PPTX_ORGANIZE_HEAD_SLIDES = 4;
+
+function pickSpreadItems(items, max, head) {
+  if (items.length <= max) return items;
+  const picked = new Set();
+  for (let index = 0; index < head; index += 1) picked.add(index);
+  const remaining = max - head;
+  const span = items.length - head;
+  for (let step = 1; step <= remaining; step += 1) {
+    picked.add(head + Math.ceil((step * span) / remaining) - 1);
+  }
+  return [...picked].sort((a, b) => a - b).map((index) => items[index]);
+}
+
 function xmlText(xml, marker = "") {
   return `${marker}${stripXml(xml)}`.trim();
 }
@@ -196,7 +214,7 @@ function extractPptx(entries) {
     .filter(([name]) => /^ppt\/slides\/slide\d+\.xml$/i.test(name))
     .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }));
   const notes = [...entries.entries()].filter((entry) => /^ppt\/notesSlides\/notesSlide\d+\.xml$/i.test(entry[0]));
-  const output = slides.map(([, value], index) => `[SLIDE ${index + 1}]\n${xmlText(decode(value))}`);
+  const output = slides.map(([name, value], index) => `[SLIDE ${Number(name.match(/slide(\d+)\.xml$/i)?.[1]) || index + 1}]\n${xmlText(decode(value))}`);
   notes.forEach(([, value], index) => output.push(`[SPEAKER NOTES ${index + 1}]\n${xmlText(decode(value))}`));
   return output.join("\n\n");
 }
@@ -251,7 +269,11 @@ export async function extractDocumentContent(file, existingBytes = null) {
   const cleaned = cleanText(text);
   return {
     text: cleaned,
-    pageCount: format.key === "pptx" || format.key === "odp" ? Math.max(1, (cleaned.match(/\[(?:SLIDE|SPEAKER NOTES) /g) || []).length) : 1,
+    pageCount: format.key === "pptx"
+      ? Math.max(1, ...[...cleaned.matchAll(/\[SLIDE (\d+)\]/g)].map((match) => Number(match[1])))
+      : format.key === "odp"
+        ? Math.max(1, (cleaned.match(/\[(?:SLIDE|SPEAKER NOTES) /g) || []).length)
+        : 1,
     sampledPages: [],
     truncated: String(text || "").length > MAX_EXTRACTED_CHARS,
     extractionStatus: cleaned.length >= 120 ? "text" : "insufficient-text",

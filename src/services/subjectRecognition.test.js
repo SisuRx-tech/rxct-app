@@ -10,11 +10,28 @@ test("profile prior rewards selected courses without overriding weak document ev
       { id: "PCT 202", level: 200, semester: "rain" },
     ],
   };
-  assert.equal(getSubjectProfilePrior(subject, { selectedCourseIds: ["PCT 201"], level: 200, semester: "harmattan" }, 0.35), 0.12);
-  assert.equal(getSubjectProfilePrior(subject, { level: 200, semester: "harmattan" }, 0.35), 0.06);
-  assert.equal(getSubjectProfilePrior(subject, { level: 200, semester: "rain" }, 0.35), 0.06);
+  assert.equal(getSubjectProfilePrior(subject, { selectedCourseIds: ["PCT 201"], level: 200, semester: "harmattan" }, 0.35), 0.025);
+  assert.equal(getSubjectProfilePrior(subject, { level: 200, semester: "harmattan" }, 0.35), 0.015);
+  assert.equal(getSubjectProfilePrior(subject, { level: 200, semester: "rain" }, 0.35), 0.015);
   assert.equal(getSubjectProfilePrior(subject, { level: 300, semester: "harmattan" }, 0.35), 0);
   assert.equal(getSubjectProfilePrior(subject, { selectedCourseIds: ["PCT 201"], level: 200, semester: "harmattan" }, 0.19), 0);
+});
+
+test("profile context never inflates returned confidence", () => {
+  const document = {
+    filename: "anatomy lecture notes.pdf",
+    text: "ANATOMY\nGross anatomy, body planes, musculoskeletal system, respiratory system and anatomical terminology.",
+  };
+  const withoutProfile = recognizeSubject(document);
+  const withProfile = recognizeSubject(document, {
+    level: 200,
+    semester: "harmattan",
+    selectedCourseIds: ["ANA 201"],
+  });
+
+  assert.equal(withProfile.best?.subjectId, withoutProfile.best?.subjectId);
+  assert.equal(withProfile.confidence, withoutProfile.confidence);
+  assert.equal(withProfile.highConfidence, withoutProfile.highConfidence);
 });
 
 test("selected-course context cannot create a placement without document evidence", () => {

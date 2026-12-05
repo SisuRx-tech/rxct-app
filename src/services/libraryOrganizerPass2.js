@@ -122,7 +122,7 @@ export async function runLibraryPass2({
           ...(isVisual ? { preparedIntelligence: { ...(resource.preparedIntelligence || {}), textSample: text } } : {}),
           pass2LocalAttempted: true,
           pass2TextEvidence: Boolean(text.trim()),
-          pass2Completed: !isVisual,
+          pass2Completed: false,
           needsUserReview,
           updatedAt: new Date().toISOString(),
         };
@@ -130,7 +130,7 @@ export async function runLibraryPass2({
         unresolved.push(unresolvedResource);
         await onCheckpoint?.({ resource: unresolvedResource, stats, completed });
       } else {
-        const unresolvedResource = { ...resource, pass2LocalAttempted: true, pass2NoUsableEvidence: true, pass2Completed: !isVisual, needsUserReview: true, organizationStatus: "unorganized", assignmentStatus: "unassigned", recognitionStatus: "unorganized" };
+        const unresolvedResource = { ...resource, pass2LocalAttempted: true, pass2NoUsableEvidence: true, pass2Completed: false, needsUserReview: true, organizationStatus: "unorganized", assignmentStatus: "unassigned", recognitionStatus: "unorganized" };
         await saveResource(unresolvedResource);
         unresolved.push(unresolvedResource);
         await onCheckpoint?.({ resource: unresolvedResource, stats, completed });
@@ -138,7 +138,7 @@ export async function runLibraryPass2({
     } catch (error) {
       if (signal?.aborted || error?.name === "AbortError") throw new DOMException("Organization was paused.", "AbortError");
       logImportFailure("library.organize.pass2.local-isolated", error, { documentId: resource.id });
-      const unresolvedResource = { ...resource, pass2LocalAttempted: true, pass2Completed: !isVisual, needsUserReview: resource.needsUserReview === true, organizationStatus: "unorganized", assignmentStatus: "unassigned", recognitionStatus: "unorganized" };
+      const unresolvedResource = { ...resource, pass2LocalAttempted: true, pass2Completed: false, needsUserReview: resource.needsUserReview === true, organizationStatus: "unorganized", assignmentStatus: "unassigned", recognitionStatus: "unorganized" };
       await saveResource(unresolvedResource).catch(() => {});
       unresolved.push(unresolvedResource);
       await onCheckpoint?.({ resource: unresolvedResource, stats, completed });
@@ -147,32 +147,33 @@ export async function runLibraryPass2({
     }
   }
 
-  const visualCandidates = unresolved.filter((resource) => {
+  const geminiCandidates = unresolved.filter((resource) => {
     if (resource.pass2GeminiEscalated) return false;
     const isVisual = resource.glimpse?.kind === "scanned" || resource.preparedIntelligence?.kind === "visual";
-    if (!isVisual) return false;
-    try {
-      const format = getDocumentFormat(resource.name);
-      return format.key === "pdf" || ["png", "jpg", "jpeg", "webp"].includes(format.key);
-    } catch {
-      return false;
-    }
+    const hasText = Boolean(String(
+      resource.glimpse?.text || resource.preparedIntelligence?.textSample || ""
+    ).trim());
+    // Text-bearing documents can be classified without page images.
+    // Image-only documents still require the existing visual-analysis route.
+    return hasText || isVisual;
   });
   const geminiResults = new Map();
   const queuedIds = new Set();
-  for (let offset = 0; offset < visualCandidates.length; offset += ORGANIZE_GEMINI_CHUNK_SIZE) {
+  for (let offset = 0; offset < geminiCandidates.length; offset += ORGANIZE_GEMINI_CHUNK_SIZE) {
     if (signal?.aborted) throw new DOMException("Organization was paused.", "AbortError");
     if (requestBudgetRemaining() <= 0 || budgetRemaining() <= 0) {
-      visualCandidates.slice(offset).forEach((item) => queuedIds.add(item.id));
+      geminiCandidates.slice(offset).forEach((item) => queuedIds.add(item.id));
       break;
     }
-    const chunk = visualCandidates.slice(offset, offset + ORGANIZE_GEMINI_CHUNK_SIZE);
+    const chunk = geminiCandidates.slice(offset, offset + ORGANIZE_GEMINI_CHUNK_SIZE);
     const documents = [];
     for (const resource of chunk) {
       let pages = [];
       try {
         const format = getDocumentFormat(resource.name);
-        if (format.key === "pdf") {
+        const isVisual = resource.glimpse?.kind === "scanned" ||
+          resource.preparedIntelligence?.kind === "visual";
+        if (isVisual && format.key === "pdf") {
           const pageCount = Math.max(1, Number(resource.glimpse?.pageCount || resource.preparedIntelligence?.pageCount) || 1);
           pages = await renderPdfPagesForGemini(
             resource.blob,
@@ -180,7 +181,7 @@ export async function runLibraryPass2({
             [1, 2].filter((pageNumber) => pageNumber <= pageCount).slice(0, ORGANIZE_PASS2_GEMINI_PAGES),
             { signal },
           );
-        } else if (["png", "jpg", "jpeg", "webp"].includes(format.key)) {
+        } else if (isVisual && ["png", "jpg", "jpeg", "webp"].includes(format.key)) {
           pages = [await prepareImageForGemini(resource.blob, { pageNumber: 1 })];
         }
       } catch (error) {
@@ -209,7 +210,7 @@ export async function runLibraryPass2({
         const result = resultMap.get(resource.id);
         if (!result || !["completed", "cached"].includes(result.status)) {
           queuedIds.add(resource.id);
-          const queuedResource = { ...resource, organizationStatus: "queued", assignmentStatus: "unassigned" };
+          const queuedResource = { ...resource, organizationStatus: "unorganized", assignmentStatus: "unassigned", pass2Completed: false, pass2GeminiEscalated: false };
           await saveResource(queuedResource);
           await onCheckpoint?.({ resource: queuedResource, stats, completed });
           continue;

@@ -32,14 +32,14 @@ function getProfileSemester(profile = {}) {
 export function getSubjectProfilePrior(subject, profile = {}, evidenceScore = 0) {
   if (Number(evidenceScore) < 0.2) return 0;
   const selectedCourseIds = new Set(Array.isArray(profile.selectedCourseIds) ? profile.selectedCourseIds : []);
-  if (subject.curriculumCourses.some((course) => selectedCourseIds.has(course.id))) return 0.12;
+  if (subject.curriculumCourses.some((course) => selectedCourseIds.has(course.id))) return 0.025;
 
   const level = getProfileLevel(profile);
   const semester = getProfileSemester(profile);
   if (level && semester && subject.curriculumCourses.some((course) =>
     Number(course.level) === level && course.semester === semester,
-  )) return 0.06;
-  if (level && subject.curriculumCourses.some((course) => Number(course.level) === level)) return 0.03;
+  )) return 0.015;
+  if (level && subject.curriculumCourses.some((course) => Number(course.level) === level)) return 0.005;
   return 0;
 }
 
@@ -208,20 +208,14 @@ export function recognizeSubject(document, profile = {}) {
     ? bestKnown
     : externalSubjectCandidate(document);
   const second = bestKnown && best === bestKnown ? ranked[1] || null : bestKnown;
-  const evidenceTop = evidenceRanked[0] || null;
-  const evidenceSecond = evidenceRanked[1] || null;
-  const gap = best ? best.score - (second?.score || 0) : 0;
-  const evidenceGap = evidenceTop ? evidenceTop.evidenceScore - (evidenceSecond?.evidenceScore || 0) : 0;
-  const profileBreaksNearTie = Boolean(
-    best && best !== evidenceTop && evidenceTop &&
-    evidenceTop.evidenceScore - best.evidenceScore <= 0.12 &&
-    best.evidenceScore >= 0.58 && best.profilePrior > 0,
-  );
+  const evidenceGap = best && second
+    ? best.evidenceScore - second.evidenceScore
+    : best?.evidenceScore || 0;
   const clearExternalSubject = Boolean(best?.evidence?.externalSubjectCandidate && (best.evidence.headingMatch || best.evidence.filenameMatch));
   const hasExplicitAnchor = Boolean(best?.evidence?.headingMatch || best?.evidence?.filenameMatch);
   const highConfidence = Boolean(
     best && best.evidenceScore >= 0.58 &&
-    (hasExplicitAnchor || evidenceGap >= 0.09 || profileBreaksNearTie || clearExternalSubject) &&
+    (hasExplicitAnchor || evidenceGap >= 0.09 || clearExternalSubject) &&
     (hasExplicitAnchor || best.evidence.matchedTopics.length >= 4 ||
       (best.evidence.modelSubjectCandidate && best.evidenceScore >= 0.72) || clearExternalSubject),
   );
@@ -232,9 +226,9 @@ export function recognizeSubject(document, profile = {}) {
   return {
     best: best && best.score >= 0.2 ? best : null,
     suggestions,
-    confidence: best ? Math.round(best.score * 100) : 0,
+    confidence: best ? Math.round(best.evidenceScore * 100) : 0,
     highConfidence,
-    ambiguous: Boolean(best && second && second.score >= 0.3 && gap < 0.09),
+    ambiguous: Boolean(best && second && second.evidenceScore >= 0.3 && evidenceGap < 0.09),
     noMatch: !best || best.score < 0.2,
   };
 }

@@ -25,6 +25,7 @@
 
 import fs from "node:fs/promises";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 
@@ -59,22 +60,43 @@ const norm = (value = "") =>
 
 function parseCsv(text) {
   const rows = [];
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    const cells = [];
-    let current = "";
-    let quoted = false;
-    for (const char of line) {
-      if (char === '"') quoted = !quoted;
-      else if (char === "," && !quoted) {
-        cells.push(current.trim());
-        current = "";
-      } else current += char;
+  let cells = [];
+  let current = "";
+  let quoted = false;
+
+  text = text.replace(/^\uFEFF/, "");
+
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+
+    if (char === '"') {
+      if (quoted && text[i + 1] === '"') {
+        current += '"';
+        i++;
+      } else {
+        quoted = !quoted;
+      }
+    } else if (char === "," && !quoted) {
+      cells.push(current.trim());
+      current = "";
+    } else if ((char === "\n" || char === "\r") && !quoted) {
+      if (char === "\r" && text[i + 1] === "\n") i++;
+      cells.push(current.trim());
+      if (cells.some((cell) => cell.length)) rows.push(cells);
+      cells = [];
+      current = "";
+    } else {
+      current += char;
     }
-    cells.push(current.trim());
-    rows.push(cells);
   }
+
+  if (quoted) throw new Error("Malformed CSV: unterminated quoted field");
+
+  if (current.length || cells.length) {
+    cells.push(current.trim());
+    if (cells.some((cell) => cell.length)) rows.push(cells);
+  }
+
   return rows;
 }
 
@@ -206,6 +228,11 @@ function csvCell(value) {
   return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
+function splitForFilename(filename) {
+  const hash = createHash("sha1").update(filename, "utf8").digest();
+  return hash.readUInt32BE(0) % 3 === 0 ? "holdout" : "dev";
+}
+
 /* -------------------------------------------------------------------------- */
 /* Main                                                                       */
 /* -------------------------------------------------------------------------- */
@@ -221,12 +248,20 @@ async function main() {
   const [folder, labelsPath] = args;
 
   if (!folder || !labelsPath) {
-    console.error("Usage: node eval/run-eval.mjs <docs-folder> <labels.csv> [--profile=part2]");
+    console.error("Usage: node eval/run-eval.mjs <docs-folder> <labels.csv> [--profile=part2] [--only=dev|holdout]");
+    process.exit(1);
+  }
+
+  if (flags.only && !["dev", "holdout"].includes(flags.only)) {
+    console.error("--only must be either dev or holdout");
     process.exit(1);
   }
 
   const profile = flags.profile ? { part: flags.profile } : {};
-  const labelRows = parseCsv(await fs.readFile(labelsPath, "utf8")).slice(1);
+  const allLabelRows = parseCsv(await fs.readFile(labelsPath, "utf8")).slice(1);
+  const labelRows = allLabelRows.filter(
+    ([filename]) => filename && (!flags.only || splitForFilename(filename) === flags.only),
+  );
   const records = [];
   const problems = [];
 
@@ -253,6 +288,7 @@ async function main() {
       const moreResult = classify(filename, more.text, profile);
       records.push({
         filename,
+        split: splitForFilename(filename),
         expected: subject.name,
         expectedId: subject.id,
         appKind: asApp.kind,
@@ -274,27 +310,37 @@ async function main() {
 
   /* ---------------------------- Report ---------------------------------- */
 
-  const total = records.length;
-  const summarize = (key) => {
-    const count = (value) => records.filter((r) => r[key] === value).length;
+  function summarize(rows, key) {
+    const count = (value) => rows.filter((r) => r[key] === value).length;
     return {
       correct: count("correct"),
       wrong: count("wrong"),
       unorganized: count("unorganized") + count("unorganized-but-right-guess"),
       scanned: count("scanned"),
     };
-  };
-  const app = summarize("appOutcome");
-  const more = summarize("moreOutcome");
+  }
 
-  console.log(`\nRxCT organizer eval: ${total} documents scored\n`);
-  console.log("                        AS-APP     NEW-SAMPLER");
-  console.log(`Placed correctly        ${String(app.correct).padEnd(3)} ${pct(app.correct, total).padEnd(8)} ${String(more.correct).padEnd(3)} ${pct(more.correct, total)}`);
-  console.log(`Placed WRONG (worst)    ${String(app.wrong).padEnd(3)} ${pct(app.wrong, total).padEnd(8)} ${String(more.wrong).padEnd(3)} ${pct(more.wrong, total)}`);
-  console.log(`Left unorganized        ${String(app.unorganized).padEnd(3)} ${pct(app.unorganized, total).padEnd(8)} ${String(more.unorganized).padEnd(3)} ${pct(more.unorganized, total)}`);
-  console.log(`Needs Gemini (scanned)  ${String(app.scanned).padEnd(3)} ${pct(app.scanned, total).padEnd(8)} ${String(more.scanned).padEnd(3)} ${pct(more.scanned, total)}`);
-  console.log("\nAS-APP is the current upload glimpse. NEW-SAMPLER is the organize-time sampling in");
-  console.log("src/services/organizeSample.js, scored by the same classifier. 'Needs Gemini' files are not scored locally: they would go to the Gemini path.\n");
+  function printSummary(label, rows) {
+    const total = rows.length;
+    const app = summarize(rows, "appOutcome");
+    const more = summarize(rows, "moreOutcome");
+
+    console.log(`\n${label}: ${total} documents`);
+    console.log("                        AS-APP          NEW-SAMPLER");
+    console.log(`Placed correctly        ${String(app.correct).padEnd(3)} ${pct(app.correct, total).padEnd(8)} ${String(more.correct).padEnd(3)} ${pct(more.correct, total)}`);
+    console.log(`Placed WRONG (worst)    ${String(app.wrong).padEnd(3)} ${pct(app.wrong, total).padEnd(8)} ${String(more.wrong).padEnd(3)} ${pct(more.wrong, total)}`);
+    console.log(`Left unorganized        ${String(app.unorganized).padEnd(3)} ${pct(app.unorganized, total).padEnd(8)} ${String(more.unorganized).padEnd(3)} ${pct(more.unorganized, total)}`);
+    console.log(`Needs Gemini (scanned)  ${String(app.scanned).padEnd(3)} ${pct(app.scanned, total).padEnd(8)} ${String(more.scanned).padEnd(3)} ${pct(more.scanned, total)}`);
+  }
+
+  console.log("\nRxCT organizer evaluation");
+  for (const split of ["dev", "holdout"]) {
+    const rows = records.filter((r) => r.split === split);
+    if (rows.length) printSummary(split.toUpperCase(), rows);
+  }
+
+  console.log("\nAS-APP is the current upload glimpse. NEW-SAMPLER is organize-time sampling.");
+  console.log("'Needs Gemini' files are not scored locally.\n");
 
   // Per-course breakdown (AS-APP)
   const byCourse = new Map();

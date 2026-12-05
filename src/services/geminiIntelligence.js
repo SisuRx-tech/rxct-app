@@ -204,7 +204,7 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
   if (!hasGeminiConsent(accountId)) throw new Error("Visual document analysis consent is required.");
   const batchStartedAt = Date.now();
   logImportEvent("gemini.batch.start", { candidateDocuments: (documents || []).length });
-  const pending = (documents || []).filter((doc) => doc?.id && Array.isArray(doc.pages) && doc.pages.length);
+  const pending = (documents || []).filter((doc) => doc?.id && ((Array.isArray(doc.pages) && doc.pages.length > 0) || String(doc.existingText || "").trim()));
   const results = new Map();
   // Batch classifications are always checked by the server so prompt/subject
   // cache-version changes can invalidate old results for every student.
@@ -218,7 +218,7 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
   let currentChunk = [];
   let currentBytes = 0;
   for (const doc of uncached) {
-    const pages = doc.pages.slice(0, Math.max(1, Number(doc.maxPages) || 2));
+    const pages = (Array.isArray(doc.pages) ? doc.pages : []).slice(0, Math.max(1, Number(doc.maxPages) || 2));
     let pageBytes = pages.reduce((sum, page) =>
       sum + Math.ceil(String(page?.imageData || "").length * 0.75), 0);
     let boundedPages = pages;

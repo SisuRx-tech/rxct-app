@@ -156,7 +156,7 @@ async function understandBatch(body: any, traceId: string) {
   const documents = Array.isArray(body.documents) ? body.documents.slice(0, 10) : [];
   if (!documents.length) throw new Error("No documents were provided for batch analysis.");
   const subjectCatalog = Array.isArray(body.subjects) ? body.subjects.slice(0, 120) : [];
-  const PROMPT_VERSION = "rxct-classifier-v3";
+  const PROMPT_VERSION = "rxct-classifier-v4";
   const subjectBytes = new TextEncoder().encode(JSON.stringify(subjectCatalog));
   const subjectDigest = await crypto.subtle.digest("SHA-256", subjectBytes);
   const subjectVersion = [...new Uint8Array(subjectDigest)].map((byte) => byte.toString(16).padStart(2, "0")).join("").slice(0, 20);
@@ -208,7 +208,7 @@ async function understandBatch(body: any, traceId: string) {
 
   let totalBytes = 0;
   const parts: any[] = [{
-    text: `You are RxCT's academic document classifier for OAU pharmacy materials. Classify each supplied document independently. Do NOT transcribe pages or reproduce document text. Use only visible/extracted evidence; never invent evidence or infer a course code from profile context. The allowed subject catalog is: ${JSON.stringify(subjectCatalog)}. Return compact JSON only, with exactly one result per input id: {"results":[{"id":"exact input id","documentType":"past-question|lecture-notes|slides|textbook|handout|other|uncertain","titles":["max 3 short exact titles/headings"],"topics":["max 5 short visible topics"],"courseCodes":["only explicitly visible codes"],"subjectCandidates":[{"name":"one of the supplied subject names","confidence":0}],"isQuestionHeavy":false,"isHandwritten":false,"confidence":0,"evidence":"about 300 characters of literal identifying evidence"}]}. Subject candidates must be selected only from the supplied subject catalog; return at most 3 and use exact subject ids and names when possible. Return [] if none fits. Keep evidence brief and specific.`,
+    text: `You are RxCT's academic document classifier for OAU pharmacy materials. Classify each supplied document independently. Do NOT transcribe pages or reproduce document text. Use only visible/extracted evidence; never invent evidence or infer a course code from profile context. RxCT taxonomy rule: all PCT (Pharmaceutics) material belongs to Pharmaceutics, including ethical dispensing, dispensing procedures, weighing, product presentation, formulation, preparation, and related pharmaceutical product topics. Do not classify these as a separate Pharmacy Practice subject; Pharmacy Practice is not a separate subject in this taxonomy. Distinguish subjects using the document's actual evidence, not isolated generic words. The allowed subject catalog is: ${JSON.stringify(subjectCatalog)}. Return compact JSON only, with exactly one result per input id: {"results":[{"id":"exact input id","documentType":"past-question|lecture-notes|slides|textbook|handout|other|uncertain","titles":["max 3 short exact titles/headings"],"topics":["max 5 short visible topics"],"courseCodes":["only explicitly visible codes"],"subjectCandidates":[{"name":"one of the supplied subject names","confidence":0}],"isQuestionHeavy":false,"isHandwritten":false,"confidence":0,"evidence":"about 300 characters of literal identifying evidence"}]}. Subject candidates must be selected only from the supplied subject catalog; return at most 3 and use exact subject ids and names when possible. Return [] if none fits. Keep evidence brief and specific.`,
   }];
   for (const doc of misses) {
     const id = String(doc.id || "").slice(0, 100);

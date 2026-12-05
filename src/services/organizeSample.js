@@ -38,7 +38,12 @@ export function pickSamplePages(
 
 /** Head, middle and tail of a long text, so the sample spans the document. */
 export function sampleText(text, max = ORGANIZE_SAMPLE_MAX_CHARS) {
-  const clean = String(text || "").replace(/\s+/g, " ").trim();
+  // Keep line breaks: slide titles and headings are what the recognizer
+  // anchors on, and flattening them into one line hides every heading.
+  const clean = String(text || "")
+    .replace(/[^\S\r\n]+/g, " ")
+    .replace(/\s*\r?\n\s*/g, "\n")
+    .trim();
   if (clean.length <= max) return clean;
   const head = Math.floor(max * 0.5);
   const quarter = Math.floor(max * 0.25);
