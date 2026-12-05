@@ -1,5 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2.118.0";
-import { assertGeminiBatchNotTruncated, GEMINI_BATCH_MAX_OUTPUT_TOKENS } from "../_shared/geminiBatchResponse.js";
+import { assertGeminiBatchNotTruncated, assertGeminiBatchComplete, GEMINI_BATCH_MAX_OUTPUT_TOKENS } from "../_shared/geminiBatchResponse.js";
 import { buildClassificationCacheVersion, buildClassificationCacheRows, isValidContentHash, sanitizeClassificationForCache, isCacheableClassification } from "../_shared/documentClassificationCache.js";
 
 const cors = {
@@ -213,7 +213,7 @@ async function understandBatch(body: any, traceId: string) {
   for (const doc of misses) {
     const id = String(doc.id || "").slice(0, 100);
     if (!id) continue;
-    parts.push({ text: `DOCUMENT id=${id}; filename=${String(doc.filename || "").slice(0, 255)}; extracted_text=${String(doc.existing_text || "").slice(0, 2500)}` });
+    parts.push({ text: `DOCUMENT id=${id}; filename=${String(doc.filename || "").slice(0, 255)}; extracted_text=${String(doc.existing_text || "").slice(0, 6000)}` });
     const pages = Array.isArray(doc.pages) ? doc.pages.slice(0, 4) : [];
     for (const page of pages) {
       const image = decodeImage(page.image_data);
@@ -265,6 +265,19 @@ async function understandBatch(body: any, traceId: string) {
   if (!parsed || !Array.isArray(parsed.results)) {
     console.error("[RxCT document intelligence]", { traceId, event: "batch.response-parse-failed", finishReason, responseChars: raw.length, durationMs: Date.now() - startedAt });
     throw new Error("The document analysis service returned an unreadable batch result.");
+  }
+  try {
+    assertGeminiBatchComplete(parsed, misses.map((doc: any) => String(doc.id)));
+  } catch (error) {
+    console.error("[RxCT document intelligence]", {
+      traceId,
+      event: "batch.response-incomplete",
+      expectedDocuments: misses.length,
+      returnedDocuments: parsed.results.length,
+      message: error instanceof Error ? error.message : "Incomplete batch response.",
+      durationMs: Date.now() - startedAt,
+    });
+    throw error;
   }
   const allowed = new Set(misses.map((doc: any) => String(doc.id)));
   const missResults = parsed.results.filter((item: any) => allowed.has(String(item.id))).map((item: any) => {
