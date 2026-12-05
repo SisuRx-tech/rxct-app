@@ -229,7 +229,12 @@ export async function updateResource(accountId, resourceId, changes) {
   if (!existing || String(existing.accountId) !== id) {
     throw new Error("This document does not belong to the signed-in account.");
   }
-  return saveResource({ ...existing, ...changes, id: existing.id, accountId: id });
+  const updated = { ...existing, ...changes, id: existing.id, accountId: id };
+  await saveResource(updated);
+  // IndexedDB put resolves without returning the stored record. Return the
+  // committed value so upload subscribers can publish staged resources with
+  // their completed page-count and format metadata without a refresh.
+  return updated;
 }
 
 /* Legacy single-record API. */
