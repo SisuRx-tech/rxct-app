@@ -1708,8 +1708,11 @@ if (controller.signal.aborted) return;
 
         {organizeSummary && (
           <div className="libraryOrganizeSummary" role="status">
-            <strong>{organizeSummary.organized} organized</strong>
-            <span>{organizeSummary.needsMoreEvidence} still need stronger evidence</span>
+            <strong>{organizeSummary.organized} organized in this run</strong>
+            <span>{organizeSummary.needsMoreEvidence} need stronger evidence</span>
+            {organizeSummary.waiting > 0 && (
+              <span>{organizeSummary.waiting} waiting for processing or retry</span>
+            )}
           </div>
         )}
 
