@@ -85,8 +85,9 @@ function classifyPrepared(resource, profile, visualEvidence = null) {
     suggestionStrength: item.score >= 0.62 ? "strong" : "moderate",
   }));
   const resourceRecord = { ...resource };
-  delete resourceRecord.preparedIntelligence;
-  const hasUsableEvidence = suggestions.some((suggestion) => Number(suggestion.evidenceScore ?? suggestion.score) >= 0.2);
+  // Keep the richer local sample on unresolved documents so Pass 2 and durable
+  // retries do not fall back to the much smaller upload-time glimpse.
+  if (assigned || clearlyNonPharmaceutical) delete resourceRecord.preparedIntelligence;
   return {
     ...resourceRecord,
     ...(assigned ? {
