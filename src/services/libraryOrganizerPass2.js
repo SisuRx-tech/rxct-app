@@ -79,14 +79,15 @@ export async function runLibraryPass2({
     if (budgetRemaining() <= 0) { unresolved.push(resource); continue; }
     const localController = new AbortController();
     const abortLocal = () => localController.abort();
-    const isVisual = resource.glimpse?.kind === "scanned" || resource.preparedIntelligence?.kind === "visual";
+    const isVisual = resource.preparedIntelligence?.kind
+      ? resource.preparedIntelligence.kind === "visual"
+      : resource.glimpse?.kind === "scanned";
     signal?.addEventListener("abort", abortLocal, { once: true });
     try {
       const { text, resolution, visualPages = [] } = await (async () => {
         const format = getDocumentFormat(resource.name);
         const pdf = format.key === "pdf";
         const image = ["jpg", "jpeg", "png", "webp"].includes(format.key);
-        const handwritten = resource.visualEvidence?.isHandwritten === true;
         let extractedText = String(resource.preparedIntelligence?.textSample || resource.glimpse?.text || "").slice(0, 12_000);
         let method = "native-text";
         let visualPages = [];
@@ -107,13 +108,19 @@ export async function runLibraryPass2({
             onProgress: reportOcrProgress,
           });
           extractedText = [extractedText, ocr.text].filter(Boolean).join("\n\n").slice(0, 12_000);
-          visualPages = ocr.pages.filter((page) => page.imageData).slice(0, ORGANIZE_PASS2_GEMINI_PAGES)
+          const selectedPages = new Set(pickSamplePages(
+            resource.glimpse?.pageCount || resource.preparedIntelligence?.pageCount,
+            ORGANIZE_PASS2_GEMINI_PAGES,
+            2,
+          ));
+          visualPages = ocr.pages.filter((page) => page.imageData && selectedPages.has(Number(page.pageNumber)))
             .map((page) => ({ pageNumber: page.pageNumber, imageData: page.imageData }));
           method = "local-ocr";
         } else if (image && isVisual) {
           const ocr = await ocrImage(resource.blob, { signal: localController.signal, onProgress: reportOcrProgress });
           extractedText = [extractedText, ocr.text].filter(Boolean).join("\n\n").slice(0, 12_000);
-          visualPages = ocr.pages.filter((page) => page.imageData).slice(0, ORGANIZE_PASS2_GEMINI_PAGES)
+          const selectedImages = new Set(pickSamplePages(ocr.pages.length, ORGANIZE_PASS2_GEMINI_PAGES, 2));
+          visualPages = ocr.pages.filter((page, index) => page.imageData && selectedImages.has(index + 1))
             .map((page) => ({ pageNumber: page.pageNumber, imageData: page.imageData }));
           method = "local-ocr";
         } else if (["docx", "pptx", "odt", "odp"].includes(format.key)) {
@@ -125,12 +132,13 @@ export async function runLibraryPass2({
               onProgress: reportOcrProgress,
             });
             extractedText = [extractedText, ocr.text].filter(Boolean).join("\n\n").slice(0, 12_000);
-            visualPages = ocr.pages.filter((page) => page.imageData).slice(0, ORGANIZE_PASS2_GEMINI_PAGES)
+            const selectedImages = new Set(pickSamplePages(ocr.pages.length, ORGANIZE_PASS2_GEMINI_PAGES, 2));
+            visualPages = ocr.pages.filter((page, index) => page.imageData && selectedImages.has(index + 1))
               .map((page) => ({ pageNumber: page.pageNumber, imageData: page.imageData }));
             if (ocr.text) method = "local-ocr";
           }
         }
-        return { isPdf: pdf, isImage: image, isHandwritten: handwritten, isVisual, text: extractedText, resolution: method, visualPages };
+        return { isPdf: pdf, isImage: image, isVisual, text: extractedText, resolution: method, visualPages };
       })();
 
       if (visualPages.length) visualPagesByResource.set(resource.id, visualPages);
