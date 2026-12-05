@@ -13,6 +13,10 @@ export function buildClassificationCacheVersion(promptVersion, subjectVersion, p
 export function sanitizeClassificationForCache(value = {}) {
   return {
     documentType: String(value.documentType || "uncertain").slice(0, 40),
+    pharmaceuticalRelevance: ["pharmaceutical", "non-pharmaceutical", "uncertain"].includes(String(value.pharmaceuticalRelevance || "").toLowerCase())
+      ? String(value.pharmaceuticalRelevance).toLowerCase()
+      : "uncertain",
+    pharmaceuticalRelevanceConfidence: Math.max(0, Math.min(100, Number(value.pharmaceuticalRelevanceConfidence) || 0)),
     subjectCandidates: (Array.isArray(value.subjectCandidates) ? value.subjectCandidates : []).slice(0, 3).map((candidate) => ({
       subjectId: String(candidate.subjectId || candidate.id || "").slice(0, 100),
       name: String(candidate.name || "").slice(0, 100),
