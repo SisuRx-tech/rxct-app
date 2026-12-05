@@ -59,13 +59,16 @@ function scoreSubject(subject, document) {
   const titleInFilename = titlePhrases.some((phrase) => includesPhrase(filename, phrase));
   const titleInFrontMatter = titlePhrases.some((phrase) => includesPhrase(firstLines, phrase));
   const titleInText = titlePhrases.some((phrase) => includesPhrase(text, phrase));
-  // A unique OAU course code in the filename or opening metadata is a strong
-  // primary anchor. Ignore codes shared by multiple subjects (e.g. ANA 203).
+  // A unique OAU course code is a strong anchor. Shared codes (e.g. ANA 203)
+  // may only disambiguate a subject when that subject is explicitly named in
+  // the filename; this prevents the shared code from choosing Anatomy over
+  // Histology (or vice versa) on its own.
   const openingIdentity = `${filename} ${firstLines}`;
-  const courseCodeMatch = (subject.courseCodes || []).some((code) =>
-    RXCT_SUBJECTS.filter((candidate) => (candidate.courseCodes || []).includes(code)).length === 1 &&
-    includesPhrase(openingIdentity, code),
-  );
+  const courseCodeMatch = (subject.courseCodes || []).some((code) => {
+    const owners = RXCT_SUBJECTS.filter((candidate) => (candidate.courseCodes || []).includes(code));
+    return includesPhrase(openingIdentity, code) &&
+      (owners.length === 1 || titleInFilename);
+  });
 
   const topicPhrases = subject.curriculumTopics || subject.keywords;
   const matchedPhrases = topicPhrases.filter((phrase) => includesPhrase(text, phrase));
@@ -78,11 +81,14 @@ function scoreSubject(subject, document) {
   // subject. Later headings are useful corroboration, but may describe a
   // different chapter or a cross-disciplinary section inside the same file.
   let score = 0;
+  // Keep the 90% silent-placement threshold. Improve evidence composition:
+  // explicit filename identity is valuable, but still needs corroboration
+  // from distinctive document content before automatic placement.
   if (courseCodeMatch) score += 0.68;
-  else if (titleInEarlyHeading) score += 0.66;
-  else if (titleInFrontMatter) score += 0.59;
-  else if (titleInFilename) score += 0.26;
-  else if (titleInLaterHeading) score += 0.20;
+  if (titleInEarlyHeading) score += courseCodeMatch ? 0.12 : 0.66;
+  else if (titleInFrontMatter) score += courseCodeMatch ? 0.10 : 0.59;
+  else if (titleInFilename) score += courseCodeMatch ? 0.16 : 0.76;
+  else if (titleInLaterHeading && !courseCodeMatch) score += 0.20;
   else if (titleInText) score += 0.10;
 
   score += Math.min(0.22, matchedPhrases.length * 0.035);
