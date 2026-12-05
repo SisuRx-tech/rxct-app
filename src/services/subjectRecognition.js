@@ -46,39 +46,45 @@ export function getSubjectProfilePrior(subject, profile = {}, evidenceScore = 0)
 function scoreSubject(subject, document) {
   const text = String(document.text || document.content || document.extractedText || "");
   const filename = String(document.filename || document.name || "");
-  const firstLines = text.split(/\r?\n/).filter(Boolean).slice(0, 24).join(" ");
-  const headings = text.split(/\r?\n/)
-    .map((line) => line.trim())
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const firstLines = lines.slice(0, 12).join(" ");
+  const headings = lines
     .filter((line) => line.length > 2 && line.length < 150)
-    .slice(0, 45)
-    .join(" ");
+    .slice(0, 45);
+  const earlyHeadings = headings.slice(0, 12).join(" ");
+  const laterHeadings = headings.slice(12).join(" ");
   const titlePhrases = [subject.name, ...subject.aliases];
-  const titleInText = titlePhrases.some((phrase) => includesPhrase(text, phrase));
-  const titleInHeading = titlePhrases.some((phrase) => includesPhrase(headings, phrase));
+  const titleInEarlyHeading = titlePhrases.some((phrase) => includesPhrase(earlyHeadings, phrase));
+  const titleInLaterHeading = titlePhrases.some((phrase) => includesPhrase(laterHeadings, phrase));
   const titleInFilename = titlePhrases.some((phrase) => includesPhrase(filename, phrase));
   const titleInFrontMatter = titlePhrases.some((phrase) => includesPhrase(firstLines, phrase));
+  const titleInText = titlePhrases.some((phrase) => includesPhrase(text, phrase));
 
   const topicPhrases = subject.curriculumTopics || subject.keywords;
   const matchedPhrases = topicPhrases.filter((phrase) => includesPhrase(text, phrase));
-  const matchedHeadings = topicPhrases.filter((phrase) => includesPhrase(headings, phrase));
+  const matchedEarlyHeadings = topicPhrases.filter((phrase) => includesPhrase(earlyHeadings, phrase));
+  const matchedLaterHeadings = topicPhrases.filter((phrase) => includesPhrase(laterHeadings, phrase));
   const matchedFilenameTerms = uniqueTerms(topicPhrases).filter((term) => includesPhrase(filename, term));
   const matchedDistinctive = [...new Set(matchedPhrases.flatMap((phrase) => uniqueTerms([phrase])))];
 
+  // The document's opening/title block and filename identify its primary
+  // subject. Later headings are useful corroboration, but may describe a
+  // different chapter or a cross-disciplinary section inside the same file.
   let score = 0;
-  if (titleInHeading) score += 0.62;
+  if (titleInEarlyHeading) score += 0.62;
   else if (titleInFrontMatter) score += 0.55;
-  else if (titleInText) score += 0.43;
-  if (titleInFilename) score += 0.22;
-  score += Math.min(0.34, matchedPhrases.length * 0.055);
-  score += Math.min(0.12, matchedHeadings.length * 0.04);
+  else if (titleInFilename) score += 0.22;
+  else if (titleInLaterHeading) score += 0.20;
+  else if (titleInText) score += 0.10;
+
+  score += Math.min(0.22, matchedPhrases.length * 0.035);
+  score += Math.min(0.12, matchedEarlyHeadings.length * 0.04);
+  score += Math.min(0.08, matchedLaterHeadings.length * 0.02);
   score += Math.min(0.06, matchedFilenameTerms.length * 0.02);
 
-  // Penalise a generic mention of a subject in a different chapter. A
-  // recognizable title or several distinct subject terms must corroborate it.
-  const evidenceCount = matchedPhrases.length;
-  const anchored = titleInHeading || titleInFrontMatter || titleInFilename;
-  const sufficientlyDistinctive = evidenceCount >= 3 && matchedDistinctive.length >= 5;
-  if (!anchored && !sufficientlyDistinctive) score *= 0.62;
+  const earlyAnchor = titleInEarlyHeading || titleInFrontMatter || titleInFilename;
+  const sufficientlyDistinctive = matchedPhrases.length >= 3 && matchedDistinctive.length >= 5;
+  if (!earlyAnchor && !sufficientlyDistinctive) score *= 0.62;
 
   return {
     subjectId: subject.id,
@@ -89,10 +95,12 @@ function scoreSubject(subject, document) {
     curriculumCourses: subject.curriculumCourses,
     evidence: {
       titleMatch: titleInText,
-      headingMatch: titleInHeading,
+      headingMatch: titleInEarlyHeading || titleInLaterHeading,
       filenameMatch: titleInFilename,
       matchedTopics: matchedPhrases.slice(0, 12),
-      matchedHeadings: matchedHeadings.slice(0, 8),
+      matchedHeadings: [...matchedEarlyHeadings, ...matchedLaterHeadings].slice(0, 8),
+      primaryTitleMatch: titleInEarlyHeading || titleInFrontMatter || titleInFilename,
+      laterSectionTitleMatch: titleInLaterHeading,
     },
   };
 }
