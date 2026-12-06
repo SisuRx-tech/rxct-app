@@ -1,9 +1,0 @@
-filename,split,expected,expectedId,appKind,appChars,appOutcome,appGuess,appConfidence,moreKind,moreChars,moreOutcome,moreGuess,moreConfidence,moreRunnerUp
-ANA21 Dr Innih Note one.pdf,holdout,Anatomy,anatomy,scanned,0,scanned,,0,scanned,0,scanned,,0,
-Basic Organization of the Human Body .pdf,holdout,Anatomy,anatomy,scanned,19,scanned,,0,scanned,79,scanned,,0,
-Chemistry of Amino Acids and Proteins 1.pptx,holdout,Biochemistry,biochemistry,text,37,unorganized,,0,text,777,unorganized,,0,
-DISPENSING TEST QUESTIONS(COMPILED)_1.pdf,holdout,Pharmacy Practice,pharmacy-practice,scanned,21,scanned,Pharmacy Practice,24,scanned,87,scanned,Pharmacy Practice,24,
-ETHICS OF DISPENSING AND PRESENTAION OF PRODUCTS.pdf,holdout,Pharmacy Law & Ethics,pharmacy-law-ethics,text,1500,unorganized,Pharmacy Practice,81,text,6000,wrong,Pharmacy Practice,98,Pharmaceutics
-Introduction_To_Pharmacognosy.pdf,holdout,Pharmacognosy,pharmacognosy,scanned,117,scanned,Pharmacognosy,96,text,2006,correct,Pharmacognosy,98,
-"K Sembulingam - Essentials of Medical Physiology, 6th Edition.pdf",holdout,Physiology,physiology,scanned,32,scanned,Physiology,86,text,4429,correct,Physiology,97,
-vishram singh textbook of anatomy abdomen and lower limb ( PDFDrive ).pdf,holdout,Anatomy,anatomy,scanned,42,scanned,Anatomy,86,text,4547,unorganized-but-right-guess,Anatomy,86,
