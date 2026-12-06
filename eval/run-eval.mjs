@@ -189,7 +189,7 @@ async function glimpseMore(filePath, bytes) {
       await task.destroy?.();
     }
   }
-  if (["png", "jpg", "jpeg", "webp"].includes(format.key)) return { text: "", kind: "scanned" };
+  if (["png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff"].includes(format.key)) return { text: "", kind: "scanned" };
   const content = await extractDocumentContent(file, bytes);
   const text = sampleText(content.text);
   return { text, kind: classifyOfficeSampleKind(text) };
