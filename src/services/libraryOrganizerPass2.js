@@ -77,7 +77,7 @@ export async function runLibraryPass2({
         const format = getDocumentFormat(resource.name);
         const pdf = format.key === "pdf";
         const image = ["jpg", "jpeg", "png", "webp"].includes(format.key);
-        let extractedText = String(resource.preparedIntelligence?.textSample || resource.glimpse?.text || "").slice(0, 12_000);
+        let extractedText = String(resource.preparedIntelligence?.textSample || resource.glimpse?.text || "").slice(0, 64_000);
         let method = "native-text";
         let visualPages = [];
         const reportOcrProgress = (progress) => onProgress?.({
