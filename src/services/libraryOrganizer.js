@@ -358,7 +358,9 @@ export async function organizeLibrary({
         const visualPageNumbers = Array.isArray(resource.preparedIntelligence?.visualPageNumbers)
           ? resource.preparedIntelligence.visualPageNumbers
           : [];
-        const pageNumbers = (visualPageNumbers.length ? visualPageNumbers.slice(0, 2) : [1, 2])
+        const pageNumbers = (visualPageNumbers.length
+          ? [...new Set([visualPageNumbers[0], visualPageNumbers[visualPageNumbers.length - 1]])]
+          : [1, 2])
           .filter((pageNumber) => Number(pageNumber) >= 1 && Number(pageNumber) <= pageCount);
         pages = await renderPdfPagesForGemini(resource.blob, null, pageNumbers, { signal });
       } else if (["png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff"].includes(format.key)) {
