@@ -65,21 +65,6 @@ function Resources() {
           </label>
         </div>
 
-        <div className={styles.libraryActions} aria-label="Library actions">
-          <button className={styles.librarySecondaryAction} type="button">
-            <i className="fa-solid fa-arrow-up-from-bracket" aria-hidden="true" />
-            Import
-          </button>
-          <button className={styles.librarySecondaryAction} type="button">
-            <i className="fa-solid fa-arrow-down-to-bracket" aria-hidden="true" />
-            Export
-          </button>
-          <button className={styles.libraryUploadAction} type="button">
-            <i className="fa-solid fa-cloud-arrow-up" aria-hidden="true" />
-            Upload documents
-          </button>
-        </div>
-
         <div className={styles.libraryTabs} aria-label="Library sections">
           {previewTabs.map(([label, count], index) => (
             <button
@@ -105,8 +90,22 @@ function Resources() {
             </div>
           </div>
         </div>
-
       </section>
+
+      <div className={styles.libraryActions} aria-label="Library actions">
+        <button className={styles.primaryAction} type="button">
+          <i className="fa-solid fa-cloud-arrow-up" aria-hidden="true" />
+          Upload documents
+        </button>
+        <button className={styles.librarySecondaryAction} type="button">
+          <i className="fa-solid fa-arrow-up-from-bracket" aria-hidden="true" />
+          Import
+        </button>
+        <button className={styles.librarySecondaryAction} type="button">
+          <i className="fa-solid fa-arrow-down-to-bracket" aria-hidden="true" />
+          Export
+        </button>
+      </div>
     </div>
   );
 }
