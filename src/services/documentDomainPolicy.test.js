@@ -19,7 +19,9 @@ test("only strong, explicit unrelated evidence is excluded from pharmacy organiz
 });
 
 test("low confidence, incomplete evidence and pharmaceutical candidates are never excluded", () => {
+  assert.equal(isConfirmedNonPharmaceutical({ ...strongUnrelatedEvidence, confidence: 99 }), false);
   assert.equal(isConfirmedNonPharmaceutical({ ...strongUnrelatedEvidence, confidence: 98 }), false);
+  assert.equal(isConfirmedNonPharmaceutical({ ...strongUnrelatedEvidence, pharmaceuticalRelevanceConfidence: 99 }), false);
   assert.equal(isConfirmedNonPharmaceutical({ ...strongUnrelatedEvidence, pharmaceuticalRelevance: "uncertain" }), false);
   assert.equal(isConfirmedNonPharmaceutical({ ...strongUnrelatedEvidence, pharmaceuticalRelevanceConfidence: 98 }), false);
   assert.equal(isConfirmedNonPharmaceutical({ ...strongUnrelatedEvidence, topics: [] }), false);
