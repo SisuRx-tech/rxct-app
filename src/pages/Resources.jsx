@@ -139,6 +139,12 @@ function getResourceSubject(resource) {
   return subject ? { id: subject.id, name: subject.name } : null;
 }
 
+function needsLibraryOrganization(resource) {
+  if (["manual", "learned", "skipped"].includes(resource?.assignmentStatus)) return false;
+  if (resource?.organizationStatus === "not-pharmaceutical" && resource?.recognitionStatus === "not-pharmaceutical") return false;
+  return !getResourceSubject(resource) || resource?.organizationVersion !== ORGANIZATION_CLASSIFIER_VERSION;
+}
+
 function getCurriculumPlacement(resource, currentCourseIds) {
   if (resource.curriculumOverride === "include") return "explicitly-included";
   if (!resource.courseId) return "curriculum-mapping-unavailable";
