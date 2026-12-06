@@ -6,8 +6,8 @@ export function isConfirmedNonPharmaceutical(evidence = {}) {
   const literalEvidence = String(evidence.evidence || evidence.summary || "").trim();
   return String(evidence.documentType || "").toLowerCase() === "other" &&
     String(evidence.pharmaceuticalRelevance || "").toLowerCase() === "non-pharmaceutical" &&
-    Number(evidence.pharmaceuticalRelevanceConfidence) >= 99 &&
-    Number(evidence.confidence) >= 99 &&
+    Number(evidence.pharmaceuticalRelevanceConfidence) >= 100 &&
+    Number(evidence.confidence) >= 100 &&
     titles.length > 0 &&
     topics.length > 0 &&
     literalEvidence.length >= 30 &&
