@@ -372,7 +372,8 @@ function Resources() {
         busy: result.busy === true,
         jobId: result.jobId,
       });
-      notify("success", `${Number(result.organized) || 0} organized · ${unresolved.length} still need stronger evidence`);
+      const waiting = Number(result.waiting) || 0;
+      notify("success", `${Number(result.organized) || 0} organized · ${unresolved.length} need stronger evidence${waiting ? ` · ${waiting} queued for retry` : ""}`);
       setPausedOrganizeJob(null);
       pausedOrganizeJobIdRef.current = null;
     } catch (error) {
