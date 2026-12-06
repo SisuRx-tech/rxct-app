@@ -47,9 +47,9 @@ export function getResumedForegroundElapsed(persistedElapsedMs = 0, resumedAt = 
 }
 
 export function hasOrganizationPlacement(resource = {}) {
-  return Boolean(
-    resource.subjectId || resource.subject || resource.courseId || resource.course?.id
-  );
+  if (resource.subjectId && resource.subject && getSubjectById(resource.subjectId)) return true;
+  const legacyCourse = resource.course || OAU_PHARMD_COURSES.find((course) => course.id === resource.courseId);
+  return Boolean(getSubjectForCourse(legacyCourse));
 }
 
 export function isPass2Candidate(resource = {}) {
