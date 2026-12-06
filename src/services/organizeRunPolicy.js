@@ -50,6 +50,12 @@ export function hasOrganizationPlacement(resource = {}) {
   );
 }
 
+export function isPass2Candidate(resource = {}) {
+  return ["unorganized", "needs-assignment", "queued"].includes(resource.organizationStatus) &&
+    !hasOrganizationPlacement(resource) &&
+    resource.assignmentStatus !== "skipped";
+}
+
 export function restoreOrganizeCheckpoint(checkpoint = {}, eligibleIds = [], retryIds = []) {
   const eligible = new Set(eligibleIds);
   const retry = new Set(retryIds);
