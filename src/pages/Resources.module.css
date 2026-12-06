@@ -146,34 +146,27 @@
 .libraryActions {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
-  padding: 0 20px 13px;
+  margin-top: 12px;
 }
-.libraryActions button {
+.librarySecondaryAction {
   display: inline-flex;
   min-height: 37px;
   align-items: center;
   justify-content: center;
   gap: 7px;
   padding: 0 13px;
+  border: 1px solid rgba(185, 216, 208, .9);
   border-radius: 9px;
+  background: var(--surface);
+  color: var(--primary);
   font: inherit;
   font-size: .7rem;
   font-weight: 700;
   white-space: nowrap;
 }
-.librarySecondaryAction {
-  border: 1px solid rgba(185, 216, 208, .9);
-  background: var(--surface);
-  color: var(--primary);
-}
-.libraryUploadAction {
-  border: 1px solid var(--primary);
-  background: var(--primary);
-  color: var(--text-light);
-}
-.libraryActions button i { font-size: .75rem; }
+.librarySecondaryAction i { font-size: .75rem; }
 .libraryTabs {
   position: sticky;
   top: 0;
@@ -251,8 +244,8 @@
   .libraryToolbar { align-items: flex-start; flex-direction: column; gap: 11px; padding: 15px 14px 10px; }
   .libraryToolbar h2 { font-size: 1.18rem; }
   .search { width: 100%; }
-  .libraryActions { justify-content: flex-start; padding: 0 14px 11px; }
-  .libraryActions button { min-height: 36px; padding: 0 11px; }
+  .libraryActions { gap: 7px; margin-top: 10px; }
+  .librarySecondaryAction { min-height: 36px; padding: 0 11px; }
   .libraryTabs { margin: 0; padding: 10px 12px; }
   .libraryContent { min-height: 190px; padding: 12px; }
   .emptyState { align-items: flex-start; min-height: 140px; padding: 17px 14px; }
