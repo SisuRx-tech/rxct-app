@@ -281,7 +281,7 @@ async function main() {
       const placed = Boolean(
         recognition.best &&
         recognition.highConfidence &&
-        Number(recognition.confidence) >= SILENT_THRESHOLD
+        Number(recognition.confidence) >= Number(recognition.placementThreshold ?? SILENT_THRESHOLD)
       );
 
       const finalId = placed ? recognition.best.subjectId : "";
