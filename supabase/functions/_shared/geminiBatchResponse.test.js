@@ -28,3 +28,31 @@ test("rejects duplicate and unexpected document ids", () => {
     /unexpected document id/,
   );
 });
+
+test("recovers partially malformed ids while preserving recognized ids", () => {
+  const aliases = buildBatchIdAliases(["doc-a", "doc-b", "doc-c"]);
+  const normalized = normalizeBatchResultIds({
+    results: [
+      { id: "d1", title: "A" },
+      { id: "unexpected-model-id", title: "B" },
+      { id: "doc-c", title: "C" },
+    ],
+  }, aliases);
+  assert.deepEqual(normalized.results.map((item) => item.id), ["doc-a", "doc-b", "doc-c"]);
+  assert.equal(assertGeminiBatchComplete(normalized, ["doc-a", "doc-b", "doc-c"]), normalized);
+});
+
+test("does not repair duplicate recognized ids or incomplete batches", () => {
+  const aliases = buildBatchIdAliases(["doc-a", "doc-b"]);
+  const duplicate = normalizeBatchResultIds({
+    results: [{ id: "d1" }, { id: "d1" }],
+  }, aliases);
+  assert.deepEqual(duplicate.results.map((item) => item.id), ["doc-a", "doc-a"]);
+  assert.throws(() => assertGeminiBatchComplete(duplicate, ["doc-a", "doc-b"]), /duplicate/i);
+
+  const incomplete = normalizeBatchResultIds({
+    results: [{ id: "unexpected-model-id" }],
+  }, aliases);
+  assert.equal(incomplete.results[0].id, "unexpected-model-id");
+  assert.throws(() => assertGeminiBatchComplete(incomplete, ["doc-a", "doc-b"]), /unexpected|omitted/i);
+});
