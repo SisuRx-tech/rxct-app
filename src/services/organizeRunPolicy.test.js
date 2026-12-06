@@ -62,3 +62,21 @@ test("interruption recovery restores completed, queued and cumulative time from 
   assert.deepEqual([...restored.queuedIds], ["doc-c"]);
   assert.equal(getResumedForegroundElapsed(restored.foregroundElapsedMs, 200_000, 205_000), 47_000);
 });
+
+test("stale completed checkpoint entries cannot suppress documents that still need assignment", () => {
+  const restored = restoreOrganizeCheckpoint({
+    completedIds: ["unassigned-a", "already-placed", "unassigned-b"],
+    queuedIds: ["unassigned-b"],
+    foregroundElapsedMs: 12_000,
+  }, ["unassigned-a", "already-placed", "unassigned-b"], ["unassigned-a", "unassigned-b"]);
+  assert.deepEqual([...restored.completedIds], ["already-placed"]);
+  assert.deepEqual([...restored.queuedIds], ["unassigned-b"]);
+});
+
+test("placement detection recognizes subject and legacy course assignments", () => {
+  assert.equal(hasOrganizationPlacement({ subjectId: "pharmaceutics" }), true);
+  assert.equal(hasOrganizationPlacement({ subject: "Pharmaceutics" }), true);
+  assert.equal(hasOrganizationPlacement({ courseId: "PCT-201" }), true);
+  assert.equal(hasOrganizationPlacement({ course: { id: "PCT-201" } }), true);
+  assert.equal(hasOrganizationPlacement({ subjectId: null, courseId: null }), false);
+});
