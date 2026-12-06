@@ -110,10 +110,14 @@ function cloudItemToResource(item, accountId, local = null) {
     name: item.display_name || local?.name || "document.pdf",
     mimeType: document.mime_type || local?.mimeType || "application/pdf",
     size: Number(document.file_size || local?.size || 0),
-    // Local IndexedDB is authoritative for offline organization. A stale
-    // cloud row with a null course must not erase a newer local assignment.
-    courseId: item.course_id || local?.courseId || null,
-    course: item.course || local?.course || OAU_PHARMD_COURSES.find((course) => course.id === item.course_id) || null,
+    // Once the local classifier version is current, its subject-only result
+    // is authoritative. Do not resurrect stale cloud course IDs after re-audit.
+    courseId: local?.organizationVersion === ORGANIZATION_CLASSIFIER_VERSION
+      ? local?.courseId || null
+      : item.course_id || local?.courseId || null,
+    course: local?.organizationVersion === ORGANIZATION_CLASSIFIER_VERSION
+      ? local?.course || null
+      : item.course || local?.course || OAU_PHARMD_COURSES.find((course) => course.id === item.course_id) || null,
     assignmentStatus: item.assignment_status && item.assignment_status !== "unassigned"
       ? item.assignment_status
       : local?.assignmentStatus || (item.course_id ? "assigned" : "unassigned"),
