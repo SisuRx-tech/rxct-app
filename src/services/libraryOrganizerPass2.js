@@ -10,7 +10,13 @@ import { logImportFailure } from "./importDiagnostics";
 import { detectDocumentType } from "./recognition/documentTypeDetection.js";
 import { isConfirmedNonPharmaceutical } from "./documentDomainPolicy.js";
 
-function pageSample(pageCount) {
+function pageSample(pageCount, visualPageNumbers = []) {
+  const visualPages = [...new Set((visualPageNumbers || [])
+    .map((page) => Math.floor(Number(page)))
+    .filter((page) => page >= 1))];
+  if (visualPages.length) {
+    return [...new Set([visualPages[0], visualPages[Math.floor(visualPages.length / 2)]])];
+  }
   const total = Math.max(1, Math.floor(Number(pageCount) || 1));
   return [...new Set([1, Math.ceil(total / 2)])];
 }
@@ -73,13 +79,14 @@ export async function runLibraryPass2({
       : resource.glimpse?.kind === "scanned";
     signal?.addEventListener("abort", abortLocal, { once: true });
     try {
-      const { text, resolution, visualPages = [] } = await (async () => {
+      const { text, resolution, visualPages = [], visualOcrAttempted = false } = await (async () => {
         const format = getDocumentFormat(resource.name);
         const pdf = format.key === "pdf";
         const image = ["jpg", "jpeg", "png", "webp", "bmp", "gif", "tif", "tiff"].includes(format.key);
         let extractedText = String(resource.preparedIntelligence?.textSample || resource.glimpse?.text || "").slice(0, 64_000);
         let method = "native-text";
         let visualPages = [];
+        let visualOcrAttempted = false;
         const reportOcrProgress = (progress) => onProgress?.({
           stage: "ocr",
           completed: processed + (progress.total ? Number(progress.completed || 0) / Number(progress.total) : 0),
@@ -91,13 +98,17 @@ export async function runLibraryPass2({
         });
 
         if (pdf && isVisual && budgetRemaining() > 60_000) {
-          const pages = pageSample(resource.glimpse?.pageCount || resource.preparedIntelligence?.pageCount);
+          const pages = pageSample(
+            resource.preparedIntelligence?.pageCount || resource.glimpse?.pageCount,
+            resource.preparedIntelligence?.visualPageNumbers,
+          );
           const ocr = await ocrPdfPages(resource.blob, null, pages, {
             signal: localController.signal,
             includeImages: true,
             onProgress: reportOcrProgress,
             shouldStop: () => budgetRemaining() <= 15_000,
           });
+          visualOcrAttempted = ocr.pages.length > 0;
           extractedText = [extractedText, ocr.text].filter(Boolean).join("\n\n").slice(0, 64_000);
           // OCR already selected the representative first and middle pages.
           // Keep those exact rendered pages for Gemini instead of re-filtering
@@ -111,6 +122,7 @@ export async function runLibraryPass2({
             onProgress: reportOcrProgress,
             shouldStop: () => budgetRemaining() <= 15_000,
           });
+          visualOcrAttempted = ocr.pages.length > 0;
           extractedText = [extractedText, ocr.text].filter(Boolean).join("\n\n").slice(0, 64_000);
           const selectedImages = new Set(pickSamplePages(ocr.pages.length, ORGANIZE_PASS2_GEMINI_PAGES, 2));
           visualPages = ocr.pages.filter((page, index) => page.imageData && selectedImages.has(index + 1))
@@ -139,6 +151,7 @@ export async function runLibraryPass2({
               }
             }
             if (ocr) {
+              visualOcrAttempted = ocr.pages.length > 0;
               extractedText = [extractedText, ocr.text].filter(Boolean).join("\n\n").slice(0, 64_000);
               const selectedImages = new Set(pickSamplePages(ocr.pages.length, ORGANIZE_PASS2_GEMINI_PAGES, 2));
               visualPages = ocr.pages.filter((page, index) => page.imageData && selectedImages.has(index + 1))
@@ -155,7 +168,7 @@ export async function runLibraryPass2({
             }
           }
         }
-        return { isPdf: pdf, isImage: image, isVisual, text: extractedText, resolution: method, visualPages };
+        return { isPdf: pdf, isImage: image, isVisual, text: extractedText, resolution: method, visualPages, visualOcrAttempted };
       })();
 
       if (visualPages.length) visualPagesByResource.set(resource.id, visualPages);
@@ -207,7 +220,8 @@ export async function runLibraryPass2({
           assignmentStatus: "unassigned",
           recognitionStatus: "unorganized",
         }, recognition, resolution);
-        if (promoted) {
+        const needsGeminiVisualReview = isVisual && !resource.visualEvidence && !visualOcrAttempted;
+        if (promoted && !needsGeminiVisualReview) {
           await saveResource(promoted);
           stats[resolution === "local-ocr" ? "ocrResolved" : "fullTextResolved"] += 1;
           completed += 1;
@@ -293,14 +307,15 @@ export async function runLibraryPass2({
         const isVisual = resource.glimpse?.kind === "scanned" ||
           resource.preparedIntelligence?.kind === "visual";
         if (!pages.length && isVisual && format.key === "pdf") {
-          const pageCount = Math.max(1, Number(resource.glimpse?.pageCount || resource.preparedIntelligence?.pageCount) || 1);
-          pages = await renderPdfPagesForGemini(
-            resource.blob,
-            null,
-            [1, 2].filter((pageNumber) => pageNumber <= pageCount).slice(0, ORGANIZE_PASS2_GEMINI_PAGES),
-            { signal },
-          );
-        } else if (!pages.length && isVisual && ["png", "jpg", "jpeg", "webp"].includes(format.key)) {
+          const pageCount = Math.max(1, Number(resource.preparedIntelligence?.pageCount || resource.glimpse?.pageCount) || 1);
+          const visualPageNumbers = Array.isArray(resource.preparedIntelligence?.visualPageNumbers)
+            ? resource.preparedIntelligence.visualPageNumbers
+            : [];
+          const pageNumbers = visualPageNumbers.length
+            ? visualPageNumbers.slice(0, ORGANIZE_PASS2_GEMINI_PAGES)
+            : [1, 2].filter((pageNumber) => pageNumber <= pageCount).slice(0, ORGANIZE_PASS2_GEMINI_PAGES);
+          pages = await renderPdfPagesForGemini(resource.blob, null, pageNumbers, { signal });
+        } else if (!pages.length && isVisual && ["png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff"].includes(format.key)) {
           pages = [await prepareImageForGemini(resource.blob, { pageNumber: 1 })];
         }
       } catch (error) {
