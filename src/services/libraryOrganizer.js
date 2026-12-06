@@ -175,10 +175,7 @@ export async function organizeLibrary({
     // Match the library UI: every document without a subject/course placement
     // remains eligible unless the student explicitly skipped it or it was
     // verified as non-pharmaceutical. A stale pass2Completed flag must not hide it.
-    const hasSubjectPlacement = Boolean(
-      resource.subjectId || resource.subject || resource.courseId || resource.course?.id
-    );
-    const needsAssignment = !hasSubjectPlacement &&
+    const needsAssignment = !hasOrganizationPlacement(resource) &&
       resource.assignmentStatus !== "skipped" &&
       resource.recognitionStatus !== "not-pharmaceutical" &&
       resource.organizationStatus !== "not-pharmaceutical";
