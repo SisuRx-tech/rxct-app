@@ -262,7 +262,19 @@ export async function organizeLibrary({
   let organized = 0;
   let uncertain = [];
   const eligibleIds = new Set(eligible.map((resource) => resource.id));
-  const restoredCheckpoint = restoreOrganizeCheckpoint(job.checkpoint, [...eligibleIds]);
+  const retryAssignmentIds = eligible
+    .filter((resource) =>
+      !hasOrganizationPlacement(resource) &&
+      resource.assignmentStatus !== "skipped" &&
+      resource.recognitionStatus !== "not-pharmaceutical" &&
+      resource.organizationStatus !== "not-pharmaceutical"
+    )
+    .map((resource) => resource.id);
+  const restoredCheckpoint = restoreOrganizeCheckpoint(
+    job.checkpoint,
+    [...eligibleIds],
+    retryAssignmentIds,
+  );
   const completedIds = restoredCheckpoint.completedIds;
   const queuedIds = restoredCheckpoint.queuedIds;
   const forcedAuditIds = eligible
