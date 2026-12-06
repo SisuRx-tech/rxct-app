@@ -99,12 +99,10 @@ export async function runLibraryPass2({
             shouldStop: () => budgetRemaining() <= 15_000,
           });
           extractedText = [extractedText, ocr.text].filter(Boolean).join("\n\n").slice(0, 64_000);
-          const selectedPages = new Set(pickSamplePages(
-            resource.glimpse?.pageCount || resource.preparedIntelligence?.pageCount,
-            ORGANIZE_PASS2_GEMINI_PAGES,
-            2,
-          ));
-          visualPages = ocr.pages.filter((page) => page.imageData && selectedPages.has(Number(page.pageNumber)))
+          // OCR already selected the representative first and middle pages.
+          // Keep those exact rendered pages for Gemini instead of re-filtering
+          // them through a different page-selection scheme.
+          visualPages = ocr.pages.filter((page) => page.imageData)
             .map((page) => ({ pageNumber: page.pageNumber, imageData: page.imageData }));
           method = "local-ocr";
         } else if (image && isVisual && budgetRemaining() > 60_000) {
