@@ -301,6 +301,7 @@ export async function ocrEmbeddedImages(images, { signal, onProgress, shouldStop
   const pages = [];
   for (let index = 0; index < candidates.length; index += 1) {
     throwIfAborted(signal);
+    if (await shouldStop?.({ pageNumber: index + 1, index, total: candidates.length, beforePage: true })) break;
     const image = candidates[index];
     const source = new Blob([image.data], { type: image.mimeType || "image/png" });
     const prepared = await prepareImageForOcr(source);
