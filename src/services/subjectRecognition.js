@@ -172,6 +172,9 @@ function externalSubjectCandidate(document) {
   return null;
 }
 
+const MODEL_PLACEMENT_MIN = 0.8;
+const MODEL_PLACEMENT_MARGIN = 0.15;
+
 export function recognizeSubject(document, profile = {}) {
   const visualEvidence = document.visualEvidence || document.evidence || {};
   const evidenceText = [
