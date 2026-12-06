@@ -106,6 +106,7 @@ export function getSubjectForCourse(course) {
     [/pharmacy law|professional ethics|pharmacy legislation/, "pharmacy-law-ethics"],
     [/pharmacy management|pharmacy administration/, "pharmacy-administration"],
     [/public health|pharmacoepidemiology/, "public-health"],
+    [/pharmacogenomics|pharmacogenetics/, "pharmacogenomics"],
     [/pharmaceutical biotechnology|biopharmaceutical/, "pharmaceutical-biotechnology"],
     [/pharmacognosy|natural products|medicinal plants/, "pharmacognosy"],
     [/pharmaceutical microbiology|microbiology/, "pharmaceutical-microbiology"],
