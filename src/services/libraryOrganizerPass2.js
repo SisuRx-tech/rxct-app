@@ -76,7 +76,7 @@ export async function runLibraryPass2({
       const { text, resolution, visualPages = [] } = await (async () => {
         const format = getDocumentFormat(resource.name);
         const pdf = format.key === "pdf";
-        const image = ["jpg", "jpeg", "png", "webp"].includes(format.key);
+        const image = ["jpg", "jpeg", "png", "webp", "bmp", "gif", "tif", "tiff"].includes(format.key);
         let extractedText = String(resource.preparedIntelligence?.textSample || resource.glimpse?.text || "").slice(0, 64_000);
         let method = "native-text";
         let visualPages = [];
