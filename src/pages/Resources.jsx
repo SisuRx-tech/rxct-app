@@ -130,6 +130,9 @@ const LIBRARY_SUBJECTS = [...new Map(
 ).values()].sort((a, b) => a.name.localeCompare(b.name));
 
 function getResourceSubject(resource) {
+  if (!resource) return null;
+  if (!["manual", "learned"].includes(resource.assignmentStatus) &&
+      resource.organizationVersion !== ORGANIZATION_CLASSIFIER_VERSION) return null;
   if (resource?.subjectId && resource?.subject) {
     const subject = getSubjectById(resource.subjectId);
     return subject ? { id: subject.id, name: subject.name } : null;
