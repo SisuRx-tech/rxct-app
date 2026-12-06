@@ -132,7 +132,7 @@ export async function runLibraryPass2({
               .map((page) => ({ pageNumber: page.pageNumber, imageData: page.imageData }))
             : [];
           method = "local-ocr";
-        } else if (["docx", "pptx", "xlsx", "odt", "odp", "ods"].includes(format.key)) {
+        } else if (["docx", "pptx", "xlsx", "odt", "odp", "ods", "rtf", "txt", "md"].includes(format.key)) {
           const officeFile = {
             name: resource.name,
             type: resource.mimeType || resource.blob?.type || "",
