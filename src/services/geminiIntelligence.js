@@ -264,7 +264,7 @@ export async function requestGeminiBatchEvidence({ accountId, documents, signal,
         id: String(doc.id),
         filename: String(doc.filename || "document").slice(0, 255),
         content_hash: String(doc.contentHash || ""),
-        existing_text: String(doc.existingText || "").slice(0, 6000),
+        existing_text: String(doc.existingText || "").slice(0, 12_000),
         pages: doc.pages.slice(0, Number(doc.maxPages) || 2).map((page) => ({
           page_number: page.pageNumber || 1,
           image_data: page.imageData || (page.data
