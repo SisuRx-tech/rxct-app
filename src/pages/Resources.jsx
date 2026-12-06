@@ -15,6 +15,7 @@ import {
 } from "../services/resourceLibrary";
 import { importDocuments } from "../services/documentImport";
 import { organizeLibrary } from "../services/libraryOrganizer";
+import { ORGANIZATION_CLASSIFIER_VERSION } from "../services/organizeRunPolicy.js";
 import { getLibrarySectionOrder } from "../services/librarySections.js";
 import { startImportTrace, logImportEvent, logImportFailure, endImportTrace, setImportDiagnosticDeliveryEnabled } from "../services/importDiagnostics";
 import {
