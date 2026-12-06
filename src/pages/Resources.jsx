@@ -91,11 +91,6 @@ function Resources() {
           </div>
         </div>
 
-        <div className={styles.libraryFooter}>
-          <div><strong>0</strong><span>Documents</span></div>
-          <div><strong>0</strong><span>Subjects</span></div>
-          <div><strong>0</strong><span>Past questions</span></div>
-        </div>
       </section>
     </div>
   );
