@@ -210,3 +210,33 @@ test("does not use a course code shared by multiple subjects as a unique subject
   assert.equal(result.best?.subjectId, "histology");
   assert.equal(result.best?.evidence?.courseCodeMatch, false);
 });
+
+test("a decisive model subject answer is placed without needing ~98% self-reported confidence", () => {
+  for (const confidence of [85, 90, 95]) {
+    const result = recognizeSubject({
+      filename: "Carbohydrates.pdf",
+      text: "",
+      visualEvidence: { subjectCandidates: [{ name: "Biochemistry", confidence }] },
+    });
+    assert.equal(result.best.name, "Biochemistry");
+    assert.equal(result.confidence, confidence);
+    assert.equal(result.highConfidence, true);
+    assert.ok(result.confidence >= result.placementThreshold, `${confidence} should place`);
+  }
+});
+
+test("model answers that are weak, ambiguous, or contradicted locally are not silently placed", () => {
+  const weak = recognizeSubject({ filename: "x.pdf", text: "", visualEvidence: { subjectCandidates: [{ name: "Biochemistry", confidence: 70 }] } });
+  assert.ok(weak.confidence < weak.placementThreshold || weak.highConfidence === false);
+
+  const ambiguous = recognizeSubject({
+    filename: "x.pdf", text: "",
+    visualEvidence: { subjectCandidates: [{ name: "Biochemistry", confidence: 88 }, { name: "Pharmacology", confidence: 80 }] },
+  });
+  assert.ok(!(ambiguous.highConfidence && ambiguous.confidence >= ambiguous.placementThreshold));
+});
+
+test("keyword-only evidence still needs the strict bar", () => {
+  const result = recognizeSubject({ filename: "notes.pdf", text: "glucose" });
+  assert.equal(result.placementThreshold, 90);
+});
