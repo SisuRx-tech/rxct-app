@@ -47,10 +47,26 @@ async function getWorker(onProgress, signal) {
       await worker.setParameters?.({ tessedit_pageseg_mode: "6" });
       return worker;
     })();
-    workerPromise = withTimeout(initialization, OCR_INIT_TIMEOUT_MS, "Local OCR took too long to start.")
+    let timedOut = false;
+    const guardedInitialization = initialization.then(async (worker) => {
+      if (timedOut) {
+        try { await worker.terminate?.(); } catch { /* late worker is no longer needed */ }
+        throw new Error("Local OCR took too long to start.");
+      }
+      return worker;
+    });
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        reject(new Error("Local OCR took too long to start."));
+      }, OCR_INIT_TIMEOUT_MS);
+    });
+    workerPromise = Promise.race([guardedInitialization, timeout])
+      .finally(() => clearTimeout(timer))
       .catch((error) => {
-      workerPromise = null;
-      throw error;
+        workerPromise = null;
+        throw error;
       });
   }
   throwIfAborted(signal);
