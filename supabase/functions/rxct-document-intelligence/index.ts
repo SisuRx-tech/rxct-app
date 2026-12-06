@@ -1,5 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2.118.0";
-import { assertGeminiBatchNotTruncated, assertGeminiBatchComplete, GEMINI_BATCH_MAX_OUTPUT_TOKENS } from "../_shared/geminiBatchResponse.js";
+import { assertGeminiBatchNotTruncated, assertGeminiBatchComplete, buildBatchIdAliases, normalizeBatchResultIds, GEMINI_BATCH_MAX_OUTPUT_TOKENS } from "../_shared/geminiBatchResponse.js";
 import { buildClassificationCacheVersion, buildClassificationCacheRows, isValidContentHash, sanitizeClassificationForCache, isCacheableClassification } from "../_shared/documentClassificationCache.js";
 
 const cors = {
@@ -211,8 +211,12 @@ async function understandBatch(body: any, traceId: string) {
   const parts: any[] = [{
     text: `You are RxCT's academic document classifier for OAU pharmacy materials. Classify each supplied document independently. Do NOT transcribe pages or reproduce document text. Use only visible/extracted evidence; never invent evidence or infer a course code from profile context. RxCT taxonomy rule: all PCT (Pharmaceutics) material belongs to Pharmaceutics, including ethical dispensing, dispensing procedures, weighing, product presentation, formulation, preparation, and related pharmaceutical product topics. Do not classify these as a separate Pharmacy Practice subject; Pharmacy Practice is not a separate subject in this taxonomy. Distinguish subjects using the document's actual evidence, not isolated generic words. The allowed subject catalog is: ${JSON.stringify(subjectCatalog)}. Determine pharmaceutical relevance separately from course matching. Use "pharmaceutical" for pharmacy and pharmaceutical-sciences teaching, "non-pharmaceutical" only when the document is unmistakably unrelated to pharmaceutical study, and "uncertain" for interdisciplinary, prerequisite, mixed, or insufficient evidence. Never use the student's profile alone to infer relevance. Return compact JSON only, with exactly one result per input id: {"results":[{"id":"exact input id","documentType":"past-question|lecture-notes|slides|textbook|handout|other|uncertain","pharmaceuticalRelevance":"pharmaceutical|non-pharmaceutical|uncertain","pharmaceuticalRelevanceConfidence":0,"titles":["max 3 short exact titles/headings"],"topics":["max 5 short visible topics"],"courseCodes":["only explicitly visible codes"],"subjectCandidates":[{"name":"one of the supplied subject names","confidence":0}],"isQuestionHeavy":false,"isHandwritten":false,"confidence":0,"evidence":"about 300 characters of literal identifying evidence"}]}. Subject candidates must be selected only from the supplied subject catalog; return at most 3 and use exact subject ids and names when possible. Return [] if none fits. Keep evidence brief and specific.`,
   }];
+  // Send short aliases instead of 36-char UUIDs: the model was returning altered ids,
+  // which made every batch fail validation and discarded good results.
+  const idAliases = buildBatchIdAliases(misses.map((doc: any) => String(doc.id)));
+  const aliasFor = new Map(idAliases.map((entry) => [entry.id, entry.alias]));
   for (const doc of misses) {
-    const id = String(doc.id || "").slice(0, 100);
+    const id = aliasFor.get(String(doc.id)) || "";
     if (!id) continue;
     parts.push({ text: `DOCUMENT id=${id}; filename=${String(doc.filename || "").slice(0, 255)}; extracted_text=${String(doc.existing_text || "").slice(0, 6000)}` });
     const pages = Array.isArray(doc.pages) ? doc.pages.slice(0, 4) : [];
@@ -262,11 +266,12 @@ async function understandBatch(body: any, traceId: string) {
   assertGeminiBatchNotTruncated(candidate);
   const finishReason = String(candidate.finishReason || "");
   const raw = candidate?.content?.parts?.map((part: any) => part.text || "").join(" ") || "";
-  const parsed = parseModelJson(raw);
+  let parsed = parseModelJson(raw);
   if (!parsed || !Array.isArray(parsed.results)) {
     console.error("[RxCT document intelligence]", { traceId, event: "batch.response-parse-failed", finishReason, responseChars: raw.length, durationMs: Date.now() - startedAt });
     throw new Error("The document analysis service returned an unreadable batch result.");
   }
+  parsed = normalizeBatchResultIds(parsed, idAliases);
   try {
     assertGeminiBatchComplete(parsed, misses.map((doc: any) => String(doc.id)));
   } catch (error) {
