@@ -41,9 +41,12 @@ function cleanReturnedId(value) {
 }
 
 /**
- * Map ids returned by the model back to the real document ids. Resolution order: real id,
- * alias. Position is a last resort used only when NO id resolved at all and the count
- * matches. Duplicates/omissions are still rejected by assertGeminiBatchComplete afterwards.
+ * Resolve model-returned ids without discarding otherwise complete batches.
+ * When some ids are malformed, fill only the missing ids if the response has
+ * exactly one result per input and every recognized id is unique. The model
+ * prompt preserves input order, so unresolved entries map to remaining inputs
+ * in their returned order. Duplicate recognized ids remain duplicates and are
+ * rejected by assertGeminiBatchComplete.
  */
 export function normalizeBatchResultIds(parsed, aliases = []) {
   const results = Array.isArray(parsed?.results) ? parsed.results : [];
@@ -53,13 +56,27 @@ export function normalizeBatchResultIds(parsed, aliases = []) {
     const cleaned = cleanReturnedId(item?.id).toLowerCase();
     return byReal.get(cleaned) || byAlias.get(cleaned) || null;
   });
-  const nothingResolved = resolved.every((id) => !id);
-  const usePosition = nothingResolved && results.length === aliases.length;
+  const recognized = resolved.filter(Boolean);
+  const unresolvedIndexes = resolved
+    .map((id, index) => id ? -1 : index)
+    .filter((index) => index >= 0);
+  const missingIds = aliases
+    .map((entry) => entry.id)
+    .filter((id) => !recognized.includes(id));
+  const canRecoverByPosition = results.length === aliases.length &&
+    unresolvedIndexes.length === missingIds.length &&
+    new Set(recognized).size === recognized.length;
+  const recovered = [...resolved];
+  if (canRecoverByPosition) {
+    unresolvedIndexes.forEach((index, offset) => {
+      recovered[index] = missingIds[offset];
+    });
+  }
   return {
     ...parsed,
     results: results.map((item, index) => ({
       ...item,
-      id: usePosition ? aliases[index].id : resolved[index] || String(item?.id ?? ""),
+      id: recovered[index] || String(item?.id ?? ""),
     })),
   };
 }
