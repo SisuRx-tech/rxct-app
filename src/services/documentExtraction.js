@@ -157,7 +157,7 @@ async function readZipEntries(bytes, formatKey, { glimpseOnly = false } = {}) {
       selected.add("docProps/app.xml");
     } else {
       names.filter((name) => /^word\/(?:header|footer)\d+\.xml$/i.test(name)).slice(0, 2).forEach((name) => selected.add(name));
-      chooseFirstAndMiddle(names.filter((name) => /^word\/media\/[^/]+\.(?:png|jpe?g|webp|bmp)$/i.test(name)));
+      chooseFirstAndMiddle(names.filter((name) => /^word\/media\/[^/]+\.(?:png|jpe?g|webp|bmp|gif|tif|tiff)$/i.test(name)));
     }
   } else if (formatKey === "pptx") {
     const slides = names.filter((name) => /^ppt\/slides\/slide\d+\.xml$/i.test(name)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
@@ -166,7 +166,7 @@ async function readZipEntries(bytes, formatKey, { glimpseOnly = false } = {}) {
       selected.add("docProps/app.xml");
     } else {
       pickSpreadItems(slides, PPTX_ORGANIZE_MAX_SLIDES, PPTX_ORGANIZE_HEAD_SLIDES).forEach((name) => selected.add(name));
-      chooseFirstAndMiddle(names.filter((name) => /^ppt\/media\/[^/]+\.(?:png|jpe?g|webp|bmp)$/i.test(name)));
+      chooseFirstAndMiddle(names.filter((name) => /^ppt\/media\/[^/]+\.(?:png|jpe?g|webp|bmp|gif|tif|tiff)$/i.test(name)));
     }
   } else if (formatKey === "xlsx") {
     selected.add("xl/sharedStrings.xml");
