@@ -33,11 +33,11 @@ export function assertGeminiBatchComplete(parsed, expectedIds = []) {
 
 /** Short, model-friendly aliases (d1, d2, ...) for long UUID document ids. */
 export function buildBatchIdAliases(expectedIds = []) {
-  return (expectedIds || []).map((id, index) => ({ alias: \`d\${index + 1}\`, id: String(id) }));
+  return (expectedIds || []).map((id, index) => ({ alias: "d" + (index + 1), id: String(id) }));
 }
 
 function cleanReturnedId(value) {
-  return String(value ?? "").trim().replace(/^id\s*=\s*/i, "").replace(/^["'\`]+|["'\`;,\.]+$/g, "").trim();
+  return String(value ?? "").trim().replace(/^id\s*=\s*/i, "").replace(/^["'\x60]+|["'\x60;,.]+$/g, "").trim();
 }
 
 /**
