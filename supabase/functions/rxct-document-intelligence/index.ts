@@ -156,7 +156,7 @@ async function understandBatch(body: any, traceId: string) {
   const documents = Array.isArray(body.documents) ? body.documents.slice(0, 10) : [];
   if (!documents.length) throw new Error("No documents were provided for batch analysis.");
   const subjectCatalog = Array.isArray(body.subjects) ? body.subjects.slice(0, 120) : [];
-  const PROMPT_VERSION = "rxct-classifier-v4";
+  const PROMPT_VERSION = "rxct-classifier-v5";
   const subjectBytes = new TextEncoder().encode(JSON.stringify(subjectCatalog));
   const subjectDigest = await crypto.subtle.digest("SHA-256", subjectBytes);
   const subjectVersion = [...new Uint8Array(subjectDigest)].map((byte) => byte.toString(16).padStart(2, "0")).join("").slice(0, 20);
