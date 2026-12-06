@@ -93,17 +93,19 @@ function Resources() {
       </section>
 
       <div className={styles.libraryActions} aria-label="Library actions">
+        <div className={styles.librarySecondaryActions}>
+          <button className={styles.librarySecondaryAction} type="button">
+            <i className="fa-solid fa-arrow-up-from-bracket" aria-hidden="true" />
+            Import
+          </button>
+          <button className={styles.librarySecondaryAction} type="button">
+            <i className="fa-solid fa-arrow-down-to-bracket" aria-hidden="true" />
+            Export
+          </button>
+        </div>
         <button className={styles.primaryAction} type="button">
           <i className="fa-solid fa-cloud-arrow-up" aria-hidden="true" />
           Upload documents
-        </button>
-        <button className={styles.librarySecondaryAction} type="button">
-          <i className="fa-solid fa-arrow-up-from-bracket" aria-hidden="true" />
-          Import
-        </button>
-        <button className={styles.librarySecondaryAction} type="button">
-          <i className="fa-solid fa-arrow-down-to-bracket" aria-hidden="true" />
-          Export
         </button>
       </div>
     </div>
