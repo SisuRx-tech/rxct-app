@@ -107,8 +107,12 @@ export async function runLibraryPass2({
           visualPages = ocr.pages.filter((page) => page.imageData && selectedPages.has(Number(page.pageNumber)))
             .map((page) => ({ pageNumber: page.pageNumber, imageData: page.imageData }));
           method = "local-ocr";
-        } else if (image && isVisual) {
-          const ocr = await ocrImage(resource.blob, { signal: localController.signal, onProgress: reportOcrProgress });
+        } else if (image && isVisual && budgetRemaining() > 60_000) {
+          const ocr = await ocrImage(resource.blob, {
+            signal: localController.signal,
+            onProgress: reportOcrProgress,
+            shouldStop: () => budgetRemaining() <= 15_000,
+          });
           extractedText = [extractedText, ocr.text].filter(Boolean).join("\n\n").slice(0, 64_000);
           const selectedImages = new Set(pickSamplePages(ocr.pages.length, ORGANIZE_PASS2_GEMINI_PAGES, 2));
           visualPages = ocr.pages.filter((page, index) => page.imageData && selectedImages.has(index + 1))
