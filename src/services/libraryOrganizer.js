@@ -212,7 +212,7 @@ export async function organizeLibrary({
       const evidence = sample || glimpse;
       let formatKey = "";
       try { formatKey = getDocumentFormat(resource.name).key; } catch { /* unsupported formats are handled by validation */ }
-      const imageFormat = ["png", "jpg", "jpeg", "webp"].includes(formatKey);
+      const imageFormat = ["png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff"].includes(formatKey);
       const hasSampleText = Boolean(String(evidence?.text || "").trim());
       const preparedResource = {
         ...resource,
