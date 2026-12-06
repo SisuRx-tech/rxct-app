@@ -74,11 +74,12 @@ test("stale completed checkpoint entries cannot suppress documents that still ne
   assert.deepEqual([...restored.queuedIds], ["unassigned-b"]);
 });
 
-test("placement detection recognizes subject and legacy course assignments", () => {
-  assert.equal(hasOrganizationPlacement({ subjectId: "pharmaceutics" }), true);
-  assert.equal(hasOrganizationPlacement({ subject: "Pharmaceutics" }), true);
-  assert.equal(hasOrganizationPlacement({ courseId: "PCT-201" }), true);
-  assert.equal(hasOrganizationPlacement({ course: { id: "PCT-201" } }), true);
+test("placement detection requires a canonical subject or resolvable legacy course", () => {
+  assert.equal(hasOrganizationPlacement({ subjectId: "pharmaceutics", subject: "Pharmaceutics" }), true);
+  assert.equal(hasOrganizationPlacement({ subjectId: "pharmacy-practice", subject: "Pharmacy Practice" }), false);
+  assert.equal(hasOrganizationPlacement({ courseId: "pct-201" }), true);
+  assert.equal(hasOrganizationPlacement({ course: { id: "pct-201", code: "PCT 201", title: "Dispensing Practical I" } }), true);
+  assert.equal(hasOrganizationPlacement({ courseId: "unknown-course-id" }), false);
   assert.equal(hasOrganizationPlacement({ subjectId: null, courseId: null }), false);
 });
 
