@@ -16,7 +16,7 @@ function pageSample(pageCount) {
 
 function placement(resource, recognition, resolution) {
   if (resource.organizationStatus === "not-pharmaceutical" ||
-      !recognition.best || !recognition.highConfidence || recognition.confidence < SILENT_PLACEMENT_THRESHOLD) return null;
+      !recognition.best || !recognition.highConfidence || recognition.confidence < (recognition.placementThreshold ?? SILENT_PLACEMENT_THRESHOLD)) return null;
   return {
     ...resource,
     needsUserReview: false,
