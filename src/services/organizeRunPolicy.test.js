@@ -6,6 +6,7 @@ import {
   getForegroundElapsed,
   getResumedForegroundElapsed,
   restoreOrganizeCheckpoint,
+  hasOrganizationPlacement,
   canStartGeminiRequest,
   hasOrganizeBudget,
   rankPass2Candidates,
