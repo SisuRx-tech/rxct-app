@@ -78,7 +78,52 @@ export function getSubjectById(id) {
 }
 
 export function getSubjectForCourseId(courseId) {
-  return RXCT_SUBJECTS.find((subject) =>
+  const matches = RXCT_SUBJECTS.filter((subject) =>
     subject.curriculumCourses.some((course) => course.id === courseId),
-  ) || null;
+  );
+  return matches.length === 1 ? matches[0] : null;
+}
+
+export function getSubjectForCourse(course) {
+  if (!course) return null;
+  const codePrefix = String(course.code || "").trim().split(/\s+/)[0].toUpperCase();
+  const title = String(course.title || "").toLowerCase();
+  const titleRules = [
+    [/^PCT$/.test(codePrefix) ? /.+/ : /$^/, "pharmaceutics"],
+    [/biopharmaceutics|pharmacokinetic/, "pharmacokinetics"],
+    [/histolog/, "histology"],
+    [/neuroanatomy|anatomy/, "anatomy"],
+    [/molecular biology/, "external-molecular-biology"],
+    [/pharmaceutical analysis|drug quality assurance|quality assurance|quality control/, "pharmaceutical-analysis"],
+    [/radiopharmaceutical/, "radiopharmacy"],
+    [/medicinal chemistry|drug design|physical pharmaceutical chemistry|inorganic pharmaceutical chemistry|organic pharmaceutical chemistry/, "pharmaceutical-chemistry"],
+    [/pharmacotherapeutics/, "pharmacotherapeutics"],
+    [/clinical pharmacy|pharmaceutical care/, "clinical-pharmacy"],
+    [/clinical pharmacokinetic/, "pharmacokinetics"],
+    [/veterinary pharmacy|veterinary medicine/, "veterinary-pharmacy"],
+    [/electronic pharmacy|pharmacy informatics/, "pharmacy-informatics"],
+    [/pharmacoeconomic|health economics/, "pharmacoeconomics"],
+    [/pharmacy law|professional ethics|pharmacy legislation/, "pharmacy-law-ethics"],
+    [/pharmacy management|pharmacy administration/, "pharmacy-administration"],
+    [/public health|pharmacoepidemiology/, "public-health"],
+    [/pharmaceutical biotechnology|biopharmaceutical/, "pharmaceutical-biotechnology"],
+    [/pharmacognosy|natural products|medicinal plants/, "pharmacognosy"],
+    [/pharmaceutical microbiology|microbiology/, "pharmaceutical-microbiology"],
+    [/toxicology|poison science/, "toxicology"],
+    [/immunology/, "immunology"],
+    [/pathology/, "pathology"],
+    [/physiology/, "physiology"],
+    [/biochemistry/, "biochemistry"],
+    [/nutrition/, "nutrition"],
+    [/research methodology|biostatistics|project/, "research-statistics"],
+    [/pharmaceutics|dispensing|pharmaceutical preparations/, "pharmaceutics"],
+  ];
+  for (const [pattern, subjectId] of titleRules) {
+    if (!pattern.test(title)) continue;
+    return getSubjectById(subjectId);
+  }
+  const matches = RXCT_SUBJECTS.filter((subject) =>
+    subject.curriculumCourses.some((candidate) => candidate.id === course.id),
+  );
+  return matches.length === 1 ? matches[0] : null;
 }
