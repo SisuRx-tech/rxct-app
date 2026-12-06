@@ -24,6 +24,7 @@ import {
   getResumedForegroundElapsed,
   restoreOrganizeCheckpoint,
   hasOrganizationPlacement,
+  isPass2Candidate,
 } from "./organizeRunPolicy.js";
 
 const chunksOf = (items, size = 10) => {
@@ -466,9 +467,7 @@ export async function organizeLibrary({
 
   const pass2Candidates = (await getResources(accountId)).filter((item) =>
     prepared.some((candidate) => candidate.id === item.id) &&
-    ["unorganized", "needs-assignment", "queued"].includes(item.organizationStatus) &&
-    !hasOrganizationPlacement(item) &&
-    item.assignmentStatus !== "skipped",
+    isPass2Candidate(item),
   );
   let pass2Stats = { fullTextResolved: 0, ocrResolved: 0, geminiResolved: 0, neighborResolved: 0 };
   let consentRequired = false;
