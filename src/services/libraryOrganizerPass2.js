@@ -97,7 +97,7 @@ export async function runLibraryPass2({
             includeImages: true,
             onProgress: reportOcrProgress,
           });
-          extractedText = [extractedText, ocr.text].filter(Boolean).join("\n\n").slice(0, 12_000);
+          extractedText = [extractedText, ocr.text].filter(Boolean).join("\n\n").slice(0, 64_000);
           const selectedPages = new Set(pickSamplePages(
             resource.glimpse?.pageCount || resource.preparedIntelligence?.pageCount,
             ORGANIZE_PASS2_GEMINI_PAGES,
@@ -108,7 +108,7 @@ export async function runLibraryPass2({
           method = "local-ocr";
         } else if (image && isVisual) {
           const ocr = await ocrImage(resource.blob, { signal: localController.signal, onProgress: reportOcrProgress });
-          extractedText = [extractedText, ocr.text].filter(Boolean).join("\n\n").slice(0, 12_000);
+          extractedText = [extractedText, ocr.text].filter(Boolean).join("\n\n").slice(0, 64_000);
           const selectedImages = new Set(pickSamplePages(ocr.pages.length, ORGANIZE_PASS2_GEMINI_PAGES, 2));
           visualPages = ocr.pages.filter((page, index) => page.imageData && selectedImages.has(index + 1))
             .map((page) => ({ pageNumber: page.pageNumber, imageData: page.imageData }));
@@ -127,7 +127,7 @@ export async function runLibraryPass2({
               signal: localController.signal,
               onProgress: reportOcrProgress,
             });
-            extractedText = [extractedText, ocr.text].filter(Boolean).join("\n\n").slice(0, 12_000);
+            extractedText = [extractedText, ocr.text].filter(Boolean).join("\n\n").slice(0, 64_000);
             const selectedImages = new Set(pickSamplePages(ocr.pages.length, ORGANIZE_PASS2_GEMINI_PAGES, 2));
             visualPages = ocr.pages.filter((page, index) => page.imageData && selectedImages.has(index + 1))
               .map((page) => ({ pageNumber: page.pageNumber, imageData: page.imageData }));
