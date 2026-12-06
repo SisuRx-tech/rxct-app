@@ -7,6 +7,7 @@ import {
   getResumedForegroundElapsed,
   restoreOrganizeCheckpoint,
   hasOrganizationPlacement,
+  isPass2Candidate,
   canStartGeminiRequest,
   hasOrganizeBudget,
   rankPass2Candidates,
@@ -79,4 +80,27 @@ test("placement detection recognizes subject and legacy course assignments", () 
   assert.equal(hasOrganizationPlacement({ courseId: "PCT-201" }), true);
   assert.equal(hasOrganizationPlacement({ course: { id: "PCT-201" } }), true);
   assert.equal(hasOrganizationPlacement({ subjectId: null, courseId: null }), false);
+});
+
+test("Pass 2 retries unassigned documents despite stale completion flags", () => {
+  assert.equal(isPass2Candidate({
+    organizationStatus: "unorganized",
+    assignmentStatus: "unassigned",
+    pass2Completed: true,
+  }), true);
+  assert.equal(isPass2Candidate({
+    organizationStatus: "queued",
+    assignmentStatus: "unassigned",
+    pass2Completed: true,
+  }), true);
+  assert.equal(isPass2Candidate({
+    organizationStatus: "unorganized",
+    assignmentStatus: "manual",
+    subjectId: "pharmaceutics",
+    pass2Completed: true,
+  }), false);
+  assert.equal(isPass2Candidate({
+    organizationStatus: "unorganized",
+    assignmentStatus: "skipped",
+  }), false);
 });
