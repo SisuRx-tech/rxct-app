@@ -63,9 +63,13 @@ export function normalizeBatchResultIds(parsed, aliases = []) {
   const missingIds = aliases
     .map((entry) => entry.id)
     .filter((id) => !recognized.includes(id));
+  const recognizedAreInInputOrder = resolved.every((id, index) =>
+    !id || id === aliases[index]?.id,
+  );
   const canRecoverByPosition = results.length === aliases.length &&
     unresolvedIndexes.length === missingIds.length &&
-    new Set(recognized).size === recognized.length;
+    new Set(recognized).size === recognized.length &&
+    recognizedAreInInputOrder;
   const recovered = [...resolved];
   if (canRecoverByPosition) {
     unresolvedIndexes.forEach((index, offset) => {
