@@ -171,13 +171,19 @@ export async function organizeLibrary({
     // recognition policy changes; never let an old automatic placement become
     // permanently trusted just because it already has a subjectId.
     const needsAudit = resource.organizationVersion !== ORGANIZATION_CLASSIFIER_VERSION;
-    // Every visible unorganized document remains eligible, even if an earlier
-    // pass marked it complete or an identical file was already organized.
-    const explicitlyUnorganized = resource.organizationStatus === "unorganized";
-    const needsWork = needsAudit || explicitlyUnorganized ||
-      (!resource.subjectId && !resource.pass2Completed && resource.organizationStatus !== "not-pharmaceutical");
+    // Match the library UI: every document without a subject/course placement
+    // remains eligible unless the student explicitly skipped it or it was
+    // verified as non-pharmaceutical. A stale pass2Completed flag must not hide it.
+    const hasSubjectPlacement = Boolean(
+      resource.subjectId || resource.subject || resource.courseId || resource.course?.id
+    );
+    const needsAssignment = !hasSubjectPlacement &&
+      resource.assignmentStatus !== "skipped" &&
+      resource.recognitionStatus !== "not-pharmaceutical" &&
+      resource.organizationStatus !== "not-pharmaceutical";
+    const needsWork = needsAudit || needsAssignment;
     if (!needsWork) return false;
-    return needsAudit || explicitlyUnorganized || !(resource.contentHash && organizedHashes.has(resource.contentHash));
+    return needsAudit || needsAssignment || !(resource.contentHash && organizedHashes.has(resource.contentHash));
   });
   const prepared = [];
   for (const batch of chunksOf(eligible, 4)) {
