@@ -50,20 +50,16 @@ function Topbar({ onOpenPanel, panelOpen }) {
   const pageTitle =
     location.pathname === "/medicines"
       ? "Medicines"
-      : location.pathname === "/resources"
-        ? "Resources"
-        : location.pathname === "/history"
-          ? "History"
-          : "Dashboard";
+      : location.pathname === "/history"
+        ? "History"
+        : "Dashboard";
 
   const pageIcon =
     location.pathname === "/medicines"
       ? "fa-capsules"
-      : location.pathname === "/resources"
-        ? "fa-folder-open"
-        : location.pathname === "/history"
-          ? "fa-clock-rotate-left"
-          : "fa-table-columns";
+      : location.pathname === "/history"
+        ? "fa-clock-rotate-left"
+        : "fa-table-columns";
 
   // Close profile menu when clicking outside.
   useEffect(() => {
