@@ -316,8 +316,9 @@ export async function runLibraryPass2({
             ? resource.preparedIntelligence.visualPageNumbers
             : [];
           const pageNumbers = visualPageNumbers.length
-            ? visualPageNumbers.slice(0, ORGANIZE_PASS2_GEMINI_PAGES)
-            : [1, 2].filter((pageNumber) => pageNumber <= pageCount).slice(0, ORGANIZE_PASS2_GEMINI_PAGES);
+            ? pickSamplePages(visualPageNumbers.length, ORGANIZE_PASS2_GEMINI_PAGES, 2)
+              .map((index) => visualPageNumbers[index - 1])
+            : pickSamplePages(pageCount, ORGANIZE_PASS2_GEMINI_PAGES, 2);
           pages = await renderPdfPagesForGemini(resource.blob, null, pageNumbers, { signal });
         } else if (!pages.length && isVisual && ["png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff"].includes(format.key)) {
           pages = [await prepareImageForGemini(resource.blob, { pageNumber: 1 })];
