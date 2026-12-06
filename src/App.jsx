@@ -14,6 +14,7 @@ import AppLayout from "./components/layout/AppLayout";
 import Dashboard from "./pages/Dashboard";
 import Medicines from "./pages/Medicines";
 import History from "./pages/History";
+import Resources from "./pages/Resources";
 import Profile from "./pages/Profile";
 import Settings from "./pages/Settings";
 
@@ -135,6 +136,7 @@ function AuthGate() {
         <Route path="/" element={<Dashboard />} />
         <Route path="/medicines" element={<Medicines />} />
         <Route path="/history" element={<History />} />
+        <Route path="/resources" element={<Resources />} />
       </Route>
 
       <Route path="/profile" element={<Profile />} />
