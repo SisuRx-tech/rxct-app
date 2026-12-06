@@ -467,8 +467,8 @@ export async function organizeLibrary({
   const pass2Candidates = (await getResources(accountId)).filter((item) =>
     prepared.some((candidate) => candidate.id === item.id) &&
     ["unorganized", "needs-assignment", "queued"].includes(item.organizationStatus) &&
-    item.assignmentStatus !== "skipped" &&
-    !item.pass2Completed,
+    !hasOrganizationPlacement(item) &&
+    item.assignmentStatus !== "skipped",
   );
   let pass2Stats = { fullTextResolved: 0, ocrResolved: 0, geminiResolved: 0, neighborResolved: 0 };
   let consentRequired = false;
