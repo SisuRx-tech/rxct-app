@@ -6,6 +6,8 @@ export const ORGANIZE_TARGET_MS = 300_000;
 export const ORGANIZE_MAX_MS = 360_000;
 export const LAST_REQUEST_START_MS = ORGANIZE_TARGET_MS;
 import { SILENT_PLACEMENT_THRESHOLD } from "../../supabase/functions/_shared/documentClassificationCache.js";
+import { getSubjectById, getSubjectForCourse } from "../data/rxctSubjects.js";
+import { OAU_PHARMD_COURSES } from "../data/oauPharmdCourses.js";
 export { SILENT_PLACEMENT_THRESHOLD };
 export const ORGANIZE_PROGRESS_INTERVAL_MS = 250;
 export const ORGANIZE_DOCUMENT_WATCHDOG_MS = 20_000;
