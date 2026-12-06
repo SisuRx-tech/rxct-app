@@ -143,6 +143,37 @@
 }
 .search input::placeholder { color: var(--muted); opacity: 1; }
 .search input:focus { outline: 0; box-shadow: none; }
+.libraryActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 0 20px 13px;
+}
+.libraryActions button {
+  display: inline-flex;
+  min-height: 37px;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 13px;
+  border-radius: 9px;
+  font: inherit;
+  font-size: .7rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.librarySecondaryAction {
+  border: 1px solid rgba(185, 216, 208, .9);
+  background: var(--surface);
+  color: var(--primary);
+}
+.libraryUploadAction {
+  border: 1px solid var(--primary);
+  background: var(--primary);
+  color: var(--text-light);
+}
+.libraryActions button i { font-size: .75rem; }
 .libraryTabs {
   position: sticky;
   top: 0;
