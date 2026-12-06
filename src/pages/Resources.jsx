@@ -6,10 +6,10 @@ const previewSubjects = [
 ];
 
 const previewTabs = [
-  ["All documents", "0"],
-  ["By subject", "0"],
+  ["Organized", "0"],
   ["Past questions", "0"],
   ["Unorganized", "0"],
+  ["All documents", "0"],
 ];
 
 function Resources() {
