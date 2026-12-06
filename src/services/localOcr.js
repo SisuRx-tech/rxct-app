@@ -241,7 +241,7 @@ export async function renderPdfPagesForGemini(file, existingBytes, pageNumbers, 
 }
 
 export async function ocrPdfPages(file, existingBytes, pageNumbers, { signal, onProgress, shouldStop, includeImages = false } = {}) {
-  if (!pageNumbers?.length) return { pages: [], text: "", uncertainText: "", status: "not-needed" };
+  if (!pageNumbers?.length) return { pages: [], text: "", uncertainText: "", status: "not-needed", complete: false };
   // Keep the caller's validation/extraction buffer reusable for later stages.
   const bytes = existingBytes
     ? existingBytes.slice()
@@ -292,15 +292,16 @@ export async function ocrPdfPages(file, existingBytes, pageNumbers, { signal, on
     text: reliablePages.map((page) => `[OCR_PAGE ${page.pageNumber}]\n${page.text}`).join("\n\n"),
     uncertainText: uncertain.filter(Boolean).map((page) => `[OCR_UNCERTAIN_PAGE ${page.pageNumber}]\n${page.text}`).join("\n\n"),
     status: reliablePages.length ? "completed" : "low-confidence",
+    complete: pages.length === pageNumbers.length,
   };
 }
 
 export async function ocrEmbeddedImages(images, { signal, onProgress, shouldStop } = {}) {
-  if (!images?.length) return { text: "", uncertainText: "", pages: [], status: "not-needed" };
+  if (!images?.length) return { text: "", uncertainText: "", pages: [], status: "not-needed", complete: false };
   const candidates = images
     .filter((image) => Number(image?.data?.byteLength || image?.data?.size || 0) >= 8_000)
     .slice(0, 6);
-  if (!candidates.length) return { text: "", uncertainText: "", pages: [], status: "not-needed" };
+  if (!candidates.length) return { text: "", uncertainText: "", pages: [], status: "not-needed", complete: false };
   const worker = await getWorker(onProgress, signal);
   const pages = [];
   for (let index = 0; index < candidates.length; index += 1) {
@@ -324,6 +325,7 @@ export async function ocrEmbeddedImages(images, { signal, onProgress, shouldStop
     text: reliable.map((page) => `[OCR_IMAGE ${page.pageNumber}]\n${page.text}`).join("\n\n"),
     uncertainText: uncertain.map((page) => `[OCR_UNCERTAIN_IMAGE ${page.pageNumber}]\n${page.text}`).join("\n\n"),
     status: reliable.length ? "completed" : "low-confidence",
+    complete: pages.length === candidates.length,
   };
 }
 
