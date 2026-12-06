@@ -121,7 +121,7 @@ export async function runLibraryPass2({
             arrayBuffer: () => resource.blob.arrayBuffer(),
           };
           const content = await extractDocumentContent(officeFile);
-          extractedText = String(content.text || extractedText).slice(0, 12_000);
+          extractedText = String(content.text || extractedText).slice(0, 64_000);
           if (content.embeddedImages?.length) {
             const ocr = await ocrEmbeddedImages(content.embeddedImages, {
               signal: localController.signal,
