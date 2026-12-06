@@ -1686,6 +1686,7 @@ if (controller.signal.aborted) return;
           <div className="libraryOrganizeSummary" role="status">
             <strong>{organizeSummary.organized} organized</strong>
             <span>{organizeSummary.needsMoreEvidence} still need stronger evidence</span>
+            {organizeSummary.waiting > 0 && <span>{organizeSummary.waiting} queued for automatic retry</span>}
           </div>
         )}
 
