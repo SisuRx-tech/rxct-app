@@ -70,6 +70,21 @@ test("routes standalone images into the shared OCR input shape", async () => {
   assert.equal(result.embeddedImages[0].mimeType, "image/png");
 });
 
+test("accepts common BMP, GIF and TIFF scan images", async () => {
+  for (const [name, mimeType] of [
+    ["scan.bmp", "image/bmp"],
+    ["scan.gif", "image/gif"],
+    ["scan.tif", "image/tiff"],
+    ["scan.tiff", "image/tiff"],
+  ]) {
+    const image = file(name, "image bytes", mimeType);
+    assert.equal(isSupportedDocumentFile(image), true, name);
+    assert.equal(getDocumentFormat(image).key.startsWith("tif") || getDocumentFormat(image).key === name.split(".").pop(), true, name);
+    const glimpse = await extractDocumentGlimpse(image);
+    assert.equal(glimpse.kind, "scanned", name);
+  }
+});
+
 test("extracts plain text and RTF without OCR", async () => {
   const text = await extractDocumentContent(file("lecture.txt", "Heading\n\nA paragraph about pharmacognosy."));
   assert.match(text.text, /Heading/);
