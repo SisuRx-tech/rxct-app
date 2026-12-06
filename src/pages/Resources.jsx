@@ -144,6 +144,7 @@ function getResourceSubject(resource) {
 
 function needsLibraryOrganization(resource) {
   if (["manual", "learned", "skipped"].includes(resource?.assignmentStatus)) return false;
+  if (resource?.assignmentStatus === "assigned" && getResourceSubject(resource)) return false;
   if (resource?.organizationStatus === "not-pharmaceutical" && resource?.recognitionStatus === "not-pharmaceutical") return false;
   return !getResourceSubject(resource) || resource?.organizationVersion !== ORGANIZATION_CLASSIFIER_VERSION;
 }
