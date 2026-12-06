@@ -58,7 +58,7 @@ import {
   downloadPortableDocument,
   resolvePortableExport,
 } from "../services/portableLibrary";
-import { hasGeminiConsent, setGeminiConsent } from "../services/geminiIntelligence";
+import { setGeminiConsent } from "../services/geminiIntelligence";
 import styles from "./Resources.module.css";
 import "./ResourcesOverrides.css";
 
@@ -365,7 +365,7 @@ function Resources() {
       if (navigator.wakeLock?.request && document.visibilityState === "visible") {
         wakeLockRef.current = await navigator.wakeLock.request("screen").catch(() => null);
       }
-      const consentAlreadyPrompted = readAccountStorage("rxct-visual-consent-prompted-v1", false, accountId) === true;
+
       const result = await organizeLibrary({
         accountId,
         profile: { level: profileLevel, semester: profileSemester, selectedCourseIds: selectedCourses.map((course) => course.id) },
@@ -374,7 +374,9 @@ function Resources() {
         signal: controller.signal,
         onProgress: setOrganizeProgress,
         onResource: (resource) => mergeLibraryResourceUpdates([resource]),
-        skipVisual: skipVisual || (consentAlreadyPrompted && !hasGeminiConsent(accountId)),
+        // Never skip Gemini silently because of an old "Not now": without consent the
+        // organizer asks again, so scanned and unresolved documents are not left untouched.
+        skipVisual,
       });
       if (result.consentRequired) {
         setConsentOpen(true);
@@ -1947,7 +1949,7 @@ if (controller.signal.aborted) return;
               <div><span className={styles.sectionKicker}>VISUAL DOCUMENT ANALYSIS</span><h2 id="visual-consent-title">Read scanned pages?</h2></div>
             </div>
             <p className={styles.modalIntro}>
-              Some documents contain scans or photos instead of selectable text. With your permission, RxCT sends only up to two downscaled page images per document to Gemini for subject classification. Your original files remain on this device.
+              Some documents contain scans or photos instead of selectable text. With your permission, RxCT sends only up to two downscaled page images per document, or a short text excerpt when a document has text but its subject is unclear, to Gemini for subject classification. Your original files remain on this device.
             </p>
             <div className={styles.modalActions}>
               <button type="button" className={styles.secondaryButton} onClick={() => {

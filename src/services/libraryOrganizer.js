@@ -295,6 +295,25 @@ export async function organizeLibrary({
   }
 
   const visualItems = geminiAllowed ? visual.filter((item) => !completedIds.has(item.id)) : [];
+  // When Gemini is not allowed for this run, scanned/visual documents must not be left
+  // untouched and uncounted. Mark them unorganized so local OCR (pass 2) still tries
+  // them and the summary reports them.
+  if (!geminiAllowed) {
+    for (const resource of visual.filter((item) => !completedIds.has(item.id))) {
+      if (signal?.aborted) throw new DOMException("Organization was paused.", "AbortError");
+      const waiting = {
+        ...resource,
+        organizationStatus: "unorganized",
+        assignmentStatus: "unassigned",
+        recognitionStatus: "unorganized",
+        needsUserReview: true,
+        needsGeminiConsent: requireGeminiConsent,
+        updatedAt: new Date().toISOString(),
+      };
+      await saveResource(waiting);
+      onResource?.(waiting);
+    }
+  }
   const visualChunks = chunksOf(visualItems, 10);
   for (const [chunkIndex, chunk] of visualChunks.entries()) {
     if (signal?.aborted) throw new DOMException("Organization was paused.", "AbortError");
