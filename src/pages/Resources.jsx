@@ -663,7 +663,7 @@ function Resources() {
     ? Math.min(100, Math.round(((Number(organizeProgress.completed) || 0) / Number(organizeProgress.total)) * 100))
     : 0;
   const hasResources = resources.length > 0;
-  const organizeCandidates = resources.filter((item) => !getResourceSubject(item) && item.assignmentStatus !== "skipped");
+  const organizeCandidates = resources.filter(needsLibraryOrganization);
   const estimatedSeconds = Number(organizeProgress?.etaSeconds);
   const organizeEstimateLabel = Number.isFinite(estimatedSeconds) && estimatedSeconds > 0
     ? estimatedSeconds < 60 ? "under 1 min" : `about ${Math.ceil(estimatedSeconds / 60)} min`
