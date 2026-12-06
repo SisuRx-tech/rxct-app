@@ -5,9 +5,7 @@ import { MedicinesWorkspaceProvider } from "../../context/MedicinesWorkspaceCont
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import Profile from "../../pages/Profile";
 import Settings from "../../pages/Settings";
-import { useAuth } from "../../context/useAuth";
 function AppLayout() {
-  const { user } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const openPanel = (panel) => {
