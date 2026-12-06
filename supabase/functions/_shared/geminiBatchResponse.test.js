@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { assertGeminiBatchComplete } from "./geminiBatchResponse.js";
+import {
+  assertGeminiBatchComplete,
+  buildBatchIdAliases,
+  normalizeBatchResultIds,
+} from "./geminiBatchResponse.js";
 
 test("accepts a complete one-result-per-document batch", () => {
   const parsed = { results: [{ id: "a" }, { id: "b" }] };
