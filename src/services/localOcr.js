@@ -255,6 +255,7 @@ export async function ocrPdfPages(file, existingBytes, pageNumbers, { signal, on
     for (let index = 0; index < pageNumbers.length; index += 1) {
       const pageNumber = pageNumbers[index];
       throwIfAborted(signal);
+      if (await shouldStop?.({ pageNumber, index, total: pageNumbers.length, beforePage: true })) break;
       const page = await document.getPage(pageNumber);
       let canvas;
       try {
