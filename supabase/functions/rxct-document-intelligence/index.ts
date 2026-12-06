@@ -218,7 +218,7 @@ async function understandBatch(body: any, traceId: string) {
   for (const doc of misses) {
     const id = aliasFor.get(String(doc.id)) || "";
     if (!id) continue;
-    parts.push({ text: `DOCUMENT id=${id}; filename=${String(doc.filename || "").slice(0, 255)}; extracted_text=${String(doc.existing_text || "").slice(0, 6000)}` });
+    parts.push({ text: `DOCUMENT id=${id}; filename=${String(doc.filename || "").slice(0, 255)}; extracted_text=${String(doc.existing_text || "").slice(0, 12000)}` });
     const pages = Array.isArray(doc.pages) ? doc.pages.slice(0, 4) : [];
     for (const page of pages) {
       const image = decodeImage(page.image_data);
