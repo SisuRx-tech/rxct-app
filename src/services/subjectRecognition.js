@@ -1,4 +1,5 @@
 import { RXCT_SUBJECTS } from "../data/rxctSubjects.js";
+import { SILENT_PLACEMENT_THRESHOLD } from "../../supabase/functions/_shared/documentClassificationCache.js";
 
 const normalize = (value = "") => String(value)
   .normalize("NFKD")
@@ -198,10 +199,15 @@ export function recognizeSubject(document, profile = {}) {
     .map((subject) => {
       const result = scoreSubject(subject, enrichedDocument);
       const candidateConfidence = candidateMap.get(subject.id) || 0;
-      const evidenceScore = Math.min(0.98, Math.max(result.evidenceScore, candidateConfidence * 0.92));
+      // The model's own subject confidence is first-class evidence. It used to be
+      // shrunk by 8%, which meant a model answer below ~98% could never reach the
+      // silent-placement bar no matter how clear it was.
+      const evidenceScore = Math.min(0.98, Math.max(result.evidenceScore, candidateConfidence));
       const profilePrior = getSubjectProfilePrior(subject, profile, evidenceScore);
       return {
         ...result,
+        localScore: result.evidenceScore,
+        modelScore: candidateConfidence,
         evidenceScore,
         profilePrior,
         score: Math.min(1, evidenceScore + profilePrior),
@@ -238,6 +244,20 @@ export function recognizeSubject(document, profile = {}) {
     (hasExplicitAnchor || best.evidence.matchedTopics.length >= 4 ||
       (best.evidence.modelSubjectCandidate && best.evidenceScore >= 0.72) || clearExternalSubject),
   );
+  // Model-backed placement: when the answer rests on the model's subject choice
+  // (not on local keyword evidence), it is placed at a lower bar than keyword-only
+  // evidence, but only if the model is clearly decisive and local evidence does
+  // not contradict it. Anything else stays unplaced so it can be asked about.
+  const modelBacked = Boolean(best?.evidence?.modelSubjectCandidate && best.modelScore >= best.localScore);
+  const modelRunnerUp = ranked
+    .filter((candidate) => candidate.subjectId !== best?.subjectId)
+    .reduce((top, candidate) => Math.max(top, candidate.modelScore || 0), 0);
+  const localConflict = modelBacked && ranked.some((candidate) =>
+    candidate.subjectId !== best.subjectId && candidate.localScore >= 0.6 && candidate.localScore >= best.localScore + 0.1,
+  );
+  const modelDecisive = modelBacked && !localConflict && best.modelScore >= MODEL_PLACEMENT_MIN &&
+    (best.modelScore - modelRunnerUp) >= MODEL_PLACEMENT_MARGIN;
+  const placementThreshold = modelDecisive ? Math.round(MODEL_PLACEMENT_MIN * 100) : SILENT_PLACEMENT_THRESHOLD;
   const suggestions = (best && bestKnown !== best
     ? [best, ...ranked.filter((candidate) => candidate.score >= 0.22)]
     : ranked.filter((candidate) => candidate.score >= 0.22))
@@ -246,7 +266,9 @@ export function recognizeSubject(document, profile = {}) {
     best: best && best.score >= 0.2 ? best : null,
     suggestions,
     confidence: best ? Math.round(best.evidenceScore * 100) : 0,
-    highConfidence,
+    highConfidence: modelBacked && !modelDecisive ? false : highConfidence,
+    placementThreshold,
+    modelDecisive,
     ambiguous: Boolean(best && second && second.evidenceScore >= 0.3 && evidenceGap < 0.09),
     noMatch: !best || best.score < 0.2,
   };
