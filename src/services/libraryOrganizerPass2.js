@@ -90,12 +90,13 @@ export async function runLibraryPass2({
           stageElapsedMs: Date.now() - stageStartedAt,
         });
 
-        if (pdf && isVisual) {
+        if (pdf && isVisual && budgetRemaining() > 60_000) {
           const pages = pageSample(resource.glimpse?.pageCount || resource.preparedIntelligence?.pageCount);
           const ocr = await ocrPdfPages(resource.blob, null, pages, {
             signal: localController.signal,
             includeImages: true,
             onProgress: reportOcrProgress,
+            shouldStop: () => budgetRemaining() <= 15_000,
           });
           extractedText = [extractedText, ocr.text].filter(Boolean).join("\n\n").slice(0, 64_000);
           const selectedPages = new Set(pickSamplePages(
