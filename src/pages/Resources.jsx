@@ -4,6 +4,7 @@ import { useAuth } from "../context/useAuth";
 import { getSelectedCourses } from "../services/courseSelection";
 import { readAccountStorage, writeAccountStorage } from "../services/accountStorage";
 import { getCoursesForProfile, OAU_PHARMD_COURSES } from "../data/oauPharmdCourses";
+import { getSubjectById, getSubjectForCourse } from "../data/rxctSubjects.js";
 import {
   hashPdfContent,
   renameDuplicateResource,
