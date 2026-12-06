@@ -154,6 +154,22 @@ test("extracts OpenDocument XML and fails malformed archives clearly", async () 
   await assert.rejects(() => extractDocumentContent(file("broken.docx", "not a zip")), /not a readable ZIP/i);
 });
 
+test("extracts embedded images from OpenDocument and spreadsheet archives", async () => {
+  const odt = await extractDocumentContent(file("notes.odt", storedZip({
+    "content.xml": "<office:document-content><text:p>Histology notes</text:p></office:document-content>",
+    "Pictures/scan.png": "embedded image bytes",
+  })));
+  assert.equal(odt.embeddedImages.length, 1);
+  assert.equal(odt.embeddedImages[0].mimeType, "image/png");
+
+  const xlsx = await extractDocumentContent(file("notes.xlsx", storedZip({
+    "xl/worksheets/sheet1.xml": "<worksheet><sheetData><row><c><v>Histology</v></c></row></sheetData></worksheet>",
+    "xl/media/image1.png": "embedded image bytes",
+  })));
+  assert.equal(xlsx.embeddedImages.length, 1);
+  assert.equal(xlsx.embeddedImages[0].mimeType, "image/png");
+});
+
 test("short or image-only-compatible files remain insufficient for recognition", async () => {
   const result = await extractDocumentContent(file("scan.txt", "image placeholder"));
   assert.equal(result.extractionStatus, "insufficient-text");
