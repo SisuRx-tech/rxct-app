@@ -118,9 +118,11 @@ function cloudItemToResource(item, accountId, local = null) {
     course: local?.organizationVersion === ORGANIZATION_CLASSIFIER_VERSION
       ? local?.course || null
       : item.course || local?.course || OAU_PHARMD_COURSES.find((course) => course.id === item.course_id) || null,
-    assignmentStatus: item.assignment_status && item.assignment_status !== "unassigned"
-      ? item.assignment_status
-      : local?.assignmentStatus || (item.course_id ? "assigned" : "unassigned"),
+    assignmentStatus: local?.organizationVersion === ORGANIZATION_CLASSIFIER_VERSION
+      ? local?.assignmentStatus || "unassigned"
+      : item.assignment_status && item.assignment_status !== "unassigned"
+        ? item.assignment_status
+        : local?.assignmentStatus || (item.course_id ? "assigned" : "unassigned"),
     lastOpenedAt: item.last_opened_at || local?.lastOpenedAt || null,
     lastOpenedSection: item.last_opened_section || local?.lastOpenedSection || "Document",
     progress: item.progress || local?.progress || {},
