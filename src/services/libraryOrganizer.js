@@ -223,7 +223,11 @@ export async function organizeLibrary({
         course: null,
         ...(glimpse ? { glimpse, glimpseStatus: "ready" } : { glimpseStatus: "failed" }),
         preparedIntelligence: {
-          kind: ["scanned", "visual"].includes(evidence?.kind) || (!evidence && formatKey === "pdf") || (!hasSampleText && (formatKey === "pdf" || imageFormat || ["docx", "pptx", "xlsx", "odt", "odp", "ods"].includes(formatKey))) ? "visual" : "text",
+          kind: ["scanned", "visual"].includes(evidence?.kind) ||
+            (!evidence && ["pdf", "docx", "pptx", "xlsx", "odt", "odp", "ods"].includes(formatKey)) ||
+            (!hasSampleText && (formatKey === "pdf" || imageFormat || ["docx", "pptx", "xlsx", "odt", "odp", "ods"].includes(formatKey)))
+            ? "visual"
+            : "text",
           textSample: String(evidence?.text || resource.preparedIntelligence?.textSample || "").slice(0, ORGANIZE_SAMPLE_MAX_CHARS),
           visualPageNumbers: Array.isArray(evidence?.visualPageNumbers) ? evidence.visualPageNumbers : [],
           embeddedImageCount: Number(evidence?.embeddedImageCount) || 0,
