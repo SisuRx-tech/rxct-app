@@ -272,9 +272,13 @@ export async function extractDocumentContent(file, existingBytes = null) {
     else if (format.key === "pptx") text = extractPptx(entries);
     else if (format.key === "xlsx") text = extractXlsx(entries);
     else text = extractOpenDocument(entries);
-    if (format.key === "docx" || format.key === "pptx") {
+    if (["docx", "pptx", "xlsx", "odt", "odp", "ods"].includes(format.key)) {
+      const mediaPrefix = format.key === "docx" ? /^word\/media\//i
+        : format.key === "pptx" ? /^ppt\/media\//i
+        : format.key === "xlsx" ? /^xl\/media\//i
+        : /^Pictures\//i;
       embeddedImages = [...entries.entries()]
-        .filter(([name]) => /^(?:word|ppt)\/media\/[^/]+\.(?:png|jpe?g|webp|bmp|gif|tif|tiff)$/i.test(name))
+        .filter(([name]) => mediaPrefix.test(name) && /\.(?:png|jpe?g|webp|bmp|gif|tif|tiff)$/i.test(name))
         .slice(0, 6)
         .map(([name, data]) => {
           const extension = name.split(".").pop().toLowerCase();
