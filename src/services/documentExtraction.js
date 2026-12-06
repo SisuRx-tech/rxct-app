@@ -306,7 +306,7 @@ export async function extractDocumentContent(file, existingBytes = null) {
 export async function extractDocumentGlimpse(file, existingBytes = null) {
   const format = getDocumentFormat(file);
   const bytes = existingBytes || await readDocumentBytes(file);
-  const imageFormats = ["png", "jpg", "jpeg", "webp"];
+  const imageFormats = ["png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff"];
   if (imageFormats.includes(format.key)) {
     return { kind: "scanned", text: "", pageCount: 1, pageCountEstimate: false, format: format.key };
   }
