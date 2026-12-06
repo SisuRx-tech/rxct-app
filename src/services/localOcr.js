@@ -247,11 +247,15 @@ export async function ocrPdfPages(file, existingBytes, pageNumbers, { signal, on
     ? existingBytes.slice()
     : new Uint8Array(await file.arrayBuffer());
   const loadingTask = pdfjsLib.getDocument({ data: bytes });
-  const document = await loadingTask.promise;
-  const worker = await getWorker(onProgress, signal);
   const pages = [];
   const uncertain = [];
   try {
+    const document = await withTimeout(
+      loadingTask.promise,
+      20_000,
+      "The PDF took too long to open for local OCR.",
+    );
+    const worker = await getWorker(onProgress, signal);
     for (let index = 0; index < pageNumbers.length; index += 1) {
       const pageNumber = pageNumbers[index];
       throwIfAborted(signal);
