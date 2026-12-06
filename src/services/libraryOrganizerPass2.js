@@ -127,10 +127,11 @@ export async function runLibraryPass2({
           };
           const content = await extractDocumentContent(officeFile);
           extractedText = String(content.text || extractedText).slice(0, 64_000);
-          if (content.embeddedImages?.length) {
+          if (content.embeddedImages?.length && budgetRemaining() > 60_000) {
             const ocr = await ocrEmbeddedImages(content.embeddedImages, {
               signal: localController.signal,
               onProgress: reportOcrProgress,
+              shouldStop: () => budgetRemaining() <= 15_000,
             });
             extractedText = [extractedText, ocr.text].filter(Boolean).join("\n\n").slice(0, 64_000);
             const selectedImages = new Set(pickSamplePages(ocr.pages.length, ORGANIZE_PASS2_GEMINI_PAGES, 2));
