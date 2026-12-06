@@ -98,6 +98,7 @@ test("Pass 2 retries unassigned documents despite stale completion flags", () =>
     organizationStatus: "unorganized",
     assignmentStatus: "manual",
     subjectId: "pharmaceutics",
+    subject: "Pharmaceutics",
     pass2Completed: true,
   }), false);
   assert.equal(isPass2Candidate({
