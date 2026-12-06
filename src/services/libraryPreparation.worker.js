@@ -115,8 +115,9 @@ async function readOfficeSample({ name, mimeType, size }, bytes) {
   const content = await extractDocumentContent({ name, type: mimeType, size }, bytes);
   const text = sampleText(content.text);
   return {
-    kind: classifyOfficeSampleKind(text),
+    kind: content.embeddedImages?.length ? "visual" : classifyOfficeSampleKind(text),
     text,
+    embeddedImageCount: content.embeddedImages?.length || 0,
     pageCount: Math.max(1, Number(content.pageCount) || 1),
     pageCountEstimate: content.format !== "pptx",
     format: content.format,
