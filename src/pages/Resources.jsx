@@ -124,38 +124,6 @@ function cloudItemToResource(item, accountId, local = null) {
   };
 }
 
-const SUBJECT_PREFIX_LABELS = Object.freeze({
-  GST: "General Studies",
-  ENT: "Entrepreneurship",
-  ANA: "Anatomy",
-  BCH: "Biochemistry",
-  PIO: "Physiology",
-  PCG: "Pharmacognosy",
-  PCH: "Pharmaceutical Chemistry",
-  PCT: "Pharmaceutics",
-  PHM: "Pharmaceutical Microbiology",
-  PAA: "Pharmacy Practice",
-  CLI: "Clinical Pharmacy",
-  PHA: "Pharmacology",
-  SAP: "Social and Administrative Pharmacy",
-  BTG: "Pharmaceutical Biotechnology",
-  PAT: "Pathology",
-  PSM: "Pharmaceutical Research Methods",
-});
-
-function getSubjectForCourse(course) {
-  if (!course) return null;
-  const title = String(course.title || "").toLowerCase();
-  if (/biopharmaceutics|pharmacokinetic/.test(title)) return { id: "biopharmaceutics-pharmacokinetics", name: "Biopharmaceutics & Pharmacokinetics" };
-  if (/histolog|neuroanatomy|anatomy/.test(title)) return { id: "anatomy", name: "Anatomy" };
-  if (/molecular biology/.test(title)) return { id: "molecular-biology", name: "Molecular Biology" };
-  if (/medicinal chemistry|drug design|radiopharmaceutical|pharmaceutical analysis|physical pharmaceutical chemistry|inorganic pharmaceutical chemistry|organic pharmaceutical chemistry/.test(title)) return { id: "pharmaceutical-chemistry", name: "Pharmaceutical Chemistry" };
-  if (/clinical pharmacy|pharmacotherapeutics|pharmaceutical care|clinical pharmacokinetic/.test(title)) return { id: "clinical-pharmacy", name: "Clinical Pharmacy" };
-  const prefix = String(course.code || "").trim().split(/\s+/)[0].toUpperCase();
-  const name = SUBJECT_PREFIX_LABELS[prefix];
-  return name ? { id: name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""), name } : null;
-}
-
 const LIBRARY_SUBJECTS = [...new Map(
   OAU_PHARMD_COURSES.map((course) => getSubjectForCourse(course)).filter(Boolean).map((subject) => [subject.id, subject]),
 ).values()].sort((a, b) => a.name.localeCompare(b.name));
