@@ -247,10 +247,9 @@ export function recognizeSubject(document, profile = {}) {
     (hasExplicitAnchor || best.evidence.matchedTopics.length >= 4 ||
       (best.evidence.modelSubjectCandidate && best.evidenceScore >= 0.72) || clearExternalSubject),
   );
-  // Model-backed placement: when the answer rests on the model's subject choice
-  // (not on local keyword evidence), it is placed at a lower bar than keyword-only
-  // evidence, but only if the model is clearly decisive and local evidence does
-  // not contradict it. Anything else stays unplaced so it can be asked about.
+  // Model evidence may resolve the subject candidate, but it never lowers
+  // the silent-placement confidence threshold. Uncertain or conflicting results
+  // remain unplaced for the next evidence pass.
   const modelBacked = Boolean(best?.evidence?.modelSubjectCandidate && best.modelScore >= best.localScore);
   const modelRunnerUp = ranked
     .filter((candidate) => candidate.subjectId !== best?.subjectId)
@@ -260,7 +259,7 @@ export function recognizeSubject(document, profile = {}) {
   );
   const modelDecisive = modelBacked && !localConflict && best.modelScore >= MODEL_PLACEMENT_MIN &&
     (best.modelScore - modelRunnerUp) >= MODEL_PLACEMENT_MARGIN;
-  const placementThreshold = modelDecisive ? Math.round(MODEL_PLACEMENT_MIN * 100) : SILENT_PLACEMENT_THRESHOLD;
+  const placementThreshold = SILENT_PLACEMENT_THRESHOLD;
   const suggestions = (best && bestKnown !== best
     ? [best, ...ranked.filter((candidate) => candidate.score >= 0.22)]
     : ranked.filter((candidate) => candidate.score >= 0.22))
