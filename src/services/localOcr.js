@@ -7,8 +7,8 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 const MIN_RELIABLE_CONFIDENCE = 45;
 const MIN_RELIABLE_CHARS = 12;
 const MAX_IMAGE_PIXELS = 1_500_000;
-const OCR_INIT_TIMEOUT_MS = 30_000;
-const OCR_PAGE_TIMEOUT_MS = 25_000;
+const OCR_INIT_TIMEOUT_MS = 45_000;
+const OCR_PAGE_TIMEOUT_MS = 15_000;
 let workerPromise;
 
 function throwIfAborted(signal) {
