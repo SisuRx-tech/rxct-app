@@ -1614,7 +1614,7 @@ if (controller.signal.aborted) return;
                     <input
             ref={fileInput}
             type="file"
-            accept=".pdf,.docx,.pptx,.xlsx,.odt,.odp,.ods,.rtf,.txt,.md,.png,.jpg,.jpeg,.webp"
+            accept=".pdf,.docx,.pptx,.xlsx,.odt,.odp,.ods,.rtf,.txt,.md,.png,.jpg,.jpeg,.webp,.bmp,.gif,.tif,.tiff"
             multiple
             onChange={handleFile}
             hidden
