@@ -11,7 +11,8 @@ import { detectDocumentType } from "./recognition/documentTypeDetection.js";
 import { isConfirmedNonPharmaceutical } from "./documentDomainPolicy.js";
 
 function pageSample(pageCount) {
-  return pickSamplePages(pageCount, 12, 3);
+  const total = Math.max(1, Math.floor(Number(pageCount) || 1));
+  return [...new Set([1, Math.ceil(total / 2)])];
 }
 
 function placement(resource, recognition, resolution) {
