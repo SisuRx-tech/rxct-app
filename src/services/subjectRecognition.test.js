@@ -211,8 +211,18 @@ test("does not use a course code shared by multiple subjects as a unique subject
   assert.equal(result.best?.evidence?.courseCodeMatch, false);
 });
 
-test("a decisive model subject answer is placed without needing ~98% self-reported confidence", () => {
-  for (const confidence of [85, 90, 95]) {
+test("model subject evidence must meet the full silent-placement threshold", () => {
+  const belowThreshold = recognizeSubject({
+    filename: "Carbohydrates.pdf",
+    text: "",
+    visualEvidence: { subjectCandidates: [{ name: "Biochemistry", confidence: 85 }] },
+  });
+  assert.equal(belowThreshold.best.name, "Biochemistry");
+  assert.equal(belowThreshold.confidence, 85);
+  assert.equal(belowThreshold.placementThreshold, 90);
+  assert.ok(belowThreshold.confidence < belowThreshold.placementThreshold);
+
+  for (const confidence of [90, 95]) {
     const result = recognizeSubject({
       filename: "Carbohydrates.pdf",
       text: "",
@@ -221,7 +231,7 @@ test("a decisive model subject answer is placed without needing ~98% self-report
     assert.equal(result.best.name, "Biochemistry");
     assert.equal(result.confidence, confidence);
     assert.equal(result.highConfidence, true);
-    assert.ok(result.confidence >= result.placementThreshold, `${confidence} should place`);
+    assert.ok(result.confidence >= result.placementThreshold);
   }
 });
 
