@@ -272,13 +272,15 @@ export async function extractDocumentContent(file, existingBytes = null) {
     else text = extractOpenDocument(entries);
     if (format.key === "docx" || format.key === "pptx") {
       embeddedImages = [...entries.entries()]
-        .filter(([name]) => /^(?:word|ppt)\/media\/[^/]+\.(?:png|jpe?g|webp|bmp)$/i.test(name))
+        .filter(([name]) => /^(?:word|ppt)\/media\/[^/]+\.(?:png|jpe?g|webp|bmp|gif|tif|tiff)$/i.test(name))
         .slice(0, 6)
-        .map(([name, data]) => ({
-          name,
-          data,
-          mimeType: name.toLowerCase().endsWith(".jpg") || name.toLowerCase().endsWith(".jpeg") ? "image/jpeg" : `image/${name.split(".").pop().toLowerCase()}`,
-        }));
+        .map(([name, data]) => {
+          const extension = name.split(".").pop().toLowerCase();
+          const mimeType = ["jpg", "jpeg"].includes(extension) ? "image/jpeg"
+            : ["tif", "tiff"].includes(extension) ? "image/tiff"
+            : `image/${extension}`;
+          return { name, data, mimeType };
+        });
     }
   }
   const cleaned = cleanText(text);
