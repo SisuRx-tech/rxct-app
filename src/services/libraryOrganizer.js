@@ -354,14 +354,14 @@ export async function organizeLibrary({
       let pages = [];
       const format = getDocumentFormat(resource.name);
       if (format.key === "pdf") {
-        const pageCount = Math.max(1, Number(resource.glimpse?.pageCount) || 1);
-        pages = await renderPdfPagesForGemini(
-          resource.blob,
-          null,
-          [1, 2].filter((pageNumber) => pageNumber <= pageCount),
-          { signal },
-        );
-      } else if (["png", "jpg", "jpeg", "webp"].includes(format.key)) {
+        const pageCount = Math.max(1, Number(resource.preparedIntelligence?.pageCount || resource.glimpse?.pageCount) || 1);
+        const visualPageNumbers = Array.isArray(resource.preparedIntelligence?.visualPageNumbers)
+          ? resource.preparedIntelligence.visualPageNumbers
+          : [];
+        const pageNumbers = (visualPageNumbers.length ? visualPageNumbers.slice(0, 2) : [1, 2])
+          .filter((pageNumber) => Number(pageNumber) >= 1 && Number(pageNumber) <= pageCount);
+        pages = await renderPdfPagesForGemini(resource.blob, null, pageNumbers, { signal });
+      } else if (["png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff"].includes(format.key)) {
         pages = [await prepareImageForGemini(resource.blob, { pageNumber: 1 })];
       }
       return {
