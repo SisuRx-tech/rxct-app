@@ -55,4 +55,10 @@ test("does not repair duplicate recognized ids or incomplete batches", () => {
   }, aliases);
   assert.equal(incomplete.results[0].id, "unexpected-model-id");
   assert.throws(() => assertGeminiBatchComplete(incomplete, ["doc-a", "doc-b"]), /unexpected|omitted/i);
+
+  const reordered = normalizeBatchResultIds({
+    results: [{ id: "d2" }, { id: "unexpected-model-id" }],
+  }, aliases);
+  assert.deepEqual(reordered.results.map((item) => item.id), ["doc-b", "unexpected-model-id"]);
+  assert.throws(() => assertGeminiBatchComplete(reordered, ["doc-a", "doc-b"]), /unexpected|omitted/i);
 });
