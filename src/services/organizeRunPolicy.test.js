@@ -103,6 +103,18 @@ test("Pass 2 retries unassigned documents despite stale completion flags", () =>
   }), false);
   assert.equal(isPass2Candidate({
     organizationStatus: "unorganized",
+    assignmentStatus: "assigned",
+    courseId: "pct-201",
+    pass2Completed: true,
+  }), false);
+  assert.equal(isPass2Candidate({
+    organizationStatus: "unorganized",
+    assignmentStatus: "assigned",
+    courseId: "unknown-course-id",
+    pass2Completed: true,
+  }), true);
+  assert.equal(isPass2Candidate({
+    organizationStatus: "unorganized",
     assignmentStatus: "skipped",
   }), false);
 });
