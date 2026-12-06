@@ -88,8 +88,8 @@ export function getSubjectForCourse(course) {
   if (!course) return null;
   const codePrefix = String(course.code || "").trim().split(/\s+/)[0].toUpperCase();
   const title = String(course.title || "").toLowerCase();
+  if (codePrefix === "PCT") return getSubjectById("pharmaceutics");
   const titleRules = [
-    [/^PCT$/.test(codePrefix) ? /.+/ : /$^/, "pharmaceutics"],
     [/biopharmaceutics|pharmacokinetic/, "pharmacokinetics"],
     [/histolog/, "histology"],
     [/neuroanatomy|anatomy/, "anatomy"],
