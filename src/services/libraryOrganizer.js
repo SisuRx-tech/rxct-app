@@ -23,6 +23,7 @@ import {
   ORGANIZE_PROGRESS_INTERVAL_MS,
   getResumedForegroundElapsed,
   restoreOrganizeCheckpoint,
+  hasOrganizationPlacement,
 } from "./organizeRunPolicy.js";
 
 const chunksOf = (items, size = 10) => {
