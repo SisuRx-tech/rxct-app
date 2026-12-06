@@ -104,7 +104,7 @@ export function getSubjectForCourse(course) {
     [/electronic pharmacy|pharmacy informatics/, "pharmacy-informatics"],
     [/pharmacoeconomic|health economics/, "pharmacoeconomics"],
     [/pharmacy law|professional ethics|pharmacy legislation/, "pharmacy-law-ethics"],
-    [/pharmacy management|pharmacy administration/, "pharmacy-administration"],
+    [/pharmacy management|pharmacy administration|administrative pharmacy|social and administrative pharmacy/, "pharmacy-administration"],
     [/public health|pharmacoepidemiology/, "public-health"],
     [/pharmacogenomics|pharmacogenetics/, "pharmacogenomics"],
     [/pharmaceutical biotechnology|biopharmaceutical/, "pharmaceutical-biotechnology"],
