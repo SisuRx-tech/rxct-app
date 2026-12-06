@@ -658,9 +658,7 @@ function Resources() {
 
   const organizedResources = filteredResources.filter((item) => Boolean(getResourceSubject(item)));
   const unorganizedResources = filteredResources.filter((item) => !getResourceSubject(item));
-  const waitingToOrganizeCount = resources.filter((item) =>
-    !getResourceSubject(item) && item.assignmentStatus !== "skipped",
-  ).length;
+  const waitingToOrganizeCount = resources.filter(needsLibraryOrganization).length;
   const organizeProgressPercent = organizeProgress?.total
     ? Math.min(100, Math.round(((Number(organizeProgress.completed) || 0) / Number(organizeProgress.total)) * 100))
     : 0;
