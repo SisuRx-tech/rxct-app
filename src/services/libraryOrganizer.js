@@ -169,6 +169,7 @@ export async function organizeLibrary({
     const protectedAssignment = ["manual", "learned"].includes(resource.assignmentStatus) ||
       (resource.assignmentStatus === "skipped" && resource.recognitionStatus !== "not-pharmaceutical");
     if (protectedAssignment) return false;
+    if (resource.organizationStatus === "not-pharmaceutical" && resource.recognitionStatus === "not-pharmaceutical") return false;
     // Re-audit automatic and previously unresolved placements when the
     // recognition policy changes; never let an old automatic placement become
     // permanently trusted just because it already has a subjectId.
