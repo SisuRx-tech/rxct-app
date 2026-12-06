@@ -258,7 +258,7 @@ export async function extractDocumentContent(file, existingBytes = null) {
   const bytes = existingBytes || await readDocumentBytes(file);
   let text;
   let embeddedImages = [];
-  if (["png", "jpg", "jpeg", "webp"].includes(format.key)) {
+  if (["png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff"].includes(format.key)) {
     embeddedImages = [{ name: file.name || `image.${format.key}`, data: bytes, mimeType: format.mimeType }];
     text = "";
   } else if (format.key === "txt" || format.key === "md") text = decode(bytes);
