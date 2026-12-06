@@ -16,6 +16,10 @@ const FORMATS = {
   jpg: { extension: ".jpg", mimeType: "image/jpeg", label: "JPG" },
   jpeg: { extension: ".jpeg", mimeType: "image/jpeg", label: "JPEG" },
   webp: { extension: ".webp", mimeType: "image/webp", label: "WebP" },
+  bmp: { extension: ".bmp", mimeType: "image/bmp", label: "BMP" },
+  gif: { extension: ".gif", mimeType: "image/gif", label: "GIF" },
+  tif: { extension: ".tif", mimeType: "image/tiff", label: "TIFF" },
+  tiff: { extension: ".tiff", mimeType: "image/tiff", label: "TIFF" },
 };
 
 const LEGACY_BINARY = new Set([".doc", ".ppt", ".xls"]);
