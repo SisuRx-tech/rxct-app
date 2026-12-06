@@ -41,7 +41,7 @@ export function getDocumentFormat(fileOrName) {
   if (LEGACY_BINARY.has(extension)) {
     throw new Error(`${extension.slice(1).toUpperCase()} files are not supported yet. Please save this document as a modern Office format.`);
   }
-  throw new Error("This file type is not supported. Choose PDF, DOCX, PPTX, XLSX, ODT, ODP, ODS, RTF, TXT or Markdown.");
+  throw new Error("This file type is not supported. Choose PDF, DOCX, PPTX, XLSX, ODT, ODP, ODS, RTF, TXT, Markdown, PNG, JPG, WebP, BMP, GIF or TIFF.");
 }
 
 export function isSupportedDocumentFile(file) {
