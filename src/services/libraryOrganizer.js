@@ -21,7 +21,6 @@ import {
   LAST_REQUEST_START_MS,
   ORGANIZATION_CLASSIFIER_VERSION,
   ORGANIZE_PROGRESS_INTERVAL_MS,
-  canSilentlyPlace,
   getResumedForegroundElapsed,
   restoreOrganizeCheckpoint,
 } from "./organizeRunPolicy.js";
@@ -65,7 +64,7 @@ function classifyPrepared(resource, profile, visualEvidence = null) {
     ? "past-question"
     : "lecture-material";
   const clearlyNonPharmaceutical = isConfirmedNonPharmaceutical(visualEvidence || {});
-  const assigned = Boolean(!clearlyNonPharmaceutical && recognition.highConfidence && canSilentlyPlace(recognition.confidence) && recognition.best);
+  const assigned = Boolean(!clearlyNonPharmaceutical && recognition.highConfidence && recognition.confidence >= (recognition.placementThreshold ?? 90) && recognition.best);
   const suggestions = (clearlyNonPharmaceutical ? [] : recognition.suggestions || []).slice(0, 5).map((item) => ({
     subjectId: item.subjectId,
     subject: item.name,
