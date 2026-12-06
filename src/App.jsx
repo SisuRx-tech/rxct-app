@@ -1,5 +1,5 @@
 import "./App.css";
-import { } from "react";
+
 import { Routes, Route, Navigate, Link, useLocation } from "react-router-dom";
 
 import { AuthProvider } from "./context/AuthContext";
