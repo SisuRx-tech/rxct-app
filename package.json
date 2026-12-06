@@ -12,12 +12,9 @@
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.118.0",
-    "@tesseract.js-data/eng": "^1.0.0",
-    "pdfjs-dist": "^5.7.284",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
-    "react-router-dom": "^7.18.4",
-    "tesseract.js": "^7.0.0"
+    "react-router-dom": "^7.18.4"
   },
   "devDependencies": {
     "@aws-sdk/client-s3": "3.883.0",
