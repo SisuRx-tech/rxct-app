@@ -38,7 +38,7 @@ function getVisualDocuments(resources) {
     if (resource.preparedIntelligence?.kind !== "visual") return false;
     try {
       const format = getDocumentFormat(resource.name);
-      return format.key === "pdf" || ["png", "jpg", "jpeg", "webp"].includes(format.key);
+      return format.key === "pdf" || ["png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff"].includes(format.key);
     } catch {
       return false;
     }
