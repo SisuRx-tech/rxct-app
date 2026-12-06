@@ -127,17 +127,34 @@ export async function runLibraryPass2({
           };
           const content = await extractDocumentContent(officeFile);
           extractedText = String(content.text || extractedText).slice(0, 64_000);
-          if (content.embeddedImages?.length && budgetRemaining() > 60_000) {
-            const ocr = await ocrEmbeddedImages(content.embeddedImages, {
-              signal: localController.signal,
-              onProgress: reportOcrProgress,
-              shouldStop: () => budgetRemaining() <= 15_000,
-            });
-            extractedText = [extractedText, ocr.text].filter(Boolean).join("\n\n").slice(0, 64_000);
-            const selectedImages = new Set(pickSamplePages(ocr.pages.length, ORGANIZE_PASS2_GEMINI_PAGES, 2));
-            visualPages = ocr.pages.filter((page, index) => page.imageData && selectedImages.has(index + 1))
-              .map((page) => ({ pageNumber: page.pageNumber, imageData: page.imageData }));
-            if (ocr.text) method = "local-ocr";
+          if (content.embeddedImages?.length) {
+            let ocr = null;
+            if (budgetRemaining() > 60_000) {
+              try {
+                ocr = await ocrEmbeddedImages(content.embeddedImages, {
+                  signal: localController.signal,
+                  onProgress: reportOcrProgress,
+                  shouldStop: () => budgetRemaining() <= 15_000,
+                });
+              } catch (error) {
+                logImportFailure("library.organize.pass2.embedded-ocr", error, { documentId: resource.id });
+              }
+            }
+            if (ocr) {
+              extractedText = [extractedText, ocr.text].filter(Boolean).join("\n\n").slice(0, 64_000);
+              const selectedImages = new Set(pickSamplePages(ocr.pages.length, ORGANIZE_PASS2_GEMINI_PAGES, 2));
+              visualPages = ocr.pages.filter((page, index) => page.imageData && selectedImages.has(index + 1))
+                .map((page) => ({ pageNumber: page.pageNumber, imageData: page.imageData }));
+              if (ocr.text) method = "local-ocr";
+            }
+            if (!visualPages.length) {
+              visualPages = await Promise.all(content.embeddedImages
+                .slice(0, ORGANIZE_PASS2_GEMINI_PAGES)
+                .map((image, index) => prepareImageForGemini({
+                  data: image.data,
+                  mimeType: image.mimeType,
+                }, { pageNumber: index + 1 })));
+            }
           }
         }
         return { isPdf: pdf, isImage: image, isVisual, text: extractedText, resolution: method, visualPages };
