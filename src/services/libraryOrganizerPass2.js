@@ -108,13 +108,15 @@ export async function runLibraryPass2({
             onProgress: reportOcrProgress,
             shouldStop: () => budgetRemaining() <= 15_000,
           });
-          visualOcrAttempted = Boolean(ocr.text?.trim());
+          visualOcrAttempted = Boolean(ocr.text?.trim()) && ocr.complete === true;
           extractedText = [extractedText, ocr.text].filter(Boolean).join("\n\n").slice(0, 64_000);
           // OCR already selected the representative first and middle pages.
           // Keep those exact rendered pages for Gemini instead of re-filtering
           // them through a different page-selection scheme.
-          visualPages = ocr.pages.filter((page) => page.imageData)
-            .map((page) => ({ pageNumber: page.pageNumber, imageData: page.imageData }));
+          visualPages = visualOcrAttempted
+            ? ocr.pages.filter((page) => page.imageData)
+              .map((page) => ({ pageNumber: page.pageNumber, imageData: page.imageData }))
+            : [];
           method = "local-ocr";
         } else if (image && isVisual && budgetRemaining() > 60_000) {
           const ocr = await ocrImage(resource.blob, {
@@ -122,11 +124,13 @@ export async function runLibraryPass2({
             onProgress: reportOcrProgress,
             shouldStop: () => budgetRemaining() <= 15_000,
           });
-          visualOcrAttempted = Boolean(ocr.text?.trim());
+          visualOcrAttempted = Boolean(ocr.text?.trim()) && ocr.complete === true;
           extractedText = [extractedText, ocr.text].filter(Boolean).join("\n\n").slice(0, 64_000);
           const selectedImages = new Set(pickSamplePages(ocr.pages.length, ORGANIZE_PASS2_GEMINI_PAGES, 2));
-          visualPages = ocr.pages.filter((page, index) => page.imageData && selectedImages.has(index + 1))
-            .map((page) => ({ pageNumber: page.pageNumber, imageData: page.imageData }));
+          visualPages = visualOcrAttempted
+            ? ocr.pages.filter((page, index) => page.imageData && selectedImages.has(index + 1))
+              .map((page) => ({ pageNumber: page.pageNumber, imageData: page.imageData }))
+            : [];
           method = "local-ocr";
         } else if (["docx", "pptx", "xlsx", "odt", "odp", "ods"].includes(format.key)) {
           const officeFile = {
@@ -151,14 +155,14 @@ export async function runLibraryPass2({
               }
             }
             if (ocr) {
-              visualOcrAttempted = Boolean(ocr.text?.trim());
+              visualOcrAttempted = Boolean(ocr.text?.trim()) && ocr.complete === true;
               extractedText = [extractedText, ocr.text].filter(Boolean).join("\n\n").slice(0, 64_000);
               const selectedImages = new Set(pickSamplePages(ocr.pages.length, ORGANIZE_PASS2_GEMINI_PAGES, 2));
               visualPages = ocr.pages.filter((page, index) => page.imageData && selectedImages.has(index + 1))
                 .map((page) => ({ pageNumber: page.pageNumber, imageData: page.imageData }));
               if (ocr.text) method = "local-ocr";
             }
-            if (!visualPages.length) {
+            if (!visualOcrAttempted) {
               visualPages = await Promise.all(content.embeddedImages
                 .slice(0, ORGANIZE_PASS2_GEMINI_PAGES)
                 .map((image, index) => prepareImageForGemini({
