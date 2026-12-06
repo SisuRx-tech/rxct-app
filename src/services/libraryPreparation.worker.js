@@ -72,24 +72,29 @@ async function readPdfSample(bytes) {
   try {
     document = await loadingTask.promise;
     const pageCount = Number(document.numPages) || 1;
+    const sampledPageNumbers = pickSamplePages(pageCount);
     const pageTexts = [];
-    for (const pageNumber of pickSamplePages(pageCount)) {
+    const visualPageNumbers = [];
+    for (const pageNumber of sampledPageNumbers) {
       const page = await document.getPage(pageNumber);
       try {
         const content = await page.getTextContent();
-        pageTexts.push((content.items || [])
+        const pageText = (content.items || [])
           .map((item) => String(item.str || "").trim())
           .filter(Boolean)
           .join(" ")
-          .slice(0, ORGANIZE_SAMPLE_PAGE_CHARS * 2));
+          .slice(0, ORGANIZE_SAMPLE_PAGE_CHARS * 2);
+        pageTexts.push(pageText);
+        if (pageText.length < 50) visualPageNumbers.push(pageNumber);
       } finally {
         page.cleanup?.();
       }
     }
     return {
-      kind: classifyPdfSampleKind(pageTexts),
+      kind: visualPageNumbers.length ? "visual" : classifyPdfSampleKind(pageTexts),
       text: buildPdfSample(pageTexts),
       pageCount,
+      visualPageNumbers,
       pageCountEstimate: false,
       format: "pdf",
     };
