@@ -291,7 +291,7 @@ export async function ocrPdfPages(file, existingBytes, pageNumbers, { signal, on
   };
 }
 
-export async function ocrEmbeddedImages(images, { signal, onProgress } = {}) {
+export async function ocrEmbeddedImages(images, { signal, onProgress, shouldStop } = {}) {
   if (!images?.length) return { text: "", uncertainText: "", pages: [], status: "not-needed" };
   const candidates = images
     .filter((image) => Number(image?.data?.byteLength || image?.data?.size || 0) >= 8_000)
