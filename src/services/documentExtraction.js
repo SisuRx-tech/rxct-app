@@ -176,10 +176,12 @@ async function readZipEntries(bytes, formatKey, { glimpseOnly = false } = {}) {
       selected.add("docProps/app.xml");
     } else {
       chooseFirstAndMiddle(sheets);
+      chooseFirstAndMiddle(names.filter((name) => /^xl\/media\/[^/]+\.(?:png|jpe?g|webp|bmp|gif|tif|tiff)$/i.test(name)));
     }
   } else {
     selected.add("content.xml");
     if (glimpseOnly) selected.add("meta.xml");
+    else chooseFirstAndMiddle(names.filter((name) => /^Pictures\/[^/]+\.(?:png|jpe?g|webp|bmp|gif|tif|tiff)$/i.test(name)));
   }
 
   const entries = new Map();
