@@ -129,9 +129,13 @@ const LIBRARY_SUBJECTS = [...new Map(
 ).values()].sort((a, b) => a.name.localeCompare(b.name));
 
 function getResourceSubject(resource) {
-  if (resource?.subjectId && resource?.subject) return { id: resource.subjectId, name: resource.subject };
+  if (resource?.subjectId && resource?.subject) {
+    const subject = getSubjectById(resource.subjectId);
+    return subject ? { id: subject.id, name: subject.name } : null;
+  }
   const legacyCourse = resource?.course || OAU_PHARMD_COURSES.find((course) => course.id === resource?.courseId);
-  return getSubjectForCourse(legacyCourse);
+  const subject = getSubjectForCourse(legacyCourse);
+  return subject ? { id: subject.id, name: subject.name } : null;
 }
 
 function getCurriculumPlacement(resource, currentCourseIds) {
