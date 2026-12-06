@@ -167,6 +167,7 @@ export async function organizeLibrary({
   const organizedHashes = new Set(all.filter((item) => item.organizationStatus === "organized" && item.contentHash).map((item) => item.contentHash));
   const eligible = all.filter((resource) => {
     const protectedAssignment = ["manual", "learned"].includes(resource.assignmentStatus) ||
+      (resource.assignmentStatus === "assigned" && hasOrganizationPlacement(resource)) ||
       (resource.assignmentStatus === "skipped" && resource.recognitionStatus !== "not-pharmaceutical");
     if (protectedAssignment) return false;
     if (resource.organizationStatus === "not-pharmaceutical" && resource.recognitionStatus === "not-pharmaceutical") return false;
