@@ -216,6 +216,10 @@ export async function organizeLibrary({
       const hasSampleText = Boolean(String(evidence?.text || "").trim());
       const preparedResource = {
         ...resource,
+        // Eligible records are reclassified from document evidence, never from
+        // a stale legacy course assignment that could suppress Pass 2.
+        courseId: null,
+        course: null,
         ...(glimpse ? { glimpse, glimpseStatus: "ready" } : { glimpseStatus: "failed" }),
         preparedIntelligence: {
           kind: evidence?.kind === "scanned" || (!hasSampleText && (formatKey === "pdf" || imageFormat || ["docx", "pptx", "odt", "odp"].includes(formatKey))) ? "visual" : "text",
