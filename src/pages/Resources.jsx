@@ -3,10 +3,15 @@ import { useOutletContext } from "react-router-dom";
 import { useAuth } from "../context/useAuth";
 import { getSelectedCourses } from "../services/courseSelection";
 import { readAccountStorage, writeAccountStorage } from "../services/accountStorage";
-import { getCoursesForProfile, OAU_PHARMD_COURSES } from "../data/oauPharmdCourses";
+import {
+  getCoursesForProfile,
+  OAU_PHARMD_COURSES,
+  OAU_PHARMACY_COURSES,
+  OAU_BPHARM_COURSES,
+} from "../data/oauPharmdCourses";
+import { RXCT_SUBJECTS } from "../data/rxctSubjects.js";
 import {
   hashPdfContent,
-  renameDuplicateResource,
   getResources,
   recoverProcessingResources,
   removeResource,
@@ -58,7 +63,8 @@ import {
   downloadPortableDocument,
   resolvePortableExport,
 } from "../services/portableLibrary";
-import { hasGeminiConsent, setGeminiConsent } from "../services/geminiIntelligence";
+import { setGeminiConsent } from "../services/geminiIntelligence";
+import { DOCUMENT_PIPELINE_STAGES, isPipelineWorkItem } from "../services/documentPipeline.js";
 import styles from "./Resources.module.css";
 import "./ResourcesOverrides.css";
 
@@ -155,13 +161,16 @@ function getSubjectForCourse(course) {
   return name ? { id: name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""), name } : null;
 }
 
-const LIBRARY_SUBJECTS = [...new Map(
-  OAU_PHARMD_COURSES.map((course) => getSubjectForCourse(course)).filter(Boolean).map((subject) => [subject.id, subject]),
-).values()].sort((a, b) => a.name.localeCompare(b.name));
+// The assignment picker must use the canonical subject catalogue, not the
+// older course-prefix projection. Prefixes collapse Histology/Neuroanatomy
+// into Anatomy and omit subjects that have no matching PharmD prefix.
+const LIBRARY_SUBJECTS = RXCT_SUBJECTS
+  .map(({ id, name }) => ({ id, name }))
+  .sort((a, b) => a.name.localeCompare(b.name));
 
 function getResourceSubject(resource) {
   if (resource?.subjectId && resource?.subject) return { id: resource.subjectId, name: resource.subject };
-  const legacyCourse = resource?.course || OAU_PHARMD_COURSES.find((course) => course.id === resource?.courseId);
+  const legacyCourse = resource?.course || OAU_PHARMACY_COURSES.find((course) => course.id === resource?.courseId);
   return getSubjectForCourse(legacyCourse);
 }
 
@@ -286,6 +295,7 @@ function Resources() {
 
   const profile = normalizeUserProfile(user);
   const accountId = user?.id;
+  const profileProgramme = profile.programme === "BPharm" ? "BPharm" : "PharmD";
   const profileLevel = Number(
     String(profile.part || profile.level || "").match(/\d+/)?.[0],
   ) || null;
@@ -296,13 +306,16 @@ function Resources() {
       : "";
 
   const profileCourses = useMemo(() => getCoursesForProfile({
+    programme: profileProgramme,
     level: profileLevel,
     semester: profileSemester,
-  }), [profileLevel, profileSemester]);
+  }), [profileProgramme, profileLevel, profileSemester]);
+
+  const profileCatalogue = profileProgramme === "BPharm" ? OAU_BPHARM_COURSES : OAU_PHARMD_COURSES;
 
   const selectedCourses = useMemo(
-    () => accountId ? getSelectedCourses(OAU_PHARMD_COURSES, accountId) : [],
-    [accountId],
+    () => accountId ? getSelectedCourses(profileCatalogue, accountId) : [],
+    [accountId, profileCatalogue],
   );
 
   const offeredCourses = useMemo(
@@ -365,29 +378,49 @@ function Resources() {
       if (navigator.wakeLock?.request && document.visibilityState === "visible") {
         wakeLockRef.current = await navigator.wakeLock.request("screen").catch(() => null);
       }
-      const consentAlreadyPrompted = readAccountStorage("rxct-visual-consent-prompted-v1", false, accountId) === true;
       const result = await organizeLibrary({
         accountId,
-        profile: { level: profileLevel, semester: profileSemester, selectedCourseIds: selectedCourses.map((course) => course.id) },
+        profile: {
+          programme: profileProgramme,
+          level: profileLevel,
+          semester: profileSemester,
+          selectedCourseIds: selectedCourses.map((course) => course.id),
+        },
         resumeJobId,
         onJob: (job) => { organizeJobRef.current = job.id; },
         signal: controller.signal,
         onProgress: setOrganizeProgress,
-        onResource: (resource) => mergeLibraryResourceUpdates([resource]),
-        skipVisual: skipVisual || (consentAlreadyPrompted && !hasGeminiConsent(accountId)),
+        // Organization writes a private staged snapshot. Do not merge each
+        // result into the visible library; publish only after the run fully
+        // completes or expose the existing stable state while paused.
+        onResource: () => {},
+        // A previous "Not now" choice must not permanently strand queued
+        // scanned documents. A later Organize click should be able to ask for
+        // visual-analysis consent again and finish the pending library.
+        skipVisual,
       });
       if (result.consentRequired) {
         setConsentOpen(true);
         organizeResumeOnVisible.current = false;
         return;
       }
-      const updated = await getResources(accountId);
-      setResources(updated.filter(isLibraryVisibleResource));
+      // The organizer keeps staged results private while it is actively
+      // running. Once it returns paused/queued, it has published a paused
+      // snapshot and the student may inspect the resolved and waiting items.
+      if (result.busy || (!result.busy && !result.queuedIds?.length)) {
+        const updated = await getResources(accountId);
+        setResources(updated.filter(isLibraryVisibleResource));
+      }
       // Every unresolved organization result still needs a student decision.
       const unresolved = (result.uncertain || []).map((resource) => ({
         resource,
         suggestedCourseId: resource.suggestions?.[0]?.subjectId || "",
       }));
+      // The organizer returns unresolved documents for a deliberate student
+      // decision. Keep them in a real queue; without this assignment modal,
+      // organizing looked like a no-op even though classification had run.
+      setPendingResources(unresolved);
+      setPendingCourseId(unresolved[0]?.suggestedCourseId || "");
       setOrganizeSummary({
         organized: Number(result.organized) || 0,
         needsMoreEvidence: unresolved.length,
@@ -398,8 +431,17 @@ function Resources() {
         jobId: result.jobId,
       });
       notify("success", `${Number(result.organized) || 0} organized · ${unresolved.length} still need stronger evidence`);
-      setPausedOrganizeJob(null);
-      pausedOrganizeJobIdRef.current = null;
+      if (result.busy) {
+        const jobs = await getBackgroundJobs(accountId).catch(() => []);
+        const paused = jobs.find((job) => job.type === "organize" && job.id === result.jobId);
+        if (paused) {
+          setPausedOrganizeJob({ ...paused, status: "paused" });
+          pausedOrganizeJobIdRef.current = paused.id;
+        }
+      } else {
+        setPausedOrganizeJob(null);
+        pausedOrganizeJobIdRef.current = null;
+      }
     } catch (error) {
       if (error?.name === "AbortError" || controller.signal.aborted) {
         const jobs = await getBackgroundJobs(accountId).catch(() => []);
@@ -422,7 +464,7 @@ function Resources() {
       setOrganizing(false);
       if (shouldResume) globalThis.setTimeout?.(() => runOrganization({ resumeJobId: pausedOrganizeJob?.id || resumeJobId || null }), 0);
     }
-  }, [accountId, organizing, notify, profileLevel, profileSemester, selectedCourses, mergeLibraryResourceUpdates, pausedOrganizeJob?.id]);
+  }, [accountId, organizing, notify, profileProgramme, profileLevel, profileSemester, selectedCourses, pausedOrganizeJob?.id]);
 
   useEffect(() => {
     if (!accountId) return undefined;
@@ -676,13 +718,13 @@ function Resources() {
   const organizedResources = filteredResources.filter((item) => Boolean(getResourceSubject(item)));
   const unorganizedResources = filteredResources.filter((item) => !getResourceSubject(item));
   const waitingToOrganizeCount = resources.filter((item) =>
-    !getResourceSubject(item) && item.assignmentStatus !== "skipped",
+    isPipelineWorkItem(item) && !getResourceSubject(item) && item.assignmentStatus !== "skipped",
   ).length;
   const organizeProgressPercent = organizeProgress?.total
     ? Math.min(100, Math.round(((Number(organizeProgress.completed) || 0) / Number(organizeProgress.total)) * 100))
     : 0;
   const hasResources = resources.length > 0;
-  const organizeCandidates = resources.filter((item) => !getResourceSubject(item) && item.assignmentStatus !== "skipped");
+  const organizeCandidates = resources.filter((item) => isPipelineWorkItem(item) && !getResourceSubject(item) && item.assignmentStatus !== "skipped");
   const estimatedSeconds = Number(organizeProgress?.etaSeconds);
   const organizeEstimateLabel = Number.isFinite(estimatedSeconds) && estimatedSeconds > 0
     ? estimatedSeconds < 60 ? "under 1 min" : `about ${Math.ceil(estimatedSeconds / 60)} min`
@@ -697,7 +739,7 @@ function Resources() {
   const pastQuestionResources = filteredResources.filter((item) => item.documentType === "past-question");
   const librarySectionOrder = getLibrarySectionOrder(filteredResources);
 
-  const effectiveActiveTab = activeTab === "Coverage" || librarySectionOrder.some((section) => section.key === activeTab)
+  const effectiveActiveTab = librarySectionOrder.some((section) => section.key === activeTab)
     ? activeTab
     : librarySectionOrder[0]?.key || "All";
   const activeSubject = LIBRARY_SUBJECTS.find((subject) => subject.id === activeCourseId);
@@ -768,9 +810,12 @@ function Resources() {
         signal: controller.signal,
         onGlimpse: (resource) => mergeLibraryResourceUpdates([resource]),
         onProgress: (progress) => {
-          if (progress.stage === "saved" && progress.resources?.length) {
+          if (progress.resources?.length) {
             mergeLibraryResourceUpdates(progress.resources);
           }
+          // Deferred intake is post-save housekeeping. It must not reopen the
+          // upload spinner or write progress to an already completed job.
+          if (progress.stage === "intake-complete") return;
           setUploadStatus({
             status: "uploading",
             stage: progress.stage,
@@ -801,11 +846,8 @@ function Resources() {
             processedItems: checkpoint.processed || 0,
           }).catch(() => {});
         },
-        onDuplicate: async ({ item }, duplicate) => {
-          const renamed = await renameDuplicateResource(accountId, duplicate, item.name);
-          mergeLibraryResourceUpdates([renamed]);
-          return renamed;
-        },
+        onDuplicate: async () => {},
+        deferIntake: true,
         buildResource: (item, contentHash, status) => buildImportedResource(item, contentHash, accountId, status, "local"),
       });
 
@@ -817,7 +859,9 @@ function Resources() {
       const summary = [
         `${batch.stored ?? batch.imported} stored`,
         ...(batch.imported !== (batch.stored ?? batch.imported) ? [`${batch.imported} organized`] : []),
-        `${batch.duplicates} duplicate${batch.duplicates === 1 ? "" : "s"} merged`,
+        ...(batch.duplicates ? [
+          `${batch.duplicates} exact duplicate${batch.duplicates === 1 ? "" : "s"} skipped${batch.duplicateNames?.length ? ` (${batch.duplicateNames.slice(0, 2).join(", ")}${batch.duplicateNames.length > 2 ? ", …" : ""})` : ""}`,
+        ] : []),
         ...(batch.failed ? [`${batch.failed} failed (${batch.failures.slice(0, 2).map(({ item }) => item.name).join(", ")}${batch.failed > 2 ? ", …" : ""})`] : []),
         ...(unsupported ? [`${unsupported} unsupported file${unsupported === 1 ? "" : "s"} skipped`] : []),
       ].join(" · ");
@@ -879,6 +923,7 @@ function Resources() {
         course: null,
         subjectId: subject.id,
         subject: subject.name,
+        pipelineStage: DOCUMENT_PIPELINE_STAGES.ORGANIZED,
         assignmentStatus: "manual",
         recognitionStatus: "classified",
         publicationStatus: "published",
@@ -908,9 +953,11 @@ function Resources() {
     try {
       await saveResource({
         ...pendingResource,
+        pipelineStage: DOCUMENT_PIPELINE_STAGES.UNORGANIZED,
         assignmentStatus: "skipped",
         recognitionStatus: "unresolved-skipped",
         publicationStatus: "published",
+        needsUserReview: false,
         updatedAt: new Date().toISOString(),
       });
     } catch (error) {
@@ -920,6 +967,30 @@ function Resources() {
     setPendingResources((current) => current.slice(1));
     setPendingCourseId(pendingResources[1]?.suggestedCourseId || "");
     notify("success", `${skippedName} remains in Unorganized. You can assign it later.`);
+  };
+
+  const skipAllCourseAssignments = async () => {
+    if (!pendingResources.length || assigningCourse) return;
+    setAssigningCourse(true);
+    try {
+      await Promise.all(pendingResources.map(({ resource }) => saveResource({
+        ...resource,
+        pipelineStage: DOCUMENT_PIPELINE_STAGES.UNORGANIZED,
+        assignmentStatus: "skipped",
+        recognitionStatus: "unresolved-skipped",
+        publicationStatus: "published",
+        needsUserReview: false,
+        updatedAt: new Date().toISOString(),
+      })));
+      setPendingResources([]);
+      setPendingCourseId("");
+      await refresh();
+      notify("success", "All remaining documents were left in Unorganized.");
+    } catch (error) {
+      notify("error", error.message || "Could not skip the remaining documents.");
+    } finally {
+      setAssigningCourse(false);
+    }
   };
 
 
@@ -1500,11 +1571,7 @@ if (controller.signal.aborted) return;
           checkpoint: { ...job.checkpoint, ...checkpoint },
           processedItems: checkpoint.processed || 0,
         }).catch(() => {}),
-        onDuplicate: async ({ item }, duplicate) => {
-          const renamed = await renameDuplicateResource(accountId, duplicate, item.name);
-          mergeLibraryResourceUpdates([renamed]);
-          return renamed;
-        },
+          onDuplicate: async () => {},
         buildResource: (item, contentHash, status) => ({
           ...buildImportedResource(item, contentHash, accountId, status, "google-drive"),
           folderPath: item.folderPath || "",
@@ -1689,10 +1756,12 @@ if (controller.signal.aborted) return;
           </label>
         </div>
 
-        {hasResources && waitingToOrganizeCount > 0 && (
+        {hasResources && (
           <ResourceErrorBoundary message="Organization is temporarily unavailable. Your documents remain saved.">
             <div className="libraryOrganizeActionRow" aria-label="Organize your library">
-              <span>{waitingToOrganizeCount} {waitingToOrganizeCount === 1 ? "document" : "documents"} ready to organize</span>
+              <span>{waitingToOrganizeCount > 0
+                ? `${waitingToOrganizeCount} ${waitingToOrganizeCount === 1 ? "document" : "documents"} ready to organize`
+                : "Review and organize your library"}</span>
               <button
                 className="libraryOrganizeAction"
                 type="button"
@@ -1719,7 +1788,6 @@ if (controller.signal.aborted) return;
         <div ref={tabsRef} className={`${styles.libraryTabs} libraryTabsRoot`} role="tablist" aria-label="Library organization">
           {[
             ...librarySectionOrder,
-            { key: "Coverage", label: "Coverage", count: null },
           ].map(({ key: tab, label, count }) => (
             <button
               type="button"
@@ -1808,11 +1876,11 @@ if (controller.signal.aborted) return;
               onAssign={assignResource}
               onDelete={deleteResource}
             />
-          ) : effectiveActiveTab === "Practice questions" ? (
+          ) : effectiveActiveTab === "Past Questions" ? (
             <ResourceList
               resources={pastQuestionResources}
-              emptyTitle="No practice questions yet"
-              emptyText="Practice-question documents will appear here independently of course organization."
+              emptyTitle="No past questions yet"
+              emptyText="Past-question documents will appear here independently of course organization."
               onOpen={openResource}
               onAssign={assignResource}
               onDelete={deleteResource}
@@ -1981,6 +2049,7 @@ if (controller.signal.aborted) return;
           assigningCourse={assigningCourse}
           onAssign={() => assignResource(pendingResource, pendingCourseId)}
           onSkip={skipCourseAssignment}
+          onSkipAll={skipAllCourseAssignments}
         />
         </ResourceErrorBoundary>
       )}
@@ -2412,7 +2481,7 @@ function CourseFolder({ accountId, course, resources, description, onBack, onSav
   );
 }
 
-function CoursePrompt({ resource, selectedCourseId, setSelectedCourseId, suggestions, queueCount, assigningCourse, onAssign, onSkip }) {
+function CoursePrompt({ resource, selectedCourseId, setSelectedCourseId, suggestions, queueCount, assigningCourse, onAssign, onSkip, onSkipAll }) {
   const [showOther, setShowOther] = useState(() => suggestions.length === 0);
   return (
     <div className={styles.modalBackdrop}>
@@ -2459,9 +2528,10 @@ function CoursePrompt({ resource, selectedCourseId, setSelectedCourseId, suggest
         )}
         <div className={styles.modalActions}>
           <button type="button" className={styles.secondaryButton} onClick={onSkip}>Skip</button>
+          {queueCount > 1 && <button type="button" className={styles.secondaryButton} onClick={onSkipAll}>Skip all</button>}
           <button type="button" className={styles.primaryAction} disabled={!selectedCourseId || assigningCourse} aria-busy={assigningCourse} onClick={onAssign}>
             {assigningCourse && <i className="fa-solid fa-spinner fa-spin" aria-hidden="true" />}
-            {assigningCourse ? " Assigning…" : "Assign subject"}
+            {assigningCourse ? " Assigning…" : queueCount > 1 ? "Assign & next" : "Assign subject"}
           </button>
         </div>
       </section>
@@ -2476,13 +2546,14 @@ function CourseCoverage({ resources, onOpen }) {
     <div className={styles.coverageList}>
       {subjects.length ? subjects.map((subject) => {
         const items = resources.filter((resource) => getResourceSubject(resource)?.id === subject.id);
+        const pastQuestions = items.filter((resource) => resource.documentType === "past-question").length;
         const isOpen = expanded === subject.id;
         return (
           <div className={styles.coverageCourse} key={subject.id}>
             <button type="button" className={styles.coverageRow} onClick={() => setExpanded(isOpen ? null : subject.id)}>
               <span className={items.length ? styles.coverageDotReady : styles.coverageDot} />
               <div><strong>{subject.name}</strong><span>Subject</span></div>
-              <em>{items.length} document{items.length === 1 ? "" : "s"}</em>
+              <em>{items.length} document{items.length === 1 ? "" : "s"}{pastQuestions ? ` · ${pastQuestions} past question${pastQuestions === 1 ? "" : "s"}` : ""}</em>
               <i className={`fa-solid fa-chevron-${isOpen ? "up" : "down"}`} />
             </button>
             {isOpen && <div className={styles.coverageDocuments}>{items.map((resource) => <button type="button" key={resource.id} onClick={() => onOpen(resource)}><i className="fa-regular fa-file-pdf" /> {resource.name}</button>)}</div>}
@@ -2534,8 +2605,8 @@ function ResourceCard({ resource, onOpen, onAssign, onDelete }) {
         </div>
         <h4>{resource.name}</h4>
         <p>
-          {resource.documentType === "past-question"
-            ? <><i className="fa-solid fa-clipboard-question" /> Practice questions{currentSubject ? ` · ${currentSubject.name}` : ""}</>
+              {resource.documentType === "past-question"
+            ? <><i className="fa-solid fa-clipboard-question" /> Past Questions{currentSubject ? ` · ${currentSubject.name}` : ""}</>
             : currentSubject
               ? <><i className="fa-solid fa-layer-group" /> {currentSubject.name}</>
               : "Needs a subject assignment"}

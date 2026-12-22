@@ -1,4 +1,6 @@
 import { RXCT_SUBJECTS } from "../data/rxctSubjects.js";
+import { OAU_BPHARM_COURSES, OAU_PHARMD_COURSES } from "../data/oauPharmdCourses.js";
+import { OAU_PHARMD_COURSE_KNOWLEDGE } from "../data/oauPharmdCourseKnowledge.js";
 
 const normalize = (value = "") => String(value)
   .normalize("NFKD")
@@ -17,6 +19,20 @@ function includesPhrase(haystack, phrase) {
 function uniqueTerms(values) {
   return [...new Set(values.flatMap((value) => normalize(value).split(" ")).filter((term) => term.length > 3))];
 }
+
+// These are not hard exclusions: a document may legitimately discuss both
+// areas. They only prevent a shared keyword from silently winning when the
+// title/front matter explicitly identifies a neighbouring subject.
+const SUBJECT_CONFLICTS = Object.freeze({
+  anatomy: ["histology", "neuroanatomy"],
+  neuroanatomy: ["anatomy", "histology"],
+  histology: ["anatomy", "neuroanatomy"],
+  pharmacology: ["pharmacotherapeutics", "clinical pharmacy"],
+  pharmacotherapeutics: ["pharmacology", "clinical pharmacy"],
+  pharmaceutics: ["pharmaceutical chemistry", "pharmaceutical analysis"],
+  "pharmaceutical chemistry": ["pharmaceutics", "pharmaceutical analysis"],
+  "pharmaceutical analysis": ["pharmaceutical chemistry", "pharmaceutics"],
+});
 
 function getProfileLevel(profile = {}) {
   const match = String(profile.level || profile.part || "").match(/\d+/);
@@ -76,6 +92,8 @@ function scoreSubject(subject, document) {
   const matchedLaterHeadings = topicPhrases.filter((phrase) => includesPhrase(laterHeadings, phrase));
   const matchedFilenameTerms = uniqueTerms(topicPhrases).filter((term) => includesPhrase(filename, term));
   const matchedDistinctive = [...new Set(matchedPhrases.flatMap((phrase) => uniqueTerms([phrase])))];
+  const conflictingTitles = (SUBJECT_CONFLICTS[normalize(subject.name)] || [])
+    .filter((name) => [firstLines, filename].some((value) => includesPhrase(value, name)));
 
   // The document's opening/title block and filename identify its primary
   // subject. Later headings are useful corroboration, but may describe a
@@ -95,6 +113,7 @@ function scoreSubject(subject, document) {
   score += Math.min(0.12, matchedEarlyHeadings.length * 0.04);
   score += Math.min(0.08, matchedLaterHeadings.length * 0.02);
   score += Math.min(0.06, matchedFilenameTerms.length * 0.02);
+  if (conflictingTitles.length) score -= 0.28;
 
   const earlyAnchor = courseCodeMatch || titleInEarlyHeading || titleInFrontMatter || titleInFilename;
   const sufficientlyDistinctive = matchedPhrases.length >= 3 && matchedDistinctive.length >= 5;
@@ -116,7 +135,38 @@ function scoreSubject(subject, document) {
       primaryTitleMatch: titleInEarlyHeading || titleInFrontMatter || titleInFilename,
       courseCodeMatch,
       laterSectionTitleMatch: titleInLaterHeading,
+      conflictingTitles,
     },
+  };
+}
+
+function scoreCourse(course, document, profile = {}) {
+  const text = String(document.text || document.content || document.extractedText || "");
+  const filename = String(document.filename || document.name || "");
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const opening = `${filename} ${lines.slice(0, 14).join(" ")}`;
+  const title = String(course.title || "");
+  const codeMatch = includesPhrase(opening, course.code);
+  const titleMatch = includesPhrase(opening, title);
+  const filenameTitleMatch = includesPhrase(filename, title);
+  const topics = OAU_PHARMD_COURSE_KNOWLEDGE[course.code]?.topics || [];
+  const matchedTopics = topics.filter((topic) => includesPhrase(text, topic));
+  let score = 0;
+  if (codeMatch) score += 0.72;
+  if (filenameTitleMatch) score += 0.22;
+  else if (titleMatch) score += 0.48;
+  score += Math.min(0.34, matchedTopics.length * 0.025);
+  const selected = new Set(Array.isArray(profile.selectedCourseIds) ? profile.selectedCourseIds : []);
+  if (selected.has(course.id)) score += 0.025;
+  if (Number(profile.level) === Number(course.level)) score += 0.008;
+  if (profile.semester && profile.semester === course.semester) score += 0.008;
+  return {
+    courseId: course.id,
+    courseCode: course.code,
+    courseTitle: course.title,
+    score: Math.min(1, score),
+    evidenceScore: Math.min(1, score),
+    evidence: { codeMatch, titleMatch, filenameTitleMatch, matchedTopics: matchedTopics.slice(0, 16) },
   };
 }
 
@@ -188,6 +238,14 @@ export function recognizeSubject(document, profile = {}) {
     ...document,
     text: [document.text || document.content || document.extractedText || "", evidenceText].filter(Boolean).join("\n"),
   };
+  // Programme scope is a hard boundary for course assignment. PharmD is the
+  // safe default so a missing/legacy profile can never receive a BPharm code.
+  const programmeCourses = String(profile.programme || "PharmD").toLowerCase() === "bpharm"
+    ? OAU_BPHARM_COURSES
+    : OAU_PHARMD_COURSES;
+  const courseCandidates = programmeCourses
+    .map((course) => scoreCourse(course, enrichedDocument, profile))
+    .sort((a, b) => b.score - a.score);
   const candidateMap = new Map(
     (Array.isArray(visualEvidence.subjectCandidates) ? visualEvidence.subjectCandidates : [])
       .map((candidate) => {
@@ -255,6 +313,8 @@ export function recognizeSubject(document, profile = {}) {
     highConfidence,
     ambiguous: Boolean(best && second && second.evidenceScore >= 0.3 && evidenceGap < 0.09),
     noMatch: !best || best.score < 0.2,
+    bestCourse: courseCandidates[0] || null,
+    courseCandidates: courseCandidates.slice(0, 8),
   };
 }
 

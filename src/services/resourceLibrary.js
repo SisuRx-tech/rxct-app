@@ -14,7 +14,7 @@ import {
   normalizeDocumentContent,
 } from "./documentIdentity";
 import { getDocumentFormat, readDocumentBytes } from "./documentExtraction";
-import { createDocumentGlimpseFromBlob } from "./documentGlimpse";
+import { DOCUMENT_PIPELINE_STAGES, expirePipelineResource, isPipelineExpired, setPipelineStage } from "./documentPipeline.js";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -126,48 +126,22 @@ export function getResources(accountId) {
 
 export async function recoverProcessingResources(accountId) {
   const resources = await getResources(accountId);
+  const expired = resources.filter((resource) => isPipelineExpired(resource)).map((resource) => expirePipelineResource(resource));
+  if (expired.length) await saveResources(expired);
   const interrupted = resources
     .filter((resource) => ["processing", "staged", "analysing"].includes(resource.recognitionStatus))
-    .map((resource) => ({
+    .map((resource) => setPipelineStage({
       ...resource,
       assignmentStatus: "unassigned",
       recognitionStatus: "awaiting-classification",
       publicationStatus: "staged",
       processingError: resource.processingError || "Import was interrupted before document understanding completed.",
       updatedAt: new Date().toISOString(),
-    }));
+    }, DOCUMENT_PIPELINE_STAGES.SAVED));
 
   if (interrupted.length) await saveResources(interrupted);
 
-  // An upload may be interrupted after its original is stored but before its
-  // page/format glimpse finishes. Resume that local-only preparation on the
-  // next app load; never leave an uploaded document hidden indefinitely.
-  const pendingUploads = resources.filter((resource) =>
-    resource.publicationStatus === "staged" &&
-    resource.recognitionStatus === "unorganized" &&
-    resource.blob &&
-    resource.glimpseStatus !== "ready",
-  );
-  const recoveredUploads = await Promise.all(pendingUploads.map(async (resource) => {
-    try {
-      const glimpse = await createDocumentGlimpseFromBlob(resource);
-      return await updateResource(accountId, resource.id, {
-        glimpse,
-        pageCount: glimpse.pageCount || resource.pageCount || 0,
-        glimpseStatus: "ready",
-        publicationStatus: "published",
-        updatedAt: new Date().toISOString(),
-      });
-    } catch {
-      return updateResource(accountId, resource.id, {
-        glimpseStatus: "failed",
-        publicationStatus: "published",
-        processingError: "Document page details could not be prepared. You can still organize this file.",
-        updatedAt: new Date().toISOString(),
-      });
-    }
-  }));
-  return [...interrupted, ...recoveredUploads];
+  return [...expired, ...interrupted];
 }
 
 function validateResource(resource) {
@@ -192,23 +166,29 @@ export async function saveResource(resource) {
   }));
 }
 
-export async function saveResources(resources) {
+export async function saveResources(resources, { fast = false } = {}) {
   if (!Array.isArray(resources) || !resources.length) return [];
   resources.forEach(validateResource);
   const accountIds = new Set(resources.map((resource) => String(resource.accountId)));
   if (accountIds.size !== 1) throw new Error("A bulk save must contain one account.");
 
   const accountId = [...accountIds][0];
-  const ids = resources.map((resource) => resource.id);
-  const existing = await transactionRequest("readonly", (store) =>
-    store.index("accountId").getAll(accountId),
-  );
-  const existingById = new Map(existing.map((resource) => [resource.id, resource]));
-  const conflicting = ids
-    .map((id) => existingById.get(id))
-    .filter(Boolean);
-  if (conflicting.some((resource) => String(resource.accountId) !== accountId)) {
-    throw new Error("A document in this batch does not belong to the signed-in account.");
+  // Upload IDs are account-prefixed and every resource has already passed the
+  // account validation above. The normal path retains the defensive read, but
+  // the upload fast path must not load the entire library before writing a
+  // batch of new documents.
+  if (!fast) {
+    const ids = resources.map((resource) => resource.id);
+    const existing = await transactionRequest("readonly", (store) =>
+      store.index("accountId").getAll(accountId),
+    );
+    const existingById = new Map(existing.map((resource) => [resource.id, resource]));
+    const conflicting = ids
+      .map((id) => existingById.get(id))
+      .filter(Boolean);
+    if (conflicting.some((resource) => String(resource.accountId) !== accountId)) {
+      throw new Error("A document in this batch does not belong to the signed-in account.");
+    }
   }
 
   return transactionRequest("readwrite", (store) => {

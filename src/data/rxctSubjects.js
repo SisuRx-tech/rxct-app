@@ -5,6 +5,7 @@ import { OAU_PHARMD_COURSE_KNOWLEDGE } from "./oauPharmdCourseKnowledge.js";
 // used only to attach verified curriculum context; they are never folder names.
 const DEFINITIONS = [
   { id:"anatomy", name:"Anatomy", aliases:["human anatomy","gross anatomy","neuroanatomy","basic anatomy","introduction to anatomy","basic organization of the human body"], courseCodes:["ANA 201","ANA 202","ANA 203"], keywords:["anatomical terminology","body planes","organ systems","musculoskeletal system","gross anatomy","regional anatomy","neuroanatomy","brainstem","spinal cord"] },
+  { id:"neuroanatomy", name:"Neuroanatomy", aliases:["neural anatomy","anatomy of the nervous system"], courseCodes:["ANA 202"], keywords:["central nervous system","spinal cord","brainstem","cerebellum","cerebrum","meninges","cerebrospinal fluid","blood brain barrier","peripheral nervous system","autonomic nervous system","neural pathways"] },
   { id:"histology", name:"Histology", aliases:["microscopic anatomy","tissue biology","histology lecture"], courseCodes:["ANA 203"], keywords:["tissue structure","epithelial tissue","connective tissue","muscle tissue","nervous tissue","histology slides","microscopic tissue identification","exocrine glands"] },
   { id:"physiology", name:"Physiology", aliases:["human physiology","neurophysiology","essentials of medical physiology"], courseCodes:["PIO 201","PIO 202"], keywords:["homeostasis","cardiac cycle","blood pressure","renal physiology","respiratory mechanics","neurophysiology","muscle physiology","endocrine physiology","membrane transport"] },
   { id:"biochemistry", name:"Biochemistry", aliases:["medical biochemistry","biological chemistry"], courseCodes:["BCH 201","BCH 202"], keywords:["amino acids","protein structure","glycolysis","lipid metabolism","nucleic acids","DNA replication","protein synthesis","metabolism","enzymes"] },
@@ -78,7 +79,45 @@ export function getSubjectById(id) {
 }
 
 export function getSubjectForCourseId(courseId) {
-  return RXCT_SUBJECTS.find((subject) =>
+  const matches = RXCT_SUBJECTS.filter((subject) =>
     subject.curriculumCourses.some((course) => course.id === courseId),
-  ) || null;
+  );
+  // ANA 202 is a neuroanatomy course even though the broad Anatomy subject
+  // also retains it for curriculum coverage.
+  if (courseId === "ana-202") return matches.find((subject) => subject.id === "neuroanatomy") || null;
+  return matches[0] || null;
+}
+
+const COURSE_DEPARTMENT_SUBJECTS = Object.freeze({
+  anatomy: "anatomy",
+  histology: "histology",
+  physiology: "physiology",
+  biochemistry: "biochemistry",
+  pharmacognosy: "pharmacognosy",
+  pharmaceutics: "pharmaceutics",
+  pharmacology: "pharmacology",
+  "pharmaceutical chemistry": "pharmaceutical-chemistry",
+  "pharmaceutical analysis": "pharmaceutical-analysis",
+  microbiology: "pharmaceutical-microbiology",
+  "pharmaceutical microbiology": "pharmaceutical-microbiology",
+  "clinical pharmacy": "clinical-pharmacy",
+  pathology: "pathology",
+  toxicology: "toxicology",
+  "pharmacy administration": "pharmacy-administration",
+  "pharmacy law": "pharmacy-law-ethics",
+  "pharmacy practice": "clinical-pharmacy",
+});
+
+export function getSubjectForCourse(course) {
+  if (!course) return null;
+  const byId = getSubjectForCourseId(course.id);
+  if (byId) return byId;
+
+  const department = String(course.department || "").trim().toLowerCase();
+  const title = String(course.title || "").trim().toLowerCase();
+  const subjectId = COURSE_DEPARTMENT_SUBJECTS[department] ||
+    Object.entries(COURSE_DEPARTMENT_SUBJECTS).find(([label]) =>
+      title.includes(label) || department.includes(label),
+    )?.[1];
+  return subjectId ? getSubjectById(subjectId) : null;
 }

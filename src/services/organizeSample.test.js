@@ -36,6 +36,11 @@ test("a text-poor cover page does not turn a text PDF into a scan", () => {
   assert.equal(classifyPdfSampleKind(["University of Ife", body, body, body]), "text");
 });
 
+test("text concentrated on a few sampled pages stays local", () => {
+  const body = "Anatomy lecture notes: anatomical terminology, body planes, organ systems, and regional anatomy. ".repeat(3);
+  assert.equal(classifyPdfSampleKind([body, "", "", "", "", "", "", ""]), "text");
+});
+
 test("a scan with a tiny watermark on every page stays a scan", () => {
   const watermark = "Scanned by CamScanner";
   assert.equal(classifyPdfSampleKind(Array(8).fill(watermark)), "scanned");

@@ -12,11 +12,11 @@ import {
   canSilentlyPlace,
 } from "./organizeRunPolicy.js";
 
-test("foreground accounting preserves a five-minute target and six-minute soft maximum", () => {
+test("foreground accounting enforces one five-minute resumable work slice", () => {
   assert.equal(getForegroundElapsed(1_000, 20_000, 61_000), 40_000);
   assert.equal(hasOrganizeBudget(1_000, 20_000, 181_000), true);
   assert.equal(hasOrganizeBudget(1_000, 20_000, 381_000), false);
-  assert.equal(ORGANIZE_MAX_MS, 360_000);
+  assert.equal(ORGANIZE_MAX_MS, 300_000);
 });
 
 test("Gemini requests stop starting after the five-minute target", () => {

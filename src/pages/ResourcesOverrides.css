@@ -2156,7 +2156,9 @@
    available above the list. Native scroll chaining hands gestures back to the
    page when the list reaches either edge. */
 .resourceListViewport {
-  height: clamp(280px, 54dvh, 390px);
+  /* Let short and empty sections collapse to their content. Only long
+     libraries become an internal scroll region. */
+  height: auto;
   max-height: 390px;
   min-height: 0;
   overflow-x: hidden;
@@ -2176,7 +2178,6 @@
 
 @media (min-width: 900px) {
   .resourceListViewport {
-    height: clamp(320px, 52dvh, 460px);
     max-height: 460px;
   }
 }

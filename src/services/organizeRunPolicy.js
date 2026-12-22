@@ -1,9 +1,12 @@
-// Aim to finish within five minutes. Stop starting new remote requests at the
-// target and give local processing one additional minute before checkpointing
-// the remaining documents for durable retry.
+// Five minutes is the working target for new remote requests. Local extraction
+// and classification are allowed to continue for slow/large libraries instead
+// of abandoning documents at an arbitrary hard stop.
 export const ORGANIZATION_CLASSIFIER_VERSION = "rxct-organizer-2026-12-05-real-library-v3";
 export const ORGANIZE_TARGET_MS = 300_000;
-export const ORGANIZE_MAX_MS = 360_000;
+// One foreground slice is capped at the working target. The job is resumable,
+// so difficult OCR/visual work continues in a later slice instead of holding
+// the page or publishing an incomplete snapshot forever.
+export const ORGANIZE_MAX_MS = ORGANIZE_TARGET_MS;
 export const LAST_REQUEST_START_MS = ORGANIZE_TARGET_MS;
 import { SILENT_PLACEMENT_THRESHOLD } from "../../supabase/functions/_shared/documentClassificationCache.js";
 export { SILENT_PLACEMENT_THRESHOLD };

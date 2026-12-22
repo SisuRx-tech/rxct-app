@@ -9,24 +9,39 @@ import { rankPass2Candidates, SILENT_PLACEMENT_THRESHOLD, ORGANIZE_GEMINI_CHUNK_
 import { logImportFailure } from "./importDiagnostics";
 import { detectDocumentType } from "./recognition/documentTypeDetection.js";
 import { isConfirmedNonPharmaceutical } from "./documentDomainPolicy.js";
+import { DOCUMENT_PIPELINE_STAGES } from "./documentPipeline.js";
+import { ORGANIZE_SAMPLE_MAX_CHARS } from "./organizeSample.js";
 
 function pageSample(pageCount) {
   return pickSamplePages(pageCount, 12, 3);
 }
 
+function getCachedOcrEvidence(resource) {
+  const cache = resource.ocrEvidence;
+  const sourceKey = resource.contentHash || resource.id;
+  return cache && cache.sourceKey === sourceKey ? cache : null;
+}
+
 function placement(resource, recognition, resolution) {
   if (resource.organizationStatus === "not-pharmaceutical" ||
       !recognition.best || !recognition.highConfidence || recognition.confidence < SILENT_PLACEMENT_THRESHOLD) return null;
+  const matchedCourse = recognition.bestCourse && Number(recognition.bestCourse.score) >= 0.2
+    ? recognition.bestCourse
+    : null;
   return {
     ...resource,
     needsUserReview: false,
     organizationStatus: "organized",
     subjectId: recognition.best.subjectId,
     subject: recognition.best.name,
+    courseId: matchedCourse?.courseId || resource.courseId || null,
+    courseCode: matchedCourse?.courseCode || resource.courseCode || null,
+    courseTitle: matchedCourse?.courseTitle || resource.courseTitle || null,
     assignmentStatus: "auto",
     recognitionStatus: "classified",
     publicationStatus: "published",
     confidence: recognition.confidence,
+    pipelineStage: DOCUMENT_PIPELINE_STAGES.ORGANIZED,
     suggestions: recognition.suggestions.slice(0, 5).map((item) => ({
       subjectId: item.subjectId,
       subject: item.name,
@@ -34,6 +49,12 @@ function placement(resource, recognition, resolution) {
       evidenceScore: item.evidenceScore ?? item.score,
       suggestionStrength: item.score >= 0.62 ? "strong" : "moderate",
     })),
+    courseSuggestions: (recognition.courseCandidates || []).slice(0, 5),
+    organizationEvidence: {
+      subject: recognition.best?.evidence || null,
+      course: recognition.bestCourse?.evidence || null,
+      confidence: recognition.confidence,
+    },
     pass2Completed: true,
     organizationVersion: ORGANIZATION_CLASSIFIER_VERSION,
     pass2Resolution: resolution,
@@ -53,6 +74,7 @@ export async function runLibraryPass2({
   requireGeminiConsent = false,
   onCheckpoint,
   onProgress,
+  persistResource = saveResource,
 }) {
   const stats = { fullTextResolved: 0, ocrResolved: 0, geminiResolved: 0, neighborResolved: 0 };
   const ordered = rankPass2Candidates(resources);
@@ -72,13 +94,14 @@ export async function runLibraryPass2({
       : resource.glimpse?.kind === "scanned";
     signal?.addEventListener("abort", abortLocal, { once: true });
     try {
-      const { text, resolution, visualPages = [] } = await (async () => {
-        const format = getDocumentFormat(resource.name);
-        const pdf = format.key === "pdf";
-        const image = ["jpg", "jpeg", "png", "webp"].includes(format.key);
-        let extractedText = String(resource.preparedIntelligence?.textSample || resource.glimpse?.text || "").slice(0, 12_000);
-        let method = "native-text";
-        let visualPages = [];
+        const { text, resolution, visualPages = [], ocrEvidence = null } = await (async () => {
+          const format = getDocumentFormat(resource.name);
+          const pdf = format.key === "pdf";
+          const image = ["jpg", "jpeg", "png", "webp"].includes(format.key);
+          let extractedText = String(resource.preparedIntelligence?.textSample || resource.glimpse?.text || "").slice(0, ORGANIZE_SAMPLE_MAX_CHARS);
+          let method = "native-text";
+          let visualPages = [];
+          const cachedOcr = getCachedOcrEvidence(resource);
         const reportOcrProgress = (progress) => onProgress?.({
           stage: "ocr",
           completed: processed + (progress.total ? Number(progress.completed || 0) / Number(progress.total) : 0),
@@ -89,14 +112,20 @@ export async function runLibraryPass2({
           stageElapsedMs: Date.now() - stageStartedAt,
         });
 
-        if (pdf && isVisual) {
+        if (cachedOcr) {
+          extractedText = [extractedText, cachedOcr.text].filter(Boolean).join("\n\n");
+          visualPages = cachedOcr.visualPages || [];
+          method = cachedOcr.resolution || "local-ocr-cache";
+        } else if (pdf && isVisual) {
           const pages = pageSample(resource.glimpse?.pageCount || resource.preparedIntelligence?.pageCount);
           const ocr = await ocrPdfPages(resource.blob, null, pages, {
             signal: localController.signal,
             includeImages: true,
             onProgress: reportOcrProgress,
           });
-          extractedText = [extractedText, ocr.text].filter(Boolean).join("\n\n").slice(0, 12_000);
+          // OCR/visual evidence is intentionally not subject to the native
+          // text-document cap; the visual pipeline may use all recovered text.
+          extractedText = [extractedText, ocr.text].filter(Boolean).join("\n\n");
           const selectedPages = new Set(pickSamplePages(
             resource.glimpse?.pageCount || resource.preparedIntelligence?.pageCount,
             ORGANIZE_PASS2_GEMINI_PAGES,
@@ -105,35 +134,101 @@ export async function runLibraryPass2({
           visualPages = ocr.pages.filter((page) => page.imageData && selectedPages.has(Number(page.pageNumber)))
             .map((page) => ({ pageNumber: page.pageNumber, imageData: page.imageData }));
           method = "local-ocr";
+          return {
+            isPdf: pdf,
+            isImage: image,
+            isVisual,
+            text: extractedText,
+            resolution: method,
+            visualPages,
+            ocrEvidence: {
+              sourceKey: resource.contentHash || resource.id,
+              text: ocr.text,
+              status: ocr.status,
+              resolution: method,
+              pages: ocr.pages.map((page) => ({
+                pageNumber: page.pageNumber,
+                text: page.text,
+                confidence: page.confidence,
+              })),
+              visualPages,
+            },
+          };
         } else if (image && isVisual) {
           const ocr = await ocrImage(resource.blob, { signal: localController.signal, onProgress: reportOcrProgress });
-          extractedText = [extractedText, ocr.text].filter(Boolean).join("\n\n").slice(0, 12_000);
+          extractedText = [extractedText, ocr.text].filter(Boolean).join("\n\n");
           const selectedImages = new Set(pickSamplePages(ocr.pages.length, ORGANIZE_PASS2_GEMINI_PAGES, 2));
           visualPages = ocr.pages.filter((page, index) => page.imageData && selectedImages.has(index + 1))
             .map((page) => ({ pageNumber: page.pageNumber, imageData: page.imageData }));
           method = "local-ocr";
-        } else if (["docx", "pptx", "odt", "odp"].includes(format.key)) {
-          const officeFile = {
-            name: resource.name,
-            type: resource.mimeType || resource.blob?.type || "",
-            size: resource.blob?.size || resource.size || 0,
-            arrayBuffer: () => resource.blob.arrayBuffer(),
+          return {
+            isPdf: pdf,
+            isImage: image,
+            isVisual,
+            text: extractedText,
+            resolution: method,
+            visualPages,
+            ocrEvidence: {
+              sourceKey: resource.contentHash || resource.id,
+              text: ocr.text,
+              status: ocr.status,
+              resolution: method,
+              pages: ocr.pages.map((page) => ({
+                pageNumber: page.pageNumber,
+                text: page.text,
+                confidence: page.confidence,
+              })),
+              visualPages,
+            },
           };
-          const content = await extractDocumentContent(officeFile);
-          extractedText = String(content.text || extractedText).slice(0, 12_000);
-          if (content.embeddedImages?.length) {
-            const ocr = await ocrEmbeddedImages(content.embeddedImages, {
-              signal: localController.signal,
-              onProgress: reportOcrProgress,
-            });
-            extractedText = [extractedText, ocr.text].filter(Boolean).join("\n\n").slice(0, 12_000);
-            const selectedImages = new Set(pickSamplePages(ocr.pages.length, ORGANIZE_PASS2_GEMINI_PAGES, 2));
-            visualPages = ocr.pages.filter((page, index) => page.imageData && selectedImages.has(index + 1))
-              .map((page) => ({ pageNumber: page.pageNumber, imageData: page.imageData }));
-            if (ocr.text) method = "local-ocr";
+        } else if (["docx", "pptx", "odt", "odp"].includes(format.key)) {
+          // The organizer preparation worker already produced the bounded
+          // native sample. Reusing it avoids reopening/decompressing Office
+          // archives on every pass and on every resume. Embedded-image OCR is
+          // reserved for Office files that do not have usable native text.
+          if (isVisual || !extractedText.trim()) {
+            const officeFile = {
+              name: resource.name,
+              type: resource.mimeType || resource.blob?.type || "",
+              size: resource.blob?.size || resource.size || 0,
+              arrayBuffer: () => resource.blob.arrayBuffer(),
+            };
+            const content = await extractDocumentContent(officeFile);
+            extractedText = String(content.text || extractedText).slice(0, ORGANIZE_SAMPLE_MAX_CHARS);
+            if (content.embeddedImages?.length) {
+              const ocr = await ocrEmbeddedImages(content.embeddedImages, {
+                signal: localController.signal,
+                onProgress: reportOcrProgress,
+              });
+              extractedText = [extractedText, ocr.text].filter(Boolean).join("\n\n");
+              const selectedImages = new Set(pickSamplePages(ocr.pages.length, ORGANIZE_PASS2_GEMINI_PAGES, 2));
+              visualPages = ocr.pages.filter((page, index) => page.imageData && selectedImages.has(index + 1))
+                .map((page) => ({ pageNumber: page.pageNumber, imageData: page.imageData }));
+              if (ocr.text) method = "local-ocr";
+              return {
+                isPdf: pdf,
+                isImage: image,
+                isVisual,
+                text: extractedText,
+                resolution: method,
+                visualPages,
+                ocrEvidence: {
+                  sourceKey: resource.contentHash || resource.id,
+                  text: ocr.text,
+                  status: ocr.status,
+                  resolution: method,
+                  pages: ocr.pages.map((page) => ({
+                    pageNumber: page.pageNumber,
+                    text: page.text,
+                    confidence: page.confidence,
+                  })),
+                  visualPages,
+                },
+              };
+            }
           }
         }
-        return { isPdf: pdf, isImage: image, isVisual, text: extractedText, resolution: method, visualPages };
+        return { isPdf: pdf, isImage: image, isVisual, text: extractedText, resolution: method, visualPages, ocrEvidence: null };
       })();
 
       if (visualPages.length) visualPagesByResource.set(resource.id, visualPages);
@@ -150,9 +245,10 @@ export async function runLibraryPass2({
           nonPharmaceuticalReason: "Verified as unrelated to pharmaceutical study materials.",
           pass2Completed: true,
           organizationVersion: ORGANIZATION_CLASSIFIER_VERSION,
+          pipelineStage: DOCUMENT_PIPELINE_STAGES.ORGANIZED,
           updatedAt: new Date().toISOString(),
         };
-        await saveResource(unrelated);
+        await persistResource(unrelated);
         completed += 1;
         await onCheckpoint?.({ resource: unrelated, stats, completed });
         continue;
@@ -179,14 +275,16 @@ export async function runLibraryPass2({
         const promoted = placement({
           ...resource,
           documentType,
+          ...(ocrEvidence ? { ocrEvidence } : {}),
           ...(isVisual ? { preparedIntelligence: { ...(resource.preparedIntelligence || {}), textSample: text } } : {}),
           needsUserReview,
+          pipelineStage: DOCUMENT_PIPELINE_STAGES.SCORED,
           organizationStatus: "unorganized",
           assignmentStatus: "unassigned",
           recognitionStatus: "unorganized",
         }, recognition, resolution);
         if (promoted) {
-          await saveResource(promoted);
+          await persistResource(promoted);
           stats[resolution === "local-ocr" ? "ocrResolved" : "fullTextResolved"] += 1;
           completed += 1;
           await onCheckpoint?.({ resource: promoted, stats, completed });
@@ -195,27 +293,33 @@ export async function runLibraryPass2({
         const unresolvedResource = {
           ...resource,
           documentType,
+          ...(ocrEvidence ? { ocrEvidence } : {}),
           ...(isVisual ? { preparedIntelligence: { ...(resource.preparedIntelligence || {}), textSample: text } } : {}),
           pass2LocalAttempted: true,
           pass2TextEvidence: Boolean(text.trim()),
           pass2Completed: false,
           needsUserReview,
+          // Readable text has already had its local classifier pass. Keep it
+          // available for manual review instead of turning every low-score
+          // text document into a network job. Gemini is reserved for visual
+          // or explicitly ambiguous evidence.
+          needsGeminiReview: isVisual,
           updatedAt: new Date().toISOString(),
         };
-        await saveResource(unresolvedResource);
+        await persistResource(unresolvedResource);
         unresolved.push(unresolvedResource);
         await onCheckpoint?.({ resource: unresolvedResource, stats, completed });
       } else {
-        const unresolvedResource = { ...resource, pass2LocalAttempted: true, pass2NoUsableEvidence: true, pass2Completed: false, needsUserReview: true, organizationStatus: "unorganized", assignmentStatus: "unassigned", recognitionStatus: "unorganized" };
-        await saveResource(unresolvedResource);
+        const unresolvedResource = { ...resource, ...(ocrEvidence ? { ocrEvidence } : {}), pass2LocalAttempted: true, pass2NoUsableEvidence: true, pass2Completed: false, needsUserReview: true, needsGeminiReview: true, pipelineStage: DOCUMENT_PIPELINE_STAGES.ESCALATED, organizationStatus: "unorganized", assignmentStatus: "unassigned", recognitionStatus: "unorganized" };
+        await persistResource(unresolvedResource);
         unresolved.push(unresolvedResource);
         await onCheckpoint?.({ resource: unresolvedResource, stats, completed });
       }
     } catch (error) {
       if (signal?.aborted || error?.name === "AbortError") throw new DOMException("Organization was paused.", "AbortError");
       logImportFailure("library.organize.pass2.local-isolated", error, { documentId: resource.id });
-      const unresolvedResource = { ...resource, pass2LocalAttempted: true, pass2Completed: false, needsUserReview: resource.needsUserReview === true, organizationStatus: "unorganized", assignmentStatus: "unassigned", recognitionStatus: "unorganized" };
-      await saveResource(unresolvedResource).catch(() => {});
+      const unresolvedResource = { ...resource, pass2LocalAttempted: true, pass2Completed: false, needsUserReview: resource.needsUserReview === true, needsGeminiReview: isVisual, pipelineStage: DOCUMENT_PIPELINE_STAGES.ESCALATED, organizationStatus: "unorganized", assignmentStatus: "unassigned", recognitionStatus: "unorganized" };
+        await persistResource(unresolvedResource).catch(() => {});
       unresolved.push(unresolvedResource);
       await onCheckpoint?.({ resource: unresolvedResource, stats, completed });
     } finally {
@@ -233,19 +337,17 @@ export async function runLibraryPass2({
   const geminiCandidates = unresolved.filter((resource) => {
     if (resource.pass2GeminiEscalated) return false;
     const isVisual = resource.glimpse?.kind === "scanned" || resource.preparedIntelligence?.kind === "visual";
-    const hasText = Boolean(String(
-      resource.preparedIntelligence?.textSample || resource.glimpse?.text || ""
-    ).trim());
-    // Text-bearing documents can be classified without page images.
-    // Image-only documents still require the existing visual-analysis route.
-    return hasText || isVisual || visualPagesByResource.has(resource.id);
+    // Text-bearing documents have already had native extraction and local
+    // subject recognition. Only visual or explicitly ambiguous evidence gets
+    // escalated; otherwise it should reach the manual assignment UI now.
+    return isVisual || resource.needsGeminiReview === true || visualPagesByResource.has(resource.id);
   });
   const geminiResults = new Map();
   const queuedIds = new Set();
   if (geminiCandidates.length && !allowGemini) {
     for (const resource of geminiCandidates) {
       const waiting = { ...resource, needsGeminiConsent: requireGeminiConsent, needsUserReview: !requireGeminiConsent };
-      await saveResource(waiting);
+      await persistResource(waiting);
       await onCheckpoint?.({ resource: waiting, stats, completed });
     }
     return {
@@ -307,8 +409,8 @@ export async function runLibraryPass2({
         const result = resultMap.get(resource.id);
         if (!result || !["completed", "cached"].includes(result.status)) {
           queuedIds.add(resource.id);
-          const queuedResource = { ...resource, organizationStatus: "unorganized", assignmentStatus: "unassigned", pass2Completed: false, pass2GeminiEscalated: false };
-          await saveResource(queuedResource);
+          const queuedResource = { ...resource, pipelineStage: DOCUMENT_PIPELINE_STAGES.ESCALATED, organizationStatus: "unorganized", assignmentStatus: "unassigned", pass2Completed: false, pass2GeminiEscalated: false };
+          await persistResource(queuedResource);
           await onCheckpoint?.({ resource: queuedResource, stats, completed });
           continue;
         }
@@ -342,9 +444,10 @@ export async function runLibraryPass2({
         pass2Completed: true,
         pass2GeminiEscalated: true,
         organizationVersion: ORGANIZATION_CLASSIFIER_VERSION,
+        pipelineStage: DOCUMENT_PIPELINE_STAGES.ORGANIZED,
         updatedAt: new Date().toISOString(),
       };
-      await saveResource(unrelated);
+      await persistResource(unrelated);
       completed += 1;
       promotedIds.add(resource.id);
       await onCheckpoint?.({ resource: unrelated, stats, completed });
@@ -357,14 +460,14 @@ export async function runLibraryPass2({
     }, profile);
     const promoted = placement({ ...resource, visualEvidence: result.evidence || {} }, recognition, "gemini-escalation");
     if (promoted) {
-      await saveResource({ ...promoted, pass2GeminiEscalated: true });
+      await persistResource({ ...promoted, pass2GeminiEscalated: true });
       stats.geminiResolved += 1;
       completed += 1;
       promotedIds.add(resource.id);
       await onCheckpoint?.({ resource: promoted, stats, completed });
     } else {
-      const reviewedResource = { ...resource, visualEvidence: result.evidence || {}, pass2GeminiEscalated: true, pass2LocalAttempted: true, pass2Completed: true, organizationVersion: ORGANIZATION_CLASSIFIER_VERSION };
-      await saveResource(reviewedResource);
+      const reviewedResource = { ...resource, visualEvidence: result.evidence || {}, pipelineStage: DOCUMENT_PIPELINE_STAGES.ESCALATED, pass2GeminiEscalated: true, pass2LocalAttempted: true, pass2Completed: false, organizationVersion: ORGANIZATION_CLASSIFIER_VERSION };
+      await persistResource(reviewedResource);
       await onCheckpoint?.({ resource: reviewedResource, stats, completed });
     }
   }
@@ -399,7 +502,7 @@ export async function runLibraryPass2({
       pass2Resolution: "neighbor-corroboration",
       updatedAt: new Date().toISOString(),
     };
-    await saveResource(promoted);
+    await persistResource(promoted);
     stats.neighborResolved += 1;
     completed += 1;
     promotedIds.add(resource.id);

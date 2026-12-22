@@ -7,14 +7,15 @@
  * worker and the eval harness use exactly the same logic.
  */
 
-export const ORGANIZE_SAMPLE_MAX_CHARS = 18_000;
+// Native text sent to the local organizer is deliberately bounded. Visual/OCR
+// evidence is handled separately and is not reduced to this text budget.
+export const ORGANIZE_SAMPLE_MAX_CHARS = 15_000;
 export const ORGANIZE_SAMPLE_PAGE_CHARS = 1_400;
 export const ORGANIZE_SAMPLE_MAX_PAGES = 12;
 export const ORGANIZE_SAMPLE_HEAD_PAGES = 3;
 
 const PAGE_HAS_TEXT_CHARS = 50;
 const PDF_MIN_TOTAL_CHARS = 180;
-const PDF_MIN_TEXT_PAGE_RATIO = 0.34;
 // Same rule the upload glimpse already uses for Office/text files: any readable
 // text means it is a text document. Only an empty extraction is treated as visual.
 const OFFICE_MIN_TOTAL_CHARS = 1;
@@ -65,16 +66,18 @@ export function buildPdfSample(pageTexts = []) {
 }
 
 /**
- * A PDF is "text" only when the sample as a whole has readable text spread over
- * enough pages. One text-poor cover page no longer sends a text PDF down the
- * scan path, and a scan with a stray watermark per page still does.
+ * A PDF is "text" when native extraction returns a substantial amount of
+ * readable text. Lecture notes often have a cover, contents, or image pages,
+ * so requiring text on a fixed fraction of sampled pages wrongly sends them
+ * to the slow visual/Gemini path. The total-text guard keeps empty scans and
+ * watermark-only PDFs visual.
  */
 export function classifyPdfSampleKind(pageTexts = []) {
   const pages = pageTexts.map((text) => String(text || "").replace(/\s+/g, " ").trim());
   if (!pages.length) return "scanned";
   const total = pages.reduce((sum, text) => sum + text.length, 0);
   const textPages = pages.filter((text) => text.length >= PAGE_HAS_TEXT_CHARS).length;
-  return total >= PDF_MIN_TOTAL_CHARS && textPages / pages.length >= PDF_MIN_TEXT_PAGE_RATIO
+  return total >= PDF_MIN_TOTAL_CHARS && textPages > 0
     ? "text"
     : "scanned";
 }

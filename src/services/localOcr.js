@@ -10,6 +10,16 @@ const MAX_IMAGE_PIXELS = 1_500_000;
 const OCR_INIT_TIMEOUT_MS = 30_000;
 const OCR_PAGE_TIMEOUT_MS = 25_000;
 let workerPromise;
+// Tesseract workers are stateful and expensive to initialize. Keep one shared
+// worker and serialize recognition jobs so concurrent organizer stages never
+// compete for the same WASM runtime or trigger duplicate initialization.
+let ocrQueue = Promise.resolve();
+
+function enqueueOcr(task) {
+  const run = ocrQueue.then(task, task);
+  ocrQueue = run.catch(() => {});
+  return run;
+}
 
 function throwIfAborted(signal) {
   if (signal?.aborted) throw new DOMException("The OCR operation was cancelled.", "AbortError");
@@ -224,7 +234,7 @@ export async function renderPdfPagesForGemini(file, existingBytes, pageNumbers, 
   return renderPdfPagesOnMainThread(bytes, pageNumbers, { signal, onProgress });
 }
 
-export async function ocrPdfPages(file, existingBytes, pageNumbers, { signal, onProgress, shouldStop, includeImages = false } = {}) {
+async function ocrPdfPagesInternal(file, existingBytes, pageNumbers, { signal, onProgress, shouldStop, includeImages = false } = {}) {
   if (!pageNumbers?.length) return { pages: [], text: "", uncertainText: "", status: "not-needed" };
   // Keep the caller's validation/extraction buffer reusable for later stages.
   const bytes = existingBytes
@@ -274,7 +284,7 @@ export async function ocrPdfPages(file, existingBytes, pageNumbers, { signal, on
   };
 }
 
-export async function ocrEmbeddedImages(images, { signal, onProgress } = {}) {
+async function ocrEmbeddedImagesInternal(images, { signal, onProgress } = {}) {
   if (!images?.length) return { text: "", uncertainText: "", pages: [], status: "not-needed" };
   const candidates = images
     .filter((image) => Number(image?.data?.byteLength || image?.data?.size || 0) >= 8_000)
@@ -305,13 +315,26 @@ export async function ocrEmbeddedImages(images, { signal, onProgress } = {}) {
   };
 }
 
-export async function ocrImage(image, options = {}) {
-  return ocrEmbeddedImages([{
+async function ocrImageInternal(image, options = {}) {
+  return ocrEmbeddedImagesInternal([{
     name: image.name || "image",
     data: new Uint8Array(await image.arrayBuffer()),
     mimeType: image.type || "image/png",
   }], options);
 }
+
+export function ocrImage(image, options = {}) {
+  return enqueueOcr(() => ocrImageInternal(image, options));
+}
+
+export function ocrPdfPages(file, existingBytes, pageNumbers, options = {}) {
+  return enqueueOcr(() => ocrPdfPagesInternal(file, existingBytes, pageNumbers, options));
+}
+
+export function ocrEmbeddedImages(images, options = {}) {
+  return enqueueOcr(() => ocrEmbeddedImagesInternal(images, options));
+}
+
 
 export {
   HANDWRITING_SUPPORT,

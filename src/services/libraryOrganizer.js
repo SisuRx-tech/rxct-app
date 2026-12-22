@@ -1,4 +1,4 @@
-import { getResources, saveResource } from "./resourceLibrary";
+import { getResources, saveResource, saveResources } from "./resourceLibrary";
 import { RXCT_SUBJECTS } from "../data/rxctSubjects.js";
 import { recognizeSubject, buildSubjectCatalog } from "./subjectRecognition";
 import { hasGeminiConsent, requestGeminiBatchEvidence } from "./geminiIntelligence";
@@ -25,12 +25,17 @@ import {
   getResumedForegroundElapsed,
   restoreOrganizeCheckpoint,
 } from "./organizeRunPolicy.js";
+import { DOCUMENT_PIPELINE_STAGES, setPipelineStage, isPipelineWorkItem } from "./documentPipeline.js";
 
 const chunksOf = (items, size = 10) => {
   const chunks = [];
   for (let i = 0; i < items.length; i += size) chunks.push(items.slice(i, i + size));
   return chunks;
 };
+
+// Preparation is document-local and safe to reuse across organizer slices.
+// Bump this only when the sampling contract changes.
+const ORGANIZATION_PREPARATION_VERSION = "rxct-preparation-2026-12-22-v1";
 
 function getVisualDocuments(resources) {
   return resources.filter((resource) => {
@@ -66,6 +71,13 @@ function classifyPrepared(resource, profile, visualEvidence = null) {
     : "lecture-material";
   const clearlyNonPharmaceutical = isConfirmedNonPharmaceutical(visualEvidence || {});
   const assigned = Boolean(!clearlyNonPharmaceutical && recognition.highConfidence && canSilentlyPlace(recognition.confidence) && recognition.best);
+  // A broad subject match is not enough to invent an exact course. Persist a
+  // course only when the catalogue has document evidence for it; otherwise the
+  // subject placement remains valid and the ranked course suggestions explain
+  // what the engine still needs to corroborate.
+  const matchedCourse = recognition.bestCourse && Number(recognition.bestCourse.score) >= 0.2
+    ? recognition.bestCourse
+    : null;
   const suggestions = (clearlyNonPharmaceutical ? [] : recognition.suggestions || []).slice(0, 5).map((item) => ({
     subjectId: item.subjectId,
     subject: item.name,
@@ -77,11 +89,14 @@ function classifyPrepared(resource, profile, visualEvidence = null) {
   // Keep the richer local sample on unresolved documents so Pass 2 and durable
   // retries do not fall back to the much smaller upload-time glimpse.
   if (assigned || clearlyNonPharmaceutical) delete resourceRecord.preparedIntelligence;
-  return {
+  return setPipelineStage({
     ...resourceRecord,
     ...(assigned ? {
       subjectId: recognition.best.subjectId,
       subject: recognition.best.name,
+      courseId: matchedCourse?.courseId || null,
+      courseCode: matchedCourse?.courseCode || null,
+      courseTitle: matchedCourse?.courseTitle || null,
       assignmentStatus: "auto",
       recognitionStatus: "classified",
       publicationStatus: "published",
@@ -96,6 +111,12 @@ function classifyPrepared(resource, profile, visualEvidence = null) {
     }),
     documentType: clearlyNonPharmaceutical ? "other" : documentType,
     suggestions,
+    courseSuggestions: (recognition.courseCandidates || []).slice(0, 5),
+    organizationEvidence: {
+      subject: recognition.best?.evidence || null,
+      course: recognition.bestCourse?.evidence || null,
+      confidence: recognition.confidence,
+    },
     visualEvidence: visualEvidence || null,
     needsUserReview: !clearlyNonPharmaceutical && !assigned,
     organizationStatus: clearlyNonPharmaceutical ? "not-pharmaceutical" : assigned ? "organized" : "unorganized",
@@ -104,7 +125,48 @@ function classifyPrepared(resource, profile, visualEvidence = null) {
     pass2Completed: assigned || clearlyNonPharmaceutical,
     organizationError: null,
     updatedAt: new Date().toISOString(),
-  };
+  }, assigned || clearlyNonPharmaceutical
+    ? DOCUMENT_PIPELINE_STAGES.ORGANIZED
+    : DOCUMENT_PIPELINE_STAGES.SCORED);
+}
+
+function placeBestSupportedEvidence(resource, profile) {
+  if (resource.organizationStatus === "not-pharmaceutical" ||
+      resource.assignmentStatus === "skipped") return null;
+  const text = resource.preparedIntelligence?.textSample || resource.glimpse?.text || "";
+  const visualEvidence = resource.visualEvidence || {};
+  if (!String(text).trim() && !visualEvidence.summary && !visualEvidence.titles?.length && !visualEvidence.topics?.length) return null;
+  const recognition = recognizeSubject({ filename: resource.name, text, visualEvidence }, profile);
+  if (!recognition.best) return null;
+  const matchedCourse = recognition.bestCourse && Number(recognition.bestCourse.score) >= 0.2
+    ? recognition.bestCourse
+    : null;
+  return setPipelineStage({
+    ...resource,
+    subjectId: recognition.best.subjectId,
+    subject: recognition.best.name,
+    courseId: matchedCourse?.courseId || null,
+    courseCode: matchedCourse?.courseCode || null,
+    courseTitle: matchedCourse?.courseTitle || null,
+    assignmentStatus: "auto-fallback",
+    recognitionStatus: "classified",
+    publicationStatus: "published",
+    confidence: recognition.confidence,
+    suggestions: (recognition.suggestions || []).slice(0, 5),
+    courseSuggestions: (recognition.courseCandidates || []).slice(0, 5),
+    organizationEvidence: {
+      subject: recognition.best.evidence || null,
+      course: matchedCourse?.evidence || null,
+      confidence: recognition.confidence,
+    },
+    needsUserReview: false,
+    organizationStatus: "organized",
+    organizationResolution: "best-supported-evidence",
+    pass2Completed: true,
+    organizationVersion: ORGANIZATION_CLASSIFIER_VERSION,
+    organizationError: null,
+    updatedAt: new Date().toISOString(),
+  }, DOCUMENT_PIPELINE_STAGES.ORGANIZED);
 }
 
 /**
@@ -173,13 +235,58 @@ export async function organizeLibrary({
     // permanently trusted just because it already has a subjectId.
     const needsAudit = resource.organizationVersion !== ORGANIZATION_CLASSIFIER_VERSION;
     const needsWork = needsAudit || (!resource.subjectId && !resource.pass2Completed);
-    if (!needsWork) return false;
+    if (!needsWork && !isPipelineWorkItem(resource)) return false;
     return needsAudit || !(resource.contentHash && organizedHashes.has(resource.contentHash));
   });
+  const previousJobs = await getBackgroundJobs(accountId, { includeCompleted: false }).catch(() => []);
+  const existingJob = resumeJobId
+    ? previousJobs.find((job) => job.id === resumeJobId)
+    : previousJobs.find((job) => job.type === "organize" && job.status !== "completed");
+  const continuingJob = Boolean(existingJob);
+  const eligibleIds = new Set(eligible.map((resource) => resource.id));
+  const checkpointForRun = continuingJob
+    ? existingJob.checkpoint
+    : { completedIds: [], queuedIds: [], foregroundElapsedMs: 0, retryCount: 0 };
+  const restoredCheckpoint = restoreOrganizeCheckpoint(checkpointForRun, [...eligibleIds]);
+  const completedIds = restoredCheckpoint.completedIds;
+  const queuedIds = restoredCheckpoint.queuedIds;
+  const forcedAuditIds = eligible
+    .filter((resource) => resource.organizationVersion !== ORGANIZATION_CLASSIFIER_VERSION)
+    .map((resource) => resource.id);
+  for (const id of forcedAuditIds) {
+    completedIds.delete(id);
+    queuedIds.delete(id);
+  }
+
+  const job = existingJob || await createBackgroundJob({
+    accountId,
+    type: "organize",
+    totalItems: eligible.length,
+    totalBytes: eligible.reduce((sum, item) => sum + (Number(item.size) || 0), 0),
+    checkpoint: { queuedIds: [], completedIds: [], resourceIds: eligible.map((item) => item.id) },
+  });
+  const organizationRunId = job.id;
+  onJob?.(job);
+
+  const hasCachedPreparation = (resource) => {
+    const preparedIntelligence = resource.preparedIntelligence;
+    return Boolean(
+      preparedIntelligence?.version === ORGANIZATION_PREPARATION_VERSION &&
+      preparedIntelligence.kind &&
+      (Number(preparedIntelligence.pageCount) > 0 ||
+        String(preparedIntelligence.textSample || "").trim() ||
+        resource.glimpseStatus === "ready"),
+    );
+  };
   const prepared = [];
   for (const batch of chunksOf(eligible, 4)) {
     if (signal?.aborted) throw new DOMException("Organization was paused.", "AbortError");
     const preparedBatch = await Promise.all(batch.map(async (resource) => {
+      // Completed documents only need to remain in the working set for
+      // reporting. They must never be reopened during a resume.
+      if (completedIds.has(resource.id) || hasCachedPreparation(resource)) {
+        return { resource, changed: false };
+      }
       let glimpse = resource.glimpse || null;
       const glimpseKey = resource.contentHash || resource.id;
       if (!glimpse) {
@@ -205,41 +312,47 @@ export async function organizeLibrary({
       try { formatKey = getDocumentFormat(resource.name).key; } catch { /* unsupported formats are handled by validation */ }
       const imageFormat = ["png", "jpg", "jpeg", "webp"].includes(formatKey);
       const hasSampleText = Boolean(String(evidence?.text || "").trim());
+      const hasReadableText = String(evidence?.text || "").trim().length >= 80 ||
+        glimpse?.kind === "text" || resource.glimpse?.kind === "text";
       const preparedResource = {
         ...resource,
         ...(glimpse ? { glimpse, glimpseStatus: "ready" } : { glimpseStatus: "failed" }),
         preparedIntelligence: {
-          kind: evidence?.kind === "scanned" || (!hasSampleText && (formatKey === "pdf" || imageFormat || ["docx", "pptx", "odt", "odp"].includes(formatKey))) ? "visual" : "text",
+          version: ORGANIZATION_PREPARATION_VERSION,
+          kind: !hasReadableText && (evidence?.kind === "scanned" || (!hasSampleText && (formatKey === "pdf" || imageFormat || ["docx", "pptx", "odt", "odp"].includes(formatKey)))) ? "visual" : "text",
           textSample: String(evidence?.text || resource.preparedIntelligence?.textSample || "").slice(0, ORGANIZE_SAMPLE_MAX_CHARS),
           pages: [],
           pageCount: Number(evidence?.pageCount || glimpse?.pageCount || resource.preparedIntelligence?.pageCount) || 0,
         },
       };
-      if (glimpse && !resource.glimpse) await saveResource({ ...resource, glimpse, glimpseStatus: "ready" });
+      preparedResource.pipelineStage = DOCUMENT_PIPELINE_STAGES.PROFILED;
       clearPendingDocumentGlimpse(glimpseKey);
-      return preparedResource;
+      return { resource: preparedResource, changed: true };
     }));
-    prepared.push(...preparedBatch);
+    prepared.push(...preparedBatch.map((item) => item.resource));
+    if (preparedBatch.some((item) => item.changed)) {
+      await saveResources(preparedBatch.filter((item) => item.changed).map((item) => item.resource), { fast: true });
+    }
     emitProgress({ stage: "preparing", completed: prepared.length, total: eligible.length });
   }
+  // The preparation loop follows eligible order, so all checkpointed records
+  // are present even when a later stage is skipped or resumed.
+  prepared.sort((a, b) => eligible.findIndex((item) => item.id === a.id) - eligible.findIndex((item) => item.id === b.id));
   const waitingPreparation = 0;
   const visual = getVisualDocuments(prepared);
   const geminiAllowed = hasGeminiConsent(accountId) && !skipVisual;
   const requireGeminiConsent = !hasGeminiConsent(accountId) && !skipVisual;
-
-  const previousJobs = await getBackgroundJobs(accountId, { includeCompleted: false }).catch(() => []);
-  const existingJob = resumeJobId
-    ? previousJobs.find((job) => job.id === resumeJobId)
-    : previousJobs.find((job) => job.type === "organize" && job.status !== "completed");
-  const job = existingJob || await createBackgroundJob({
-    accountId,
-    type: "organize",
-    totalItems: prepared.length,
-    totalBytes: prepared.reduce((sum, item) => sum + (Number(item.size) || 0), 0),
-    checkpoint: { queuedIds: [], resourceIds: prepared.map((item) => item.id) },
+  const persistOrganizationResource = (resource) => saveResource({
+    ...resource,
+    publicationStatus: "staged",
+    organizationRunId,
   });
 
-  foregroundBaseMs = Math.max(0, Number(job.checkpoint?.foregroundElapsedMs) || 0);
+  // The five-minute limit applies to the current foreground work slice, not
+  // to the lifetime of the library job. Resume keeps the completed/queued
+  // document checkpoint below, but starts a fresh CPU/network slice so a job
+  // paused at the limit can actually make progress on its next run.
+  foregroundBaseMs = 0;
   const persistPauseCheckpoint = () => {
     const checkpoint = {
       ...(job.checkpoint || {}),
@@ -251,21 +364,11 @@ export async function organizeLibrary({
     void updateBackgroundJob(accountId, job.id, { status: "paused", stage: "paused", checkpoint }).catch(() => {});
   };
   signal?.addEventListener("abort", persistPauseCheckpoint, { once: true });
-  onJob?.(job);
   let organized = 0;
   let uncertain = [];
-  const eligibleIds = new Set(eligible.map((resource) => resource.id));
-  const restoredCheckpoint = restoreOrganizeCheckpoint(job.checkpoint, [...eligibleIds]);
-  const completedIds = restoredCheckpoint.completedIds;
-  const queuedIds = restoredCheckpoint.queuedIds;
-  const forcedAuditIds = eligible
-    .filter((resource) => resource.organizationVersion !== ORGANIZATION_CLASSIFIER_VERSION)
-    .map((resource) => resource.id);
-  for (const id of forcedAuditIds) {
-    completedIds.delete(id);
-    queuedIds.delete(id);
-  }
-  foregroundBaseMs = Math.max(foregroundBaseMs, restoredCheckpoint.foregroundElapsedMs);
+  // Do not add the previous slice's elapsed time to this slice's budget. The
+  // checkpoint is still used for completedIds/queuedIds and is written back
+  // below for recovery, but each explicit Resume receives a fresh work slice.
   const textItems = prepared.filter((item) =>
     item.preparedIntelligence.kind !== "visual" && !completedIds.has(item.id),
   );
@@ -275,16 +378,23 @@ export async function organizeLibrary({
     try {
       const result = classifyPrepared(resource, profile);
       if (signal?.aborted) throw new DOMException("Organization was paused.", "AbortError");
-      await saveResource(result);
+      await persistOrganizationResource(result);
       onResource?.(result);
+      // A resumed job may contain an old queued flag from a previous visual
+      // attempt. Once this document has completed the local pass, it is no
+      // longer waiting for a retry, even if it remains uncertain for manual
+      // assignment.
+      queuedIds.delete(resource.id);
       if (result.organizationStatus === "organized") organized += 1;
       else uncertain.push(result);
     } catch (error) {
       if (error?.name === "AbortError") throw error;
       logImportFailure("library.organize.document-isolated", error, { documentId: resource.id });
       const failedResource = { ...resource, organizationStatus: "unorganized", assignmentStatus: "unassigned", subjectId: null, subject: null, organizationError: null };
+      failedResource.pipelineStage = DOCUMENT_PIPELINE_STAGES.ESCALATED;
       delete failedResource.preparedIntelligence;
-      await saveResource(failedResource).catch(() => {});
+      await persistOrganizationResource(failedResource).catch(() => {});
+      queuedIds.delete(resource.id);
       onResource?.(failedResource);
     }
     completedIds.add(resource.id);
@@ -361,9 +471,9 @@ export async function organizeLibrary({
           organizationRetryAt: new Date(Date.now() + Math.max(30_000, Number(result?.retryAfterMs) || 60_000)).toISOString(),
           organizationError: null,
           updatedAt: new Date().toISOString(),
+          pipelineStage: DOCUMENT_PIPELINE_STAGES.ESCALATED,
         };
-        delete queuedResource.preparedIntelligence;
-        await saveResource(queuedResource);
+        await persistOrganizationResource(queuedResource);
         onResource?.(queuedResource);
         await updateBackgroundJob(accountId, job.id, {
           status: "running", stage: "queued", processedItems: completedIds.size,
@@ -372,7 +482,7 @@ export async function organizeLibrary({
         continue;
       }
       const classified = classifyPrepared(resource, profile, result.evidence || {});
-      await saveResource(classified);
+      await persistOrganizationResource(classified);
       onResource?.(classified);
       completedIds.add(resource.id);
       queuedIds.delete(resource.id);
@@ -467,10 +577,15 @@ export async function organizeLibrary({
         });
       },
       onProgress: emitProgress,
+      persistResource: persistOrganizationResource,
     });
     pass2Stats = pass2.stats;
     consentRequired = pass2.consentRequired === true;
-    for (const id of pass2.queuedIds || []) queuedIds.add(id);
+    const pass2QueuedIds = new Set(pass2.queuedIds || []);
+    for (const resource of pass2Candidates) {
+      if (pass2QueuedIds.has(resource.id)) queuedIds.add(resource.id);
+      else queuedIds.delete(resource.id);
+    }
   } else if (pass2Candidates.length) {
     for (const resource of pass2Candidates) queuedIds.add(resource.id);
   }
@@ -495,8 +610,23 @@ export async function organizeLibrary({
   }
   logImportEvent("library.organize.pass2.stats", pass2Stats);
 
-  const refreshed = await getResources(accountId);
   const preparedIds = new Set(prepared.map((item) => item.id));
+  // Every document with usable pharmacy evidence gets a best-supported final
+  // placement, even when it fell below the silent-placement threshold. This
+  // prevents a genuine pharmacy document from being abandoned merely because
+  // its evidence was ambiguous; documents with no usable evidence remain
+  // pending for OCR/consented visual analysis rather than being guessed.
+  const afterPass2 = await getResources(accountId);
+  for (const resource of afterPass2) {
+    if (!preparedIds.has(resource.id) || resource.organizationStatus === "organized" || resource.organizationStatus === "not-pharmaceutical") continue;
+    const fallback = placeBestSupportedEvidence(resource, profile);
+    if (!fallback) continue;
+    await persistOrganizationResource(fallback);
+    onResource?.(fallback);
+    completedIds.add(resource.id);
+    queuedIds.delete(resource.id);
+  }
+  let refreshed = await getResources(accountId);
   // Report persisted state, not only this foreground attempt's increments.
   // This keeps resumed/checkpointed runs from incorrectly reporting zero.
   organized = refreshed.filter((item) =>
@@ -508,10 +638,57 @@ export async function organizeLibrary({
     item.assignmentStatus !== "skipped" &&
     !queuedIds.has(item.id),
   );
-  if (!queuedIds.size && !consentRequired) {
+  // Nothing unresolved may be marked organized. Keep every unresolved
+  // pharmacy item in the resumable queue instead of exposing a partial or
+  // guessed result while the foreground run is active. If the run pauses,
+  // the staged snapshot is published as a paused snapshot below so the
+  // student can see what is resolved and what is still waiting.
+  uncertain.forEach((item) => queuedIds.add(item.id));
+  const canPublish = !queuedIds.size && !consentRequired;
+  const publishStagedSnapshot = async () => {
+    const staged = refreshed.filter((item) =>
+      item.organizationRunId === organizationRunId && item.publicationStatus === "staged",
+    );
+    if (!staged.length) return;
+    await saveResources(staged.map((item) => {
+      const published = { ...item, publicationStatus: "published", updatedAt: new Date().toISOString() };
+      delete published.organizationRunId;
+      return published;
+    }));
+  };
+  if (canPublish) {
+    await publishStagedSnapshot();
     await completeBackgroundJob(accountId, job.id, {
       processedItems: completedIds.size,
       checkpoint: { resourceIds: prepared.map((item) => item.id), completedIds: [...completedIds], queuedIds: [], foregroundElapsedMs: elapsed() },
+    });
+  } else if (consentRequired) {
+    await publishStagedSnapshot();
+    await updateBackgroundJob(accountId, job.id, {
+      status: "paused",
+      stage: "awaiting-consent",
+      processedItems: completedIds.size,
+      checkpoint: {
+        resourceIds: prepared.map((item) => item.id),
+        completedIds: [...completedIds],
+        queuedIds: [...queuedIds],
+        foregroundElapsedMs: elapsed(),
+        reason: "awaiting-visual-consent",
+      },
+    });
+  } else if (queuedIds.size) {
+    await publishStagedSnapshot();
+    await updateBackgroundJob(accountId, job.id, {
+      status: "paused",
+      stage: "paused",
+      processedItems: completedIds.size,
+      checkpoint: {
+        resourceIds: prepared.map((item) => item.id),
+        completedIds: [...completedIds],
+        queuedIds: [...queuedIds],
+        foregroundElapsedMs: elapsed(),
+        reason: "awaiting-more-evidence",
+      },
     });
   }
   onUncertain?.(uncertain);
@@ -541,6 +718,6 @@ export async function organizeLibrary({
     elapsedMs,
     stats,
     paused: Boolean(signal?.aborted),
-    busy: queuedIds.size > 0 && elapsed() >= LAST_REQUEST_START_MS,
+    busy: queuedIds.size > 0,
   };
 }
