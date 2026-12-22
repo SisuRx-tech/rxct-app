@@ -1906,10 +1906,10 @@ if (controller.signal.aborted) return;
         <button className={styles.primaryAction} type="button" onClick={openUpload} disabled={uploading}>
           <i className="fa-solid fa-cloud-arrow-up" /> Upload documents
         </button>
-        <button className={styles.toolButton} type="button" onClick={() => setImportOpen(true)} disabled={!resources.length || busyImport || busyImportLoad} aria-label="Import library (available after adding a document)">
+        <button className={styles.toolButton} type="button" onClick={() => setImportOpen(true)} disabled={busyImport || busyImportLoad}>
           <i className="fa-solid fa-file-import" /> Import library
         </button>
-        <button className={styles.toolButton} type="button" onClick={startShare} disabled={!resources.length}>
+        <button className={styles.toolButton} type="button" onClick={startShare}>
           <i className="fa-solid fa-arrow-up-from-bracket" /> Export library
         </button>
       </div>
