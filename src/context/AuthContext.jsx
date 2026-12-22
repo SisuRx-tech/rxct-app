@@ -4,6 +4,12 @@ import { supabase } from "../services/supabase";
 import { setActiveAccount } from "../services/accountStorage";
 import { mergeUserProfileMetadata } from "../services/userProfile";
 
+const getAuthRedirectUrl = (path = "") => {
+  const isLocalhost = ["localhost", "127.0.0.1"].includes(window.location.hostname);
+  const origin = isLocalhost ? window.location.origin : "https://rxct-app.vercel.app";
+  return `${origin}${path}`;
+};
+
 export function AuthProvider({ children }) {
   const [session, setSession] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -56,7 +62,7 @@ export function AuthProvider({ children }) {
   const signInWithGoogle = useCallback(() => supabase.auth.signInWithOAuth({
     provider: "google",
     options: {
-      redirectTo: window.location.origin,
+      redirectTo: getAuthRedirectUrl(),
       queryParams: { prompt: "select_account" },
     },
   }), []);
@@ -68,13 +74,13 @@ export function AuthProvider({ children }) {
     supabase.auth.signUp({
       email: email.trim(),
       password,
-      options: { emailRedirectTo: window.location.origin },
+      options: { emailRedirectTo: getAuthRedirectUrl() },
     }), []);
 
   const resendSignupEmail = useCallback((email) => supabase.auth.resend({
     type: "signup",
     email: email.trim(),
-    options: { emailRedirectTo: window.location.origin },
+    options: { emailRedirectTo: getAuthRedirectUrl() },
   }), []);
 
   const signOut = useCallback(() =>
@@ -82,7 +88,7 @@ export function AuthProvider({ children }) {
 
   const resetPassword = useCallback((email) =>
     supabase.auth.resetPasswordForEmail(email.trim(), {
-      redirectTo: `${window.location.origin}/reset-password`,
+      redirectTo: getAuthRedirectUrl("/reset-password"),
     }), []);
 
   const updatePassword = useCallback(async (password) => {
