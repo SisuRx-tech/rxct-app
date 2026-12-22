@@ -1902,7 +1902,7 @@ if (controller.signal.aborted) return;
         )}
       </section>
 
-      {hasResources && <div className={styles.libraryFooterActions}>
+      <div className={styles.libraryFooterActions}>
         <button className={styles.primaryAction} type="button" onClick={openUpload} disabled={uploading}>
           <i className="fa-solid fa-cloud-arrow-up" /> Upload documents
         </button>
@@ -1912,9 +1912,9 @@ if (controller.signal.aborted) return;
         <button className={styles.toolButton} type="button" onClick={startShare} disabled={!resources.length}>
           <i className="fa-solid fa-arrow-up-from-bracket" /> Export library
         </button>
-      </div>}
+      </div>
 
-      {hasResources && <section className={styles.notesSection}>
+      <section className={styles.notesSection}>
         <div className={styles.notesHeading}>
           <div>
             <span className={styles.sectionKicker}>JOTTER</span>
@@ -1941,7 +1941,7 @@ if (controller.signal.aborted) return;
             <p>Notes from medicines and resources will collect here as you study.</p>
           </div>
         )}
-      </section>}
+      </section>
 
       {hasResources && <section className="resourceClearAllSection" aria-label="Library maintenance">
         <div>
