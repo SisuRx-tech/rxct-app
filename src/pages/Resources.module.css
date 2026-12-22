@@ -988,7 +988,9 @@
 }
 .libraryFooterActions {
   display: flex;
-  justify-content: flex-end;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
   gap: 8px;
   margin: 9px 0 0;
 }
