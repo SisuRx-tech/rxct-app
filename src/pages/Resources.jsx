@@ -326,6 +326,13 @@ function Resources() {
     () => new Set(offeredCourses.map((course) => course.id)),
     [offeredCourses],
   );
+  const profileLibrarySubjects = useMemo(() => {
+    const subjects = RXCT_SUBJECTS
+      .filter((subject) => subject.curriculumCourses?.some((course) => currentCurriculumIds.has(course.id)))
+      .map(({ id, name }) => ({ id, name }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    return subjects.length ? subjects : LIBRARY_SUBJECTS;
+  }, [currentCurriculumIds]);
 
   const suggestedCourses = offeredCourses.slice(0, 2);
 
@@ -1688,8 +1695,8 @@ if (controller.signal.aborted) return;
       <section className={styles.hero}>
         <div className={styles.heroCopy}>
           <span className={styles.eyebrow}>YOUR STUDY LIBRARY</span>
-          <h1>{hasResources ? "Keep the useful close." : "Your library starts here."}</h1>
-          <p>{hasResources ? "Upload your course materials and RxCT will help keep them organized." : "Bring your course materials together. RxCT will help arrange them by subject."}</p>
+          <h1>Keep the useful close.</h1>
+          <p>Upload your course materials and RxCT will help keep them organized by subject.</p>
           <div className={styles.heroActions}>
             <button className={styles.primaryAction} type="button" onClick={openUpload} disabled={uploading}>
               <i className="fa-solid fa-cloud-arrow-up" />
@@ -1806,29 +1813,8 @@ if (controller.signal.aborted) return;
           ))}
         </div>
 
-        {!hasResources ? (
-          <div className="resourceEmptyPreview">
-            <div className="resourceEmptyPreviewSubjects">
-              <span className="resourceEmptyPreviewEyebrow">YOUR SUBJECTS</span>
-              <div className="resourceEmptyPreviewSubjectGrid" aria-hidden="true">
-                <div className="resourceEmptyPreviewSubject"><span className="resourceEmptyPreviewFolder" /><span>Anatomy</span><i /></div>
-                <div className="resourceEmptyPreviewSubject"><span className="resourceEmptyPreviewFolder" /><span>Pharmaceutics</span><i /></div>
-                <div className="resourceEmptyPreviewSubject"><span className="resourceEmptyPreviewFolder" /><span>Biochemistry</span><i /></div>
-              </div>
-            </div>
-            <div className="resourceEmptyPreviewDocument" aria-hidden="true">
-              <span className="resourceEmptyPreviewFileIcon"><i className="fa-regular fa-file-pdf" /></span>
-              <span className="resourceEmptyPreviewFileCopy"><strong>Lecture notes.pdf</strong><small>PDF document · 12 pages</small></span>
-              <span className="resourceEmptyPreviewFilePages">12 pages</span>
-            </div>
-            <div className="resourceEmptyPreviewFooter">
-              <div><h3>Your study materials, in one place.</h3><p>Upload your course documents and RxCT will help arrange them by subject.</p></div>
-              <button className={styles.primaryAction} type="button" onClick={openUpload} disabled={uploading}><i className="fa-solid fa-cloud-arrow-up" /> Upload documents</button>
-            </div>
-          </div>
-        ) : (
-          <div className={`${styles.libraryContent} libraryContentRoot`}>
-            <div className="libraryOrganizeContent" aria-busy={organizing} inert={organizing}>
+        <div className={`${styles.libraryContent} libraryContentRoot`}>
+          <div className="libraryOrganizeContent" aria-busy={organizing} inert={organizing}>
           {effectiveActiveTab === "Coverage" ? (
             <CourseCoverage
               courses={offeredCourses}
@@ -1849,11 +1835,10 @@ if (controller.signal.aborted) return;
               onDelete={deleteResource}
             />
           ) : effectiveActiveTab === "Organized" ? (
-            LIBRARY_SUBJECTS.length ? (
+            profileLibrarySubjects.length ? (
               <div className="resourceCourseGrid">
-                {LIBRARY_SUBJECTS.map((subject) => {
+                {profileLibrarySubjects.map((subject) => {
                   const count = organizedResources.filter((resource) => getResourceSubject(resource)?.id === subject.id).length;
-                  if (!count) return null;
                   return (
                     <button type="button" className="resourceCourseTile" key={subject.id} onClick={() => setActiveCourseId(subject.id)}>
                       <span className="resourceFolderIcon"><i className="fa-regular fa-folder" /></span>
@@ -1895,9 +1880,8 @@ if (controller.signal.aborted) return;
               onDelete={deleteResource}
             />
           )}
-            </div>
           </div>
-        )}
+        </div>
         {organizing && (
           <div className="libraryOrganizeOverlay" role="status" aria-live="polite">
             <div className="libraryOrganizeOverlayCard">
