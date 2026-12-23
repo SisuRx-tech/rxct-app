@@ -1045,30 +1045,68 @@ function Resources() {
   const clearAllResources = async () => {
     if (!accountId || clearingAll || clearCountdown > 0) return;
     setClearingAll(true);
-    const snapshot = [...resources];
     const removedIds = new Set();
+    const removedCloudIds = new Set();
     const failures = [];
 
     try {
-      for (const resource of snapshot) {
+      // The rendered list intentionally hides staged/processing records.
+      // Clear from IndexedDB directly so hidden records are included too.
+      const localSnapshot = await getResources(accountId);
+      let cloudItems = [];
+      let cloudListAvailable = true;
+
+      try {
+        const cloud = await listCloudResources();
+        cloudItems = Array.isArray(cloud?.items) ? cloud.items : [];
+      } catch (error) {
+        cloudListAvailable = false;
+        failures.push(`Cloud library could not be fully checked: ${error.message || "request failed"}`);
+      }
+
+      const localByCloudId = new Map(
+        localSnapshot.filter((item) => item.cloudItemId).map((item) => [item.cloudItemId, item]),
+      );
+
+      const deleteCloudItem = async (cloudItemId, name) => {
+        if (!cloudItemId || removedCloudIds.has(cloudItemId)) return;
+        try {
+          await deleteCloudResource(cloudItemId);
+          removedCloudIds.add(cloudItemId);
+        } catch (cloudError) {
+          const message = String(cloudError?.message || "");
+          const alreadyMissing =
+            /resource not found|not in your library|library item not found/i.test(message);
+          if (alreadyMissing) {
+            removedCloudIds.add(cloudItemId);
+            return;
+          }
+          throw new Error(`${name || "A cloud document"}: ${message || "could not be removed"}`);
+        }
+      };
+
+      // Delete every local record, including records not currently visible.
+      for (const resource of localSnapshot) {
         try {
           if (resource.cloudItemId) {
-            try {
-              await deleteCloudResource(resource.cloudItemId);
-            } catch (cloudError) {
-              const message = String(cloudError?.message || "");
-              const alreadyMissing =
-                /resource not found|not in your library|library item not found/i.test(message);
-              if (!alreadyMissing) throw cloudError;
-            }
+            await deleteCloudItem(resource.cloudItemId, resource.name);
           }
-
           await removeResource(accountId, resource.id);
           removedIds.add(resource.id);
         } catch (error) {
-          failures.push(
-            `${resource.name || "A document"}: ${error.message || "could not be removed"}`
-          );
+          failures.push(error.message || `${resource.name || "A document"} could not be removed`);
+        }
+      }
+
+      // Also remove cloud-only entries that have no corresponding IndexedDB row.
+      if (cloudListAvailable) {
+        for (const item of cloudItems) {
+          if (localByCloudId.has(item.id) || removedCloudIds.has(item.id)) continue;
+          try {
+            await deleteCloudItem(item.id, item.display_name);
+          } catch (error) {
+            failures.push(error.message || `${item.display_name || "A cloud document"} could not be removed`);
+          }
         }
       }
 
@@ -1082,10 +1120,13 @@ function Resources() {
       setClearAllOpen(false);
       setClearCountdown(3);
 
+      const removedCount = removedIds.size + [...removedCloudIds].filter(
+        (id) => !localByCloudId.has(id),
+      ).length;
       if (failures.length) {
-        notify("error", `${removedIds.size} removed; ${failures.length} could not be cleared. ${failures[0]}`);
+        notify("error", `${removedCount} removed; ${failures.length} could not be cleared. ${failures[0]}`);
       } else {
-        notify("success", `${removedIds.size} resource${removedIds.size === 1 ? "" : "s"} cleared from this account.`);
+        notify("success", `${removedCount} resource${removedCount === 1 ? "" : "s"} cleared from this account.`);
       }
     } catch (error) {
       notify("error", error.message || "Could not clear the resource library.");
