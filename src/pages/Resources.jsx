@@ -26,6 +26,7 @@ import {
   isSupportedDocumentFile,
 } from "../services/documentExtraction";
 import {
+  cancelBackgroundJob,
   completeBackgroundJob,
   createBackgroundJob,
   failBackgroundJob,
@@ -1050,6 +1051,44 @@ function Resources() {
     const failures = [];
 
     try {
+      // Stop an in-flight organizer before clearing. refresh() intentionally
+      // avoids publishing library state while an organizer owns the snapshot;
+      // without this hand-off, the page can remain stale or republish deleted
+      // records after Clear Library completes.
+      const activeController = organizeAbortController.current;
+      if (activeController) {
+        organizeResumeOnVisible.current = false;
+        activeController.abort();
+        const activeJobId = organizeJobRef.current;
+        if (activeJobId) {
+          await pauseBackgroundJob(accountId, activeJobId).catch(() => {});
+        }
+
+        const stopDeadline = Date.now() + 10000;
+        while (organizeAbortController.current === activeController && Date.now() < stopDeadline) {
+          await new Promise((resolve) => window.setTimeout(resolve, 50));
+        }
+        if (organizeAbortController.current === activeController) {
+          throw new Error("RxCT is still stopping library organization. Please try Clear Library again.");
+        }
+      }
+
+      // Retire paused organizer jobs too, so refresh cannot offer a stale
+      // resume action against a library the student has just cleared.
+      const organizerJobs = await getBackgroundJobs(accountId).catch(() => []);
+      await Promise.all(organizerJobs
+        .filter((job) => job.type === "organize")
+        .map((job) => cancelBackgroundJob(accountId, job.id).catch((error) => {
+          failures.push(`Could not stop an old organization job: ${error.message || "request failed"}`);
+        })));
+
+      setPausedOrganizeJob(null);
+      pausedOrganizeJobIdRef.current = null;
+      setOrganizeSummary(null);
+      setOrganizeProgress(null);
+      setPendingResources([]);
+      setPendingCourseId("");
+
       // The rendered list intentionally hides staged/processing records.
       // Clear from IndexedDB directly so hidden records are included too.
       const localSnapshot = await getResources(accountId);
