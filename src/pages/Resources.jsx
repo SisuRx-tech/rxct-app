@@ -1051,6 +1051,22 @@ function Resources() {
     const failures = [];
 
     try {
+      // Stop all work that can write into the library before taking the
+      // deletion snapshot. Otherwise a finishing upload/import can recreate
+      // records after Clear Library has completed.
+      const activeImportControllers = [localImportController.current, importController.current].filter(Boolean);
+      activeImportControllers.forEach((controller) => controller.abort());
+      const importStopDeadline = Date.now() + 10000;
+      while (
+        (localImportController.current || importController.current) &&
+        Date.now() < importStopDeadline
+      ) {
+        await new Promise((resolve) => window.setTimeout(resolve, 50));
+      }
+      if (localImportController.current || importController.current) {
+        throw new Error("RxCT is still stopping an import. Please try Clear Library again.");
+      }
+
       // Stop an in-flight organizer before clearing. refresh() intentionally
       // avoids publishing library state while an organizer owns the snapshot;
       // without this hand-off, the page can remain stale or republish deleted
@@ -1155,6 +1171,17 @@ function Resources() {
         );
       }
 
+      // Return the page to its canonical empty/All view. A stale search or
+      // previously opened subject folder can otherwise hide the next upload.
+      setQuery("");
+      setActiveTab("All");
+      setActiveCourseId(null);
+      setPendingResources([]);
+      setPendingCourseId("");
+      setPausedOrganizeJob(null);
+      pausedOrganizeJobIdRef.current = null;
+      setOrganizeSummary(null);
+      setOrganizeProgress(null);
       await refresh();
       setClearAllOpen(false);
       setClearCountdown(3);
@@ -2023,10 +2050,12 @@ if (controller.signal.aborted) return;
         )}
       </section>
 
-      {hasResources && <section className="resourceClearAllSection" aria-label="Library maintenance">
+      <section className="resourceClearAllSection" aria-label="Library maintenance">
         <div>
           <strong>Clear all resources</strong>
-          <p>Remove this account's resource entries from this device and cloud library.</p>
+          <p>{resources.length
+            ? "Remove this account's resource entries from this device and cloud library."
+            : "Your library is empty. Upload documents whenever you're ready."}</p>
         </div>
         <button
           type="button"
@@ -2036,7 +2065,7 @@ if (controller.signal.aborted) return;
         >
           Clear library
         </button>
-      </section>}
+      </section>
 
       {clearAllOpen && (
         <div className={styles.modalBackdrop}>
