@@ -3,9 +3,11 @@ import Topbar from "./Topbar";
 import { navItems } from "../../config/navigation";
 import { MedicinesWorkspaceProvider } from "../../context/MedicinesWorkspaceContext";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
+import { useState } from "react";
 import Profile from "../../pages/Profile";
 import Settings from "../../pages/Settings";
 function AppLayout() {
+  const [uploadStatus, setUploadStatus] = useState(null);
   const navigate = useNavigate();
   const location = useLocation();
   const openPanel = (panel) => {
@@ -46,7 +48,7 @@ function AppLayout() {
           className="main-content"
           onClick={panelOpen ? closePanel : undefined}
         >
-          <Outlet context={{ openPanel }} />
+          <Outlet context={{ openPanel, uploadStatus, setUploadStatus }} />
         </main>
         {panelOpen && (
           <aside className="side-panel">
